@@ -76,10 +76,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
-from kiro_crew import sandbox_tiers
+from kiro_crew import platform_compat, sandbox_tiers
 from . import repository, runtime
 from kiro_crew.apps.version import parse_version
 
@@ -521,10 +522,30 @@ async def _remove_own_worktree(repo: str, dest: str) -> str:
     return _left_note(dest)
 
 
+def _shell_quoted(path: str) -> str:
+    """*path* as one argument of the operator's shell: POSIX quoting, else Windows'.
+
+    The same rule as Kiro Crew's ``shell_quoting.shell_quoted``, kept here because the
+    hosts this app supports predate that module. On Windows a path holding any
+    whitespace is double-quoted with ``subprocess.list2cmdline``'s escaping, because
+    PowerShell also ends a bare word at a non-ASCII space.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return shlex.quote(path)
+    quoted = subprocess.list2cmdline([path])
+    if quoted.startswith('"') or not any(ch.isspace() for ch in path):
+        return quoted
+    # list2cmdline quotes only for a space or a tab. Inside the quotes added here, a
+    # closing run of backslashes is doubled, as list2cmdline doubles it.
+    closing = "\\" * (len(quoted) - len(quoted.rstrip("\\")))
+    return f'"{quoted}{closing}"'
+
+
 def _left_note(dest: str) -> str:
     """The refusal's note for a tree this action could not remove, naming the command."""
     shown = runtime._redact(dest)
-    return f"; the partial worktree was left at {shown} -- clear it with `git worktree remove -f -f {shown}`"
+    clear = f"git worktree remove -f -f {_shell_quoted(shown)}"
+    return f"; the partial worktree was left at {shown} -- clear it with `{clear}`"
 
 
 async def _claim_and_check_out(repo: str, dest: str, oid: str) -> dict | None:
@@ -577,7 +598,7 @@ async def _claim_and_check_out(repo: str, dest: str, oid: str) -> dict | None:
             "error": (
                 f"git worktree add did not complete: {runtime._redact(str(exc))}; it may "
                 f"still be finishing at {runtime._redact(dest)} -- once it stops, clear what "
-                f"it leaves with `git worktree remove -f -f {runtime._redact(dest)}`"
+                f"it leaves with `git worktree remove -f -f {_shell_quoted(runtime._redact(dest))}`"
             ),
         }
     except (OSError, subprocess.SubprocessError) as exc:
@@ -700,7 +721,8 @@ async def create_release_worktree() -> dict:
                     ),
                 }
             clear = (
-                f"unlock it (`git worktree unlock {shown}`), then run `git worktree prune`"
+                f"unlock it (`git worktree unlock {_shell_quoted(shown)}`), "
+                "then run `git worktree prune`"
                 if entry.get("locked")
                 else "run `git worktree prune`"
             )
