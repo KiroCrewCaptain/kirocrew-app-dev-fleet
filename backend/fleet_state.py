@@ -545,7 +545,7 @@ async def _build_context(
         log = await repository._git(
             path,
             "log",
-            f"{remote}/{repository.BASE_BRANCH}..HEAD",
+            f"refs/remotes/{remote}/{repository.BASE_BRANCH}..HEAD",
             "--no-merges",
             "-10",
             "--format=%s%x1f%b%x1e",
@@ -1549,7 +1549,7 @@ async def _worktree_detail(name: str) -> dict:
         log = await repository._git(
             path,
             "log",
-            f"{remote}/{repository.BASE_BRANCH}..HEAD",
+            f"refs/remotes/{remote}/{repository.BASE_BRANCH}..HEAD",
             "-12",
             "--format=%h\x1f%s\x1f%cr",
         )
@@ -1567,7 +1567,7 @@ async def _worktree_detail(name: str) -> dict:
             path,
             "diff",
             "--name-only",
-            f"{remote}/{repository.BASE_BRANCH}...HEAD",
+            f"refs/remotes/{remote}/{repository.BASE_BRANCH}...HEAD",
             timeout=15,
         )
         if diff_out:
