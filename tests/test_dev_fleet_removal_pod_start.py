@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
