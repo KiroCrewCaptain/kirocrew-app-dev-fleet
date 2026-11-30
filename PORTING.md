@@ -222,11 +222,15 @@ pins this release sets the wheel copy to `1.0.1` with it.
 | kirodotdev/KiroCrew#35199 | `pod_up` takes an optional `env` (`KIROCREW_KIRO_BIN` only) to point one pod at a test-double kiro-cli | `agent_pod_api.py`, `agent_tools.py`, `worktree_ops_pods.py`, `app.json`, `skills/pod-e2e/SKILL.md` |
 | kirodotdev/KiroCrew#31124 | A clean worktree whose pull request was closed can be pruned | `fleet_state.py`, `worktree_ops.py` |
 | kirodotdev/KiroCrew#32503 | A malformed request body is refused with a `code` as well as a sentence | `http_api.py` |
+| kirodotdev/KiroCrew#42472 | On Windows the disk walk counts a hardlinked file once, not once per name | `fleet_state.py` |
+| kirodotdev/KiroCrew#44217 | The `git worktree` commands a refusal shows are shell-quoted, so a path with spaces can be pasted as is | `release_worktree.py` |
 
 Test-only changes carried with them: kirodotdev/KiroCrew#31863 (synthetic credentials,
 read here from `kiro_crew.testing.synthetic_credentials`), kirodotdev/KiroCrew#33542 and
 kirodotdev/KiroCrew#37263 (the host notice's action row, mirrored in
-`ui/tests/stubs/app-sdk-ui.tsx`). Kiro Crew's `test_dev_fleet_permission_parity.py`
+`ui/tests/stubs/app-sdk-ui.tsx`), and the realistic credential fixtures of
+kirodotdev/KiroCrew#37408 in two redaction tests. The suite runs against the Kiro Crew
+commit in `tests/kirocrew-commit.txt`. Kiro Crew's `test_dev_fleet_permission_parity.py`
 stays with Kiro Crew: it checks the wheel copy, and `tests/test_manifest_contract.py`
 checks this copy's list against it.
 
