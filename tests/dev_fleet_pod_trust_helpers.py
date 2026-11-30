@@ -19,3 +19,8 @@ def _pod_trust_open(monkeypatch):
 
     monkeypatch.setattr(pod_trust, "start_refusal", _no_refusal)
     monkeypatch.setattr(pod_trust, "prepare_provision", _no_refusal)
+
+    async def _no_pin(cfg, name: str, checkout: str) -> None:
+        return None
+
+    monkeypatch.setattr(pod_trust, "pin_checked_checkout", _no_pin)

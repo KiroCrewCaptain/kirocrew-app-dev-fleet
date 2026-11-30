@@ -627,6 +627,8 @@ export default function DevFleetPage() {
     try { rec = await api.postGateway<{ ok?: boolean; error?: string }>('/pod-venv-record', { name }) }
     catch (e: unknown) {
       const status = (e as { status?: number })?.status
+      // 403: a viewer who is not the owner; only the owner's visit records.
+      if (status === 403) return
       notify((e as Error)?.message || String(e), { type: 'error' })
       // 409 is the gateway's definite refusal; anything else may pass next visit.
       if (status !== 409) return

@@ -408,6 +408,12 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
         if target is None:
             return {"ok": False, "error": ferr or f"unknown worktree: {name!r}"}
         expected_checkout = target["path"]
+        # Pin the checkout the trust gate just checked, so the CLI boots that one:
+        # with no pin it would resolve the name through `git worktree list`, where
+        # another worktree's branch can claim the same name.
+        pin_error = await pod_trust.pin_checked_checkout(cfg, name, expected_checkout)
+        if pin_error:
+            return {"ok": False, "error": runtime._redact(pin_error)}
         # `pod restart` never mints, so it takes no --no-token.
         if verb == "up":
             cmd.append("--no-token")

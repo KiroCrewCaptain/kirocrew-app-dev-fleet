@@ -111,14 +111,16 @@ def venv_identity(checkout: str) -> str | None:
     """A digest of what booting *checkout*'s pod executes first, or None when absent.
 
     The ``kirocrew`` entry point, ``pyvenv.cfg`` (its ``home`` picks the base
-    interpreter) and the venv's ``python``: by target path when it is a symlink, as on
+    interpreter) and the venv's ``python``: by its link text when it is a symlink, as on
     Linux and macOS, so a patch update of the system Python does not void it; by content
     when it is a copied launcher, as on Windows.
     """
     entry, cfg, py = _identity_files(Path(checkout))
     try:
         parts = [_digest(entry), _digest(cfg)]
-        parts.append("link:" + _real(str(py)) if py.is_symlink() else _digest(py))
+        # One hop, not realpath: a Homebrew ``opt/`` link resolves on into a
+        # versioned Cellar path, which a patch upgrade moves.
+        parts.append("link:" + os.readlink(py) if py.is_symlink() else _digest(py))
     except OSError:
         return None
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
@@ -226,6 +228,27 @@ async def start_refusal(name: str) -> str | None:
         name,
         target["path"],
     )
+
+
+async def pin_checked_checkout(cfg: Any, name: str, checkout: str) -> str | None:
+    """Pin the checkout :func:`start_refusal` checked, so ``pod up`` boots that one.
+
+    With no pin the CLI resolves *name* through ``git worktree list``, where another
+    worktree's branch can answer to the same name. Why not, or None.
+
+    shortcut: the pin file sits in the agent-writable pods directory and the pod's
+    boot reads it again; rewriting it between this start and a later re-exec is the
+    same residual as the worktree's own files (see the module docstring).
+    """
+    from kiro_crew.pod import runtime as rt
+
+    try:
+        await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), rt.pin_checkout, cfg, name, Path(checkout)
+        )
+    except (OSError, rt.PodError) as exc:
+        return f"cannot pin the checkout of {name!r}: {exc}"
+    return None
 
 
 def _record_venv_sync(checkout: str) -> bool:

@@ -243,3 +243,47 @@ async def test_an_oversized_launcher_is_refused_unread(fleet, monkeypatch):
     assert pod_trust.venv_identity(str(fleet["wt"])) is None
     assert (await worktree_ops._pod_up("wt"))["ok"] is False
     fleet["cli"].assert_not_awaited()
+
+
+@_POSIX_ONLY
+def test_identity_survives_a_move_past_the_first_link(tmp_path):
+    """A Homebrew ``opt/`` link moves to a new Cellar path on a patch upgrade."""
+    from backend import pod_trust
+
+    cellar = tmp_path / "cellar"
+    cellar.mkdir()
+    (cellar / "3.12.7").write_bytes(b"old")
+    (cellar / "3.12.8").write_bytes(b"new")
+    opt = tmp_path / "opt-python"
+    opt.symlink_to(cellar / "3.12.7")
+    checkout = tmp_path / "wt"
+    checkout.mkdir()
+    _make_venv(checkout, link=False)
+    py = prov.venv_bin_dir(checkout) / "python"
+    py.unlink()
+    py.symlink_to(opt)
+    before = pod_trust.venv_identity(str(checkout))
+    opt.unlink()
+    opt.symlink_to(cellar / "3.12.8")
+
+    assert before is not None and pod_trust.venv_identity(str(checkout)) == before
+
+
+@pytest.mark.asyncio
+async def test_the_start_pins_the_checkout_the_gate_checked(fleet, monkeypatch):
+    """With no pin the CLI resolves the name through git, where another worktree's
+    branch can answer to it, so the start pins the checked path first."""
+    from backend import live, pod_trust
+
+    pinned: list[tuple[str, str]] = []
+    monkeypatch.setattr(repository, "MAIN_REPO_INFERRED", False)
+    assert await pod_trust.record_venv("wt") == (True, "")
+    monkeypatch.setattr(runtime, "_load_cfg", lambda: object())
+    monkeypatch.setattr(live, "running_in_backend", lambda: True)
+    monkeypatch.setattr(
+        runtime.rt, "pin_checkout", lambda cfg, name, path: pinned.append((name, str(path)))
+    )
+
+    assert (await worktree_ops._pod_up("wt"))["ok"] is True
+    assert pinned == [("wt", str(fleet["wt"]))]
+    fleet["cli"].assert_awaited_once()

@@ -3450,6 +3450,7 @@ function DevFleetPage() {
 			rec = await postGateway("/pod-venv-record", { name });
 		} catch (e) {
 			const status = e?.status;
+			if (status === 403) return;
 			notify(e?.message || String(e), { type: "error" });
 			if (status !== 409) return;
 		}
