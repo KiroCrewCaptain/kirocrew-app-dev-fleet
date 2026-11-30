@@ -96,7 +96,9 @@ from kiro_crew.dashboard.handlers.worktree import (
     _run_git,
 )
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.shell_quoting import shell_quoted
+
+# The app's own copy: no released Kiro Crew ships ``kiro_crew.shell_quoting``.
+from .shell_quoting import shell_quoted
 
 #: The characters one part of a release tag may hold. ``str.isdigit`` would also accept
 #: the digits of other scripts, which ``int()`` reads, so ``v\u0669.0.0`` (an
