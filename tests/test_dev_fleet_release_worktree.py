@@ -255,7 +255,7 @@ def _install(
 
 
 def _shell_quoted(path: str) -> str:
-    from kiro_crew.shell_quoting import shell_quoted
+    from backend.shell_quoting import shell_quoted
 
     return shell_quoted(path)
 
