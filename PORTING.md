@@ -54,6 +54,7 @@ built-in from Kiro Crew, not pinning this copy.
 | `ui.pages` `[{"route": "/dev-fleet", "icon": "Server"}]`, page compiled into the dashboard (`website/src/apps/builtinRegistry.ts:66`) | `ui.entry: "dist/index.mjs"` (a committed ESM bundle built from `ui/src/`), `ui.pages` `[{"route": "/apps/dev-fleet", "label": "Dev Fleet"}]`, no `icon` | An installed app ships its page as a bundle AppHost loads. The legacy `/dev-fleet` route and `Server` glyph of an adopted record come from Kiro Crew's adoption pin (`legacyNav`), never from this manifest. |
 | No `minKiroCrewVersion`, no `license` | `"minKiroCrewVersion": "0.12.0"`, `"license": "Apache-2.0"` | The first Kiro Crew whose adoption can carry this record; the license is Kiro Crew's, which the code was released under. |
 | `from kiro_crew.shell_quoting import shell_quoted` (`release_worktree.py`, since kirodotdev/KiroCrew#44217) | `from .shell_quoting import shell_quoted`, a copy of that one function in `backend/shell_quoting.py` | `kiro_crew.shell_quoting` is on Kiro Crew `main` only: no release at or above `minKiroCrewVersion` ships it, so importing it made **Create worktree from latest stable** a server error on every released host. The copy is core's function as written and reads the platform from `kiro_crew.platform_compat`, which 0.12.0 has. `tests/test_dev_fleet_shell_quoting.py` imports `release_worktree` with the core module hidden, and checks the copy against core's while the pinned commit has it. |
+| `platform_compat.POSIX_DEFAULT_BIN_DIRS` in `cutover_path` (`gateway_service.py`, since kirodotdev/KiroCrew#38362) | `_posix_default_bin_dirs()`, which reads the constant and falls back to `("/usr/local/bin", "/usr/bin", "/bin")` | The constant first ships in v0.14.0-rc.6, so on an older released host every make-live cutover raised `AttributeError`. The fallback is the value `main` holds. `test_cutover_path_on_a_host_without_posix_default_bin_dirs` removes the constant and checks the PATH tail. |
 
 ## Remaining gaps
 
@@ -224,6 +225,9 @@ pins this release sets the wheel copy to `1.0.1` with it.
 | kirodotdev/KiroCrew#31124 | A clean worktree whose pull request was closed can be pruned | `fleet_state.py`, `worktree_ops.py` |
 | kirodotdev/KiroCrew#32503 | A malformed request body is refused with a `code` as well as a sentence | `http_api.py` |
 | kirodotdev/KiroCrew#42472 | On Windows the disk walk counts a hardlinked file once, not once per name | `fleet_state.py` |
+| kirodotdev/KiroCrew#37004 | The gateway's liveness poll hits an HMAC-exempt `/health` that spawns no `systemctl` probe | `http_api.py`, `live.py`, `live_service.py`, `server.py` |
+| kirodotdev/KiroCrew#38362 | Make live finds the gateway unit the installer writes (`kirocrew.service` or `kirocrew-gateway.service`) and the checkout it runs | `gateway_service.py` (with the `POSIX_DEFAULT_BIN_DIRS` fallback, see "What changed, and why"), `live.py`, `live_plan.py`, `live_service.py` |
+| kirodotdev/KiroCrew#38909 | The demo skill's narration refuses on a host without directory descriptors before its first speech call | `skills/feature-demo-recording/references/` |
 | kirodotdev/KiroCrew#44217 | The `git worktree` commands a refusal shows are shell-quoted, so a path with spaces can be pasted as is | `release_worktree.py`, `shell_quoting.py` (the app's copy, see "What changed, and why") |
 
 Test-only changes carried with them: kirodotdev/KiroCrew#31863 (synthetic credentials,
