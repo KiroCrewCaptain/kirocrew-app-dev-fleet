@@ -529,6 +529,11 @@ async def _pod_restart(name: str, memory: str = "", cpu: str = "") -> dict:
     and the home is reclaimed.
     """
     if platform_compat.IS_WINDOWS:
+        # Check before the down: a refused up would otherwise leave the pod's home
+        # reclaimed and nothing started in its place.
+        refusal = await pod_trust.start_refusal(name)
+        if refusal:
+            return {"ok": False, "error": refusal}
         r = await _pod_down(name)
         if not r.get("ok"):
             return {"ok": False, "error": f"pod shutdown failed: {r.get('error')}"}

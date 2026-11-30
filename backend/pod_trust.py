@@ -38,6 +38,7 @@ from kiro_crew.apps.host_exec_grants import GRANTS_LEAF, host_exec_granted
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.owner_only_files import mkdirs_owner_only
 
 logger = logging.getLogger("kirocrew.app.dev-fleet.pod-trust")
 
@@ -69,7 +70,7 @@ def _read_store() -> dict[str, Any] | None:
 def _write_store(data: dict[str, Any]) -> None:
     path = _store_path()
     # Owner-only like the rest of the data home: this may be the first write under it.
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    mkdirs_owner_only(path.parent)
     atomic_write(path, json.dumps(data, sort_keys=True, indent=1))
 
 
@@ -88,6 +89,12 @@ def _checkout_registered(main_repo: str, inferred: bool) -> bool:
     real = _real(main_repo)
     recorded = (_read_store() or {}).get("checkout")
     if isinstance(recorded, str) and recorded and _real(recorded) == real:
+        return True
+    # Read the owner's setting again: discovery latches its first answer, so a
+    # dev_fleet.repo_path written after it (the refusal's own remedy) still shows the
+    # checkout as inferred until a restart.
+    configured = repository._configured_main_repo()
+    if configured and _real(repository._resolve_primary_checkout(configured)) == real:
         return True
     own = _own_primary_checkout()
     return bool(own) and _real(own) == real
@@ -135,6 +142,11 @@ async def pin_checked_checkout(cfg: Any, name: str, checkout: str) -> str | None
     return None
 
 
+#: Set when this process started with Dev Fleet off but could not write the empty
+#: record, so a later adoption here must not read the missing record as an upgrade.
+_BASELINE_PENDING = False
+
+
 def mark_fresh_baseline() -> None:
     """At gateway start: with no owner grant yet, write an empty record.
 
@@ -148,6 +160,7 @@ def mark_fresh_baseline() -> None:
     shortcut: a host upgraded and then enabled while stopped, before this version's
     gateway ever started, still reads as an upgrade; that first start is the window.
     """
+    global _BASELINE_PENDING
     try:
         if _store_path().exists() or host_exec_granted(APP_NAME):
             return
@@ -155,6 +168,9 @@ def mark_fresh_baseline() -> None:
             if _read_store() is None:
                 _write_store({})
     except OSError:
+        # Fail closed: until the empty record lands, an enable in this process is
+        # still a first enable, and adoption writes the empty record instead.
+        _BASELINE_PENDING = True
         logger.warning("could not record the Dev Fleet pod trust baseline", exc_info=True)
 
 
@@ -163,7 +179,7 @@ def _adopt_sync(main_repo: str) -> None:
         if _read_store() is not None:
             return
         try:
-            _write_store({"checkout": _real(main_repo)})
+            _write_store({} if _BASELINE_PENDING else {"checkout": _real(main_repo)})
         except OSError:
             logger.warning("could not record the Dev Fleet checkout", exc_info=True)
 
