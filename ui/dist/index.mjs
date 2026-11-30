@@ -3199,7 +3199,8 @@ function DevFleetPage() {
 						}
 					}));
 					pollProvisionRun(name, rid, t0, lines);
-				} else if (run.exit_code !== 0) {
+				} else if (run.exit_code === 0) recordProvisioned(name, rid);
+				else {
 					setProv((p) => ({
 						...p,
 						[name]: {
@@ -3443,6 +3444,23 @@ function DevFleetPage() {
 			autoSend: true
 		});
 	}
+	async function recordProvisioned(name, rid) {
+		let rec;
+		try {
+			rec = await postGateway("/pod-venv-record", { name });
+		} catch (e) {
+			const status = e?.status;
+			notify(e?.message || String(e), { type: "error" });
+			if (status !== 409) return;
+		}
+		if (rec && !rec.ok) notify(rec.error || i18nT("pages.devFleetPage.failed"), { type: "error" });
+		try {
+			await post("/pod/provision/dismiss", {
+				name,
+				run_id: rid
+			});
+		} catch {}
+	}
 	async function pollProvisionRun(name, rid, startedAt, seed = []) {
 		let acc = seed.slice();
 		for (let i = 0; i < 900; i++) {
@@ -3461,6 +3479,7 @@ function DevFleetPage() {
 				const ok = run.exit_code === 0;
 				notify(ok ? i18nT("pages.devFleetPage.provisioned") : i18nT("pages.devFleetPage.provision_failed_exit_code", { code: run.exit_code }), { type: ok ? "success" : "error" });
 				if (ok) {
+					await recordProvisioned(name, rid);
 					setProv((p) => ({
 						...p,
 						[name]: {

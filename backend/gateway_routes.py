@@ -33,6 +33,10 @@ sandboxed backend is reverse-proxied at ``/apps/dev-fleet/api/``):
     gate. It runs here for a different reason than the pointer: the pod certifies
     only a caller in the gateway's own namespaces, so a mint from the sandboxed
     backend is always refused (``member_owner_token_refused``).
+``POST pod-venv-record``
+    Record a worktree's venv as built by Provision, so a pod may start from it
+    (``pod_trust``). Same owner-only gate: the record lives in the sealed
+    ``host-exec-grants/`` directory, which only this process can write.
 ``GET live-target``
     The pointer-state read broker: ``{live, staged, staged_cancel_available,
     previous, live_verified}`` as
@@ -207,6 +211,12 @@ async def handle_live_target(request: web.Request) -> web.Response:
             status=403,
         )
     fresh = request.query.get("fresh", "") in ("1", "true", "yes")
+    # The backend calls this from its first poll on, so an install that turns Dev
+    # Fleet on records its pod trust baseline here before any pod start reads it.
+    # Gateway state only: nothing in this request steers what is recorded.
+    from kiro_crew.apps.builtins.dev_fleet import pod_trust
+
+    await pod_trust.adopt_existing()
     # ``pointer_state`` is gateway-local here (the provider is only installed in the
     # backend): it reads and validates the pointer file and resolves paths, all
     # synchronous filesystem work, so it runs on the executor rather than the loop.
@@ -458,6 +468,46 @@ async def handle_pod_token(request: web.Request) -> web.Response:
     return web.json_response(result)
 
 
+@_require_enabled
+@_require_owner_human("dev_fleet_pod_venv_record")
+async def handle_pod_venv_record(request: web.Request) -> web.Response:
+    """POST /api/apps/dev-fleet/pod-venv-record — body ``{name}``; answers ``{ok}``.
+
+    The owner's page sends this when a Provision the backend ran ends with exit 0, so
+    the gateway records that worktree's venv as provisioned (``pod_trust``). Only the
+    gateway can write the sealed record. OWNER-ONLY and refused for every app
+    principal: Dev Fleet's own token is readable by the build children it would
+    vouch for.
+    """
+    body, err = await read_bounded_json(request)
+    if err is not None:
+        return err
+    assert body is not None
+    name = body.get("name")
+    if not isinstance(name, str) or not name or "\x00" in name or len(name) > _MAX_POD_NAME_LEN:
+        return web.json_response(
+            {
+                "ok": False,
+                "code": "invalid_name",
+                "error": f"'name' must be a non-empty string of at most "
+                f"{_MAX_POD_NAME_LEN} characters without NUL bytes",
+            },
+            status=400,
+        )
+    refused = await _ensure_repo()
+    if refused is not None:
+        return refused
+    from kiro_crew.apps.builtins.dev_fleet import pod_trust
+
+    try:
+        ok, why = await pod_trust.record_venv(name)
+    except repository.RepoUnavailable as exc:
+        ok, why = False, f"Dev Fleet main checkout unavailable: {exc}"
+    result: dict[str, Any] = {"ok": True} if ok else {"ok": False, "error": runtime._redact(why)}
+    _audit(request, "dev_fleet_pod_venv_record", result, target=name)
+    return web.json_response(result, status=200 if ok else 409)
+
+
 #: Result ``code``s that are a 503 (no OS sandbox backend, so a step did not run)
 #: rather than a 409 the caller can act on. The action answers ``sandbox_unavailable``
 #: whichever step met the missing backend -- a network read, the fetch or a strict
@@ -582,6 +632,7 @@ def register_routes(app: web.Application) -> None:
     app.router.add_post(f"{API_PREFIX}/restart-gateway", handle_restart_gateway)
     app.router.add_post(f"{API_PREFIX}/make-live", handle_make_live)
     app.router.add_post(f"{API_PREFIX}/pod-token", handle_pod_token)
+    app.router.add_post(f"{API_PREFIX}/pod-venv-record", handle_pod_venv_record)
     app.router.add_post(f"{API_PREFIX}/create-release-worktree", handle_create_release_worktree)
 
 
@@ -592,6 +643,7 @@ __all__ = (
     "handle_live_target",
     "handle_make_live",
     "handle_pod_token",
+    "handle_pod_venv_record",
     "handle_removal_lease_acquire",
     "handle_removal_lease_release",
     "handle_removal_lease_renew",

@@ -20,6 +20,7 @@ import json
 from typing import Any
 
 import pytest
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from aiohttp import web
 
 from backend import agent_pod_api, agent_tools

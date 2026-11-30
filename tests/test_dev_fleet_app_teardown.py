@@ -9,6 +9,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
@@ -428,6 +429,9 @@ async def test_pod_provision_registers_disk_invalidation(monkeypatch):
         "shielded_prepare_off_loop",
         AsyncMock(return_value=(["kirocrew", "pod", "provision", "feat-x"], {}, None)),
     )
+
+    # The backend's hook; the gateway's also records the venv (test_dev_fleet_pod_trust).
+    monkeypatch.setattr(live_mod, "running_in_backend", lambda: True)
 
     result = await wt_ops._pod_provision("feat-x")
     assert result == {"ok": True, "run_id": "rid-1"}
