@@ -243,6 +243,19 @@ def _fresh_dev_fleet_service_reads(_floor_monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.fixture(autouse=True)
+def _fresh_dev_fleet_pod_trust_baseline(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test with no failed pod trust baseline write remembered.
+
+    ``pod_trust._BASELINE_PENDING`` is set when a gateway start could not write the
+    empty record, and read by every later adoption in the process; one test's failed
+    write would make another's upgrade adopt nothing.
+    """
+    pod_trust = sys.modules.get("backend.pod_trust")
+    if pod_trust is not None:
+        _floor_monkeypatch.setattr(pod_trust, "_BASELINE_PENDING", False)
+
+
+@pytest.fixture(autouse=True)
 def _disable_dev_fleet_background_tasks(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """Stop the backend's app-startup hook from starting its background loops.
 
