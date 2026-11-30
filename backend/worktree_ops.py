@@ -906,6 +906,7 @@ if TYPE_CHECKING:  # names it serves from outside the owner family, from their h
     from . import (  # noqa: F401
         live,
         npm_preflight,
+        pod_trust,
     )
     from kiro_crew.executors import (  # noqa: F401
         subprocess_executor,

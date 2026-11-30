@@ -9,7 +9,6 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
@@ -430,17 +429,9 @@ async def test_pod_provision_registers_disk_invalidation(monkeypatch):
         AsyncMock(return_value=(["kirocrew", "pod", "provision", "feat-x"], {}, None)),
     )
 
-    import kiro_crew.apps.builtins.dev_fleet.worktree_ops_pods as wt_ops_pods
-
-    invalidated: list[bool] = []
-    monkeypatch.setattr(fleet_state_mod, "_disk_invalidate", lambda: invalidated.append(True))
-    # What the hook then does with the venv is pinned in test_dev_fleet_pod_trust.
-    monkeypatch.setattr(wt_ops_pods, "_on_provisioned", AsyncMock())
-
     result = await wt_ops._pod_provision("feat-x")
     assert result == {"ok": True, "run_id": "rid-1"}
-    captured["on_finish"]()
-    assert invalidated == [True]
+    assert captured.get("on_finish") is fleet_state_mod._disk_invalidate
 
 
 @pytest.mark.asyncio
