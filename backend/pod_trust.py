@@ -35,13 +35,15 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from . import repository
+from . import repository, runtime
 from kiro_crew.apps.host_exec_grants import GRANTS_LEAF, host_exec_granted
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
@@ -92,14 +94,31 @@ def _real(path: str) -> str:
 _MAX_IDENTITY_FILE = 64 * 1024 * 1024
 
 
-def _digest(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
+#: Links followed inside the venv before the identity gives up on a chain.
+_MAX_LINK_HOPS = 8
+
+
+def _digest(path: Path, head: list[bytes] | None = None) -> str:
+    """SHA-256 of the regular file at *path*; *head*, when given, receives its first chunk.
+
+    Opened non-blocking and checked as a regular file before any read, so a FIFO or
+    device planted in the agent-writable worktree is refused instead of stalling an
+    executor thread.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"{path} is not a regular file")
         # The size check refuses a big file unread; the count still bounds one that grows.
-        if os.fstat(fh.fileno()).st_size > _MAX_IDENTITY_FILE:
+        if st.st_size > _MAX_IDENTITY_FILE:
             raise OSError(f"{path} is too large to be a venv launcher")
+        h = hashlib.sha256()
         read = 0
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            if head is not None and not read:
+                head.append(chunk)
             read += len(chunk)
             if read > _MAX_IDENTITY_FILE:
                 raise OSError(f"{path} is too large to be a venv launcher")
@@ -107,28 +126,73 @@ def _digest(path: Path) -> str:
     return h.hexdigest()
 
 
+def _inside(path: Path, root: Path) -> bool:
+    here, base = os.path.normpath(path), os.path.normpath(root)
+    return here == base or here.startswith(base + os.sep)
+
+
+def _interpreter(start: Path, venv: Path, files: list[Path]) -> list[str]:
+    """Identity parts of the interpreter at *start*: each link's text while the chain
+    stays inside *venv*, then the bytes of a file inside it. A link that leaves the
+    venv ends the chain by its text alone, so a patch update of the system or
+    Homebrew Python behind it does not void the identity. *files* receives every
+    path inside the venv the chain passed through.
+    """
+    parts: list[str] = []
+    path = start
+    for _ in range(_MAX_LINK_HOPS):
+        files.append(path)
+        if not path.is_symlink():
+            parts.append(_digest(path))
+            return parts
+        text = os.readlink(path)
+        parts.append("link:" + text)
+        nxt = Path(text) if os.path.isabs(text) else path.parent / text
+        if not _inside(nxt, venv):
+            return parts
+        path = nxt
+    raise OSError(f"{start} links on too far inside the venv")
+
+
+def _shebang(head: list[bytes]) -> Path | None:
+    first = head[0].split(b"\n", 1)[0] if head else b""
+    if not first.startswith(b"#!"):
+        return None
+    words = first[2:].strip().split()
+    return Path(os.fsdecode(words[0])) if words else None
+
+
+def _identity(checkout: str) -> tuple[str | None, list[Path]]:
+    """:func:`venv_identity`, and the venv files it covers (for clearing)."""
+    root = Path(checkout)
+    venv = root / ".venv"
+    entry = prov.venv_bin(root)
+    cfg = venv / "pyvenv.cfg"
+    py = prov.venv_bin_dir(root) / ("python.exe" if platform_compat.IS_WINDOWS else "python")
+    files = [entry, cfg]
+    try:
+        head: list[bytes] = []
+        parts = [_digest(entry, head), _digest(cfg)]
+        parts += _interpreter(py, venv, files)
+        # The entry point names its interpreter itself; follow that one too when it
+        # is another file in the venv (``python3.12``, say).
+        named = _shebang(head)
+        if named is not None and _inside(named, venv) and named != py:
+            parts += _interpreter(named, venv, files)
+    except OSError:
+        return None, files + [py]
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest(), files
+
+
 def venv_identity(checkout: str) -> str | None:
     """A digest of what booting *checkout*'s pod executes first, or None when absent.
 
     The ``kirocrew`` entry point, ``pyvenv.cfg`` (its ``home`` picks the base
-    interpreter) and the venv's ``python``: by its link text when it is a symlink, as on
-    Linux and macOS, so a patch update of the system Python does not void it; by content
-    when it is a copied launcher, as on Windows.
+    interpreter), and the venv's ``python`` plus the interpreter the entry point names,
+    each followed through its links inside the venv (see :func:`_interpreter`). On
+    Windows the copied ``python.exe`` launcher counts by its bytes.
     """
-    entry, cfg, py = _identity_files(Path(checkout))
-    try:
-        parts = [_digest(entry), _digest(cfg)]
-        # One hop, not realpath: a Homebrew ``opt/`` link resolves on into a
-        # versioned Cellar path, which a patch upgrade moves.
-        parts.append("link:" + os.readlink(py) if py.is_symlink() else _digest(py))
-    except OSError:
-        return None
-    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
-
-
-def _identity_files(root: Path) -> list[Path]:
-    py = prov.venv_bin_dir(root) / ("python.exe" if platform_compat.IS_WINDOWS else "python")
-    return [prov.venv_bin(root), root / ".venv" / "pyvenv.cfg", py]
+    return _identity(checkout)[0]
 
 
 def clear_unrecorded_launcher(checkout: str) -> None:
@@ -151,9 +215,13 @@ def clear_unrecorded_launcher(checkout: str) -> None:
     store = _read_store() or {}
     venvs = store.get("venvs")
     want = venvs.get(_real(checkout)) if isinstance(venvs, dict) else None
-    if want and venv_identity(checkout) == want:
+    identity, files = _identity(checkout)
+    if want and identity == want:
         return
-    for path in _identity_files(root):
+    venv = root / ".venv"
+    for path in files:
+        if not _inside(path, venv):
+            continue
         try:
             path.unlink()
         except FileNotFoundError:
@@ -165,6 +233,13 @@ async def prepare_provision(name: str) -> str | None:
     target, err = await repository._find_worktree(name)
     if target is None:
         return err or f"unknown worktree: {name!r}"
+    # Pin first, so ``pod provision`` builds the checkout cleared here rather than
+    # one another worktree's branch resolves the name to.
+    cfg = runtime._load_cfg()
+    if cfg is not None:
+        pin_error = await pin_checked_checkout(cfg, name, target["path"])
+        if pin_error:
+            return pin_error
     try:
         await asyncio.get_running_loop().run_in_executor(
             subprocess_executor(), clear_unrecorded_launcher, target["path"]
@@ -251,12 +326,15 @@ async def pin_checked_checkout(cfg: Any, name: str, checkout: str) -> str | None
     return None
 
 
-def _record_venv_sync(checkout: str) -> bool:
+def _record_venv_sync(checkout: str, expected: str | None) -> str:
+    """Record *checkout*'s venv; ``""`` on success, else why not."""
     if not prov.has_venv(Path(checkout)):
-        return False
+        return "has no current .venv to record"
     identity = venv_identity(checkout)
     if identity is None:
-        return False
+        return "has no current .venv to record"
+    if expected is not None and identity != expected:
+        return "has a .venv that changed after its Provision finished"
     with _WRITE_LOCK:
         store = _read_store() or {}
         venvs = store.get("venvs")
@@ -267,15 +345,28 @@ def _record_venv_sync(checkout: str) -> bool:
             _write_store(store)
         except OSError:
             logger.warning("could not record the provisioned venv of %s", checkout, exc_info=True)
-            return False
-    return True
+            return "could not be recorded"
+    return ""
 
 
-async def record_venv(name: str) -> tuple[bool, str]:
-    """Record worktree *name*'s current venv as provisioned. GATEWAY ONLY.
+async def current_identity(name: str) -> str | None:
+    """Worktree *name*'s venv identity now, or None. The backend notes it on a run."""
+    target, _err = await repository._find_worktree(name)
+    if target is None:
+        return None
+    return await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), venv_identity, target["path"]
+    )
 
-    Only a caller that saw a Provision succeed calls this. ``(False, why)`` when the
-    worktree is unknown, its checkout is unregistered or its venv is missing or stale.
+
+async def record_venv(name: str, expected: str | None = None) -> tuple[bool, str]:
+    """Record worktree *name*'s venv as provisioned. GATEWAY ONLY.
+
+    Only a caller that saw a Provision succeed calls this. *expected* is the identity
+    seen when that run finished, when the caller is not the process that ran it: the
+    venv is recorded only if it still matches, so a file swapped in after the run is
+    not certified. ``(False, why)`` when the worktree is unknown, its checkout is
+    unregistered, or its venv is missing, stale or changed.
     """
     target, err = await repository._find_worktree(name)
     if target is None:
@@ -291,22 +382,40 @@ async def record_venv(name: str) -> tuple[bool, str]:
     )
     if not registered:
         return False, f"the checkout {main_repo} is not registered"
-    if not await loop.run_in_executor(subprocess_executor(), _record_venv_sync, target["path"]):
-        return False, f"{name!r} has no current .venv to record"
+    why = await loop.run_in_executor(
+        subprocess_executor(), _record_venv_sync, target["path"], expected
+    )
+    if why:
+        return False, f"{name!r} {why}"
     return True, ""
+
+
+#: When this module loaded, which in the gateway is its startup: ``gateway_routes``
+#: imports it at module level. A grant older than this predates the process.
+_LOADED_AT = time.time()
 
 
 def _adopt_sync(main_repo: str, paths: list[str]) -> None:
     with _WRITE_LOCK:
         if _read_store() is not None:
             return
-        venvs = {}
-        for path in paths:
-            identity = venv_identity(path)
-            if identity is not None:
-                venvs[_real(path)] = identity
         try:
-            _write_store({"checkout": _real(main_repo), "venvs": venvs})
+            granted_at = (config_dir() / GRANTS_LEAF / APP_NAME).stat().st_mtime
+        except OSError:
+            return
+        if granted_at >= _LOADED_AT:
+            # Turned on while this process runs: a fresh enable, not an upgrade. Start
+            # from nothing, so venvs and a checkout already on disk are not adopted.
+            baseline: dict[str, Any] = {"venvs": {}}
+        else:
+            venvs = {}
+            for path in paths:
+                identity = venv_identity(path)
+                if identity is not None:
+                    venvs[_real(path)] = identity
+            baseline = {"checkout": _real(main_repo), "venvs": venvs}
+        try:
+            _write_store(baseline)
         except OSError:
             logger.warning("could not record the Dev Fleet pod trust baseline", exc_info=True)
 
@@ -315,8 +424,13 @@ async def adopt_existing() -> None:
     """Record today's checkout and venvs once, so an upgraded install keeps working.
 
     GATEWAY ONLY. Runs only while Dev Fleet holds its owner-enable grant and no record
-    exists yet, so it trusts what the owner already ran before this check existed.
-    After the first write it is a single stat. Never raises.
+    exists yet. A grant older than this process means Dev Fleet was on before this
+    check shipped, so what the owner already ran is adopted. A grant written while
+    this process runs is a fresh enable and starts from an empty record.
+
+    shortcut: a fresh enable followed by a gateway restart before any Dev Fleet call
+    reads as an upgrade; the backend polls within seconds of an enable, so the window
+    is that restart. After the first write this is a single stat. Never raises.
     """
     try:
         loop = asyncio.get_running_loop()

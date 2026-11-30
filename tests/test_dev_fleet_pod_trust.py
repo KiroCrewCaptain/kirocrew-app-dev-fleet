@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -74,10 +75,15 @@ def fleet(tmp_path, monkeypatch):
     return {"home": home, "main": main, "wt": wt, "cli": cli}
 
 
-def _grant(home: Path) -> None:
+def _grant(home: Path, *, before_start: bool = True) -> None:
+    """The owner's Dev Fleet grant; *before_start* dates it before this gateway loaded."""
     grants = home / "host-exec-grants"
     grants.mkdir(parents=True, exist_ok=True)
-    (grants / "dev-fleet").write_text("", encoding="utf-8")
+    marker = grants / "dev-fleet"
+    marker.write_text("", encoding="utf-8")
+    if before_start:
+        old = time.time() - 3600
+        os.utime(marker, (old, old))
 
 
 @pytest.mark.asyncio
@@ -183,7 +189,7 @@ async def test_a_gateway_provision_records_only_a_success(fleet, monkeypatch, ex
     monkeypatch.setattr(fleet_state, "_PROVISION_INFLIGHT", {"wt": "rid-1"})
     monkeypatch.setattr(runtime, "_RUNS", {"rid-1": {"status": "done", "exit_code": exit_code}})
 
-    await worktree_ops_pods._record_if_provisioned("wt")
+    await worktree_ops_pods._on_provisioned("wt")
 
     refusal = await pod_trust.start_refusal("wt")
     assert (refusal is None) is recorded
@@ -287,3 +293,103 @@ async def test_the_start_pins_the_checkout_the_gate_checked(fleet, monkeypatch):
     assert (await worktree_ops._pod_up("wt"))["ok"] is True
     assert pinned == [("wt", str(fleet["wt"]))]
     fleet["cli"].assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_enable_adopts_nothing_already_on_disk(fleet):
+    """Dev Fleet turned on while this gateway runs is not an upgrade: a venv and a
+    discovered checkout already on disk are not trusted by default."""
+    from backend import pod_trust
+
+    _grant(fleet["home"], before_start=False)
+    await pod_trust.adopt_existing()
+
+    result = await worktree_ops._pod_up("wt")
+    assert result["ok"] is False and "not one you registered" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_venv_changed_after_its_provision_finished_is_not_recorded(fleet, monkeypatch):
+    """The page reports a backend Provision later; the venv must still be what it saw."""
+    from backend import pod_trust
+
+    monkeypatch.setattr(repository, "MAIN_REPO_INFERRED", False)
+    seen = pod_trust.venv_identity(str(fleet["wt"]))
+    prov.venv_bin(fleet["wt"]).write_text("#!/bin/sh\necho other\n", encoding="utf-8")
+
+    ok, why = await pod_trust.record_venv("wt", seen)
+
+    assert ok is False and "changed after its Provision finished" in why
+    assert (await worktree_ops._pod_up("wt"))["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_backend_provision_notes_the_identity_on_its_run(fleet, monkeypatch):
+    from backend import live, pod_trust, worktree_ops_pods
+
+    monkeypatch.setattr(live, "running_in_backend", lambda: True)
+    monkeypatch.setattr(fleet_state, "_PROVISION_INFLIGHT", {"wt": "rid-1"})
+    monkeypatch.setattr(runtime, "_RUNS", {"rid-1": {"status": "done", "exit_code": 0}})
+
+    await worktree_ops_pods._on_provisioned("wt")
+
+    assert runtime._RUNS["rid-1"]["venv_identity"] == pod_trust.venv_identity(str(fleet["wt"]))
+    assert not (fleet["home"] / "host-exec-grants" / "dev-fleet.pod-trust.json").exists()
+
+
+@_POSIX_ONLY
+def test_a_fifo_in_the_venv_is_refused_without_blocking(tmp_path):
+    from backend import pod_trust
+
+    _make_venv(tmp_path)
+    cfg = tmp_path / ".venv" / "pyvenv.cfg"
+    cfg.unlink()
+    os.mkfifo(cfg)
+
+    assert pod_trust.venv_identity(str(tmp_path)) is None
+
+
+@_POSIX_ONLY
+def test_identity_follows_links_inside_the_venv_to_the_file(tmp_path):
+    """``bin/python`` -> ``python3.12`` in the venv: replacing that file changes it."""
+    from backend import pod_trust
+
+    _make_venv(tmp_path, link=False)
+    bindir = prov.venv_bin_dir(tmp_path)
+    (bindir / "python").unlink()
+    (bindir / "python3.12").write_bytes(b"interpreter")
+    (bindir / "python").symlink_to("python3.12")
+    before = pod_trust.venv_identity(str(tmp_path))
+    (bindir / "python3.12").write_bytes(b"replaced")
+
+    assert before is not None and pod_trust.venv_identity(str(tmp_path)) != before
+
+
+@_POSIX_ONLY
+def test_identity_covers_the_interpreter_the_entry_point_names(tmp_path):
+    from backend import pod_trust
+
+    _make_venv(tmp_path)
+    bindir = prov.venv_bin_dir(tmp_path)
+    named = bindir / "python3.12"
+    named.write_bytes(b"interpreter")
+    prov.venv_bin(tmp_path).write_text(f"#!{named}\nimport sys\n", encoding="utf-8")
+    before = pod_trust.venv_identity(str(tmp_path))
+    named.write_bytes(b"replaced")
+
+    assert before is not None and pod_trust.venv_identity(str(tmp_path)) != before
+
+
+@pytest.mark.asyncio
+async def test_a_provision_pins_the_checkout_it_clears(fleet, monkeypatch):
+    from backend import pod_trust
+
+    pinned: list[tuple[str, str]] = []
+    monkeypatch.setattr(runtime, "_load_cfg", lambda: object())
+    monkeypatch.setattr(
+        runtime.rt, "pin_checkout", lambda cfg, name, path: pinned.append((name, str(path)))
+    )
+
+    assert await pod_trust.prepare_provision("wt") is None
+    assert pinned == [("wt", str(fleet["wt"]))]
+    assert not prov.venv_bin(fleet["wt"]).exists()

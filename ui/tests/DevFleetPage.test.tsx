@@ -942,18 +942,18 @@ describe('DevFleetPage', () => {
         return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))
       }
       if (u.includes('/pod/provision')) return Promise.resolve(new Response(JSON.stringify({ ok: true, run_id: `run-r${exitCode}` }), { status: 200 }))
-      if (u.includes('/run?id=run-r')) return Promise.resolve(new Response(JSON.stringify({ status: 'done', exit_code: exitCode, output: [] }), { status: 200 }))
+      if (u.includes('/run?id=run-r')) return Promise.resolve(new Response(JSON.stringify({ status: 'done', exit_code: exitCode, output: [], venv_identity: exitCode === 0 ? 'a'.repeat(64) : null }), { status: 200 }))
       return Promise.resolve(new Response('{}', { status: 200 }))
     })
     renderPage()
     await waitFor(() => expect(screen.getByText('unprov')).toBeInTheDocument())
     fireEvent.click(screen.getByText('Provision'))
-    await waitFor(() => expect(recorded).toEqual([{ name: 'unprov' }]), { timeout: 4000 })
+    await waitFor(() => expect(recorded).toEqual([{ name: 'unprov', identity: 'a'.repeat(64) }]), { timeout: 4000 })
     await waitFor(() => expect(screen.getByText('Provision')).toBeInTheDocument(), { timeout: 6000 })
     exitCode = 1
     fireEvent.click(screen.getByText('Provision'))
     await waitFor(() => expect(screen.getByTestId('provision-error-unprov')).toBeInTheDocument(), { timeout: 4000 })
-    expect(recorded).toEqual([{ name: 'unprov' }])
+    expect(recorded).toEqual([{ name: 'unprov', identity: 'a'.repeat(64) }])
   }, 20000)
 
   // A page closed while the run finished: the backend keeps the successful run
@@ -965,7 +965,7 @@ describe('DevFleetPage', () => {
       const u = typeof url === 'string' ? url : (url as Request).url
       if (u.includes('/fleet')) return Promise.resolve(new Response(JSON.stringify(fleet), { status: 200 }))
       if (u.includes('/disk')) return Promise.resolve(new Response(JSON.stringify({ total_mb: 51200 }), { status: 200 }))
-      if (u.includes('/run?id=run-done')) return Promise.resolve(new Response(JSON.stringify({ status: 'done', exit_code: 0, output: [] }), { status: 200 }))
+      if (u.includes('/run?id=run-done')) return Promise.resolve(new Response(JSON.stringify({ status: 'done', exit_code: 0, output: [], venv_identity: 'a'.repeat(64) }), { status: 200 }))
       if (u === '/api/apps/dev-fleet/pod-venv-record' || u.includes('/pod/provision/dismiss')) {
         calls.push(u)
         return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))

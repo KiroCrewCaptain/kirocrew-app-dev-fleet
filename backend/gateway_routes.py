@@ -71,11 +71,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
-from . import live, repository, runtime
+from . import live, pod_trust, repository, runtime
 from kiro_crew.apps.manager import is_app_enabled
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
@@ -214,8 +215,6 @@ async def handle_live_target(request: web.Request) -> web.Response:
     # The backend calls this from its first poll on, so an install that turns Dev
     # Fleet on records its pod trust baseline here before any pod start reads it.
     # Gateway state only: nothing in this request steers what is recorded.
-    from kiro_crew.apps.builtins.dev_fleet import pod_trust
-
     await pod_trust.adopt_existing()
     # ``pointer_state`` is gateway-local here (the provider is only installed in the
     # backend): it reads and validates the pointer file and resolves paths, all
@@ -468,14 +467,19 @@ async def handle_pod_token(request: web.Request) -> web.Response:
     return web.json_response(result)
 
 
+#: A venv identity as ``pod_trust.venv_identity`` prints it: a SHA-256 hex digest.
+_IDENTITY_RE = re.compile(r"[0-9a-f]{64}")
+
+
 @_require_enabled
 @_require_owner_human("dev_fleet_pod_venv_record")
 async def handle_pod_venv_record(request: web.Request) -> web.Response:
-    """POST /api/apps/dev-fleet/pod-venv-record — body ``{name}``; answers ``{ok}``.
+    """POST /api/apps/dev-fleet/pod-venv-record — body ``{name, identity}``; answers ``{ok}``.
 
-    The owner's page sends this when a Provision the backend ran ends with exit 0, so
-    the gateway records that worktree's venv as provisioned (``pod_trust``). Only the
-    gateway can write the sealed record. OWNER-ONLY and refused for every app
+    The owner's page sends this when a Provision the backend ran ends with exit 0,
+    with the venv identity the backend saw at that finish. The gateway records the
+    venv only while it still has that identity (``pod_trust``), and only the gateway
+    can write the sealed record. OWNER-ONLY and refused for every app
     principal: Dev Fleet's own token is readable by the build children it would
     vouch for.
     """
@@ -494,18 +498,29 @@ async def handle_pod_venv_record(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    identity = body.get("identity")
+    if not isinstance(identity, str) or not _IDENTITY_RE.fullmatch(identity):
+        return web.json_response(
+            {
+                "ok": False,
+                "code": "invalid_identity",
+                "error": "'identity' must be the venv identity the Provision run reported",
+            },
+            status=400,
+        )
     refused = await _ensure_repo()
     if refused is not None:
         return refused
-    from kiro_crew.apps.builtins.dev_fleet import pod_trust
-
     try:
-        ok, why = await pod_trust.record_venv(name)
+        ok, why = await pod_trust.record_venv(name, identity)
     except repository.RepoUnavailable as exc:
         ok, why = False, f"Dev Fleet main checkout unavailable: {exc}"
-    result: dict[str, Any] = {"ok": True} if ok else {"ok": False, "error": runtime._redact(why)}
-    _audit(request, "dev_fleet_pod_venv_record", result, target=name)
-    return web.json_response(result, status=200 if ok else 409)
+    if ok:
+        _audit(request, "dev_fleet_pod_venv_record", {"ok": True}, target=name)
+        return web.json_response({"ok": True})
+    error = runtime._redact(why)
+    _audit(request, "dev_fleet_pod_venv_record", {"ok": False, "error": error}, target=name)
+    return web.json_response({"ok": False, "code": "venv_not_recorded", "error": error}, status=409)
 
 
 #: Result ``code``s that are a 503 (no OS sandbox backend, so a step did not run)

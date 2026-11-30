@@ -3445,9 +3445,20 @@ function DevFleetPage() {
 		});
 	}
 	async function recordProvisioned(name, rid) {
+		let identity;
+		for (let i = 0; i < 5 && !identity; i++) {
+			try {
+				identity = (await get("/run?id=" + rid))?.venv_identity || void 0;
+			} catch {}
+			if (!identity) await sleep(1e3);
+		}
+		if (!identity) return;
 		let rec;
 		try {
-			rec = await postGateway("/pod-venv-record", { name });
+			rec = await postGateway("/pod-venv-record", {
+				name,
+				identity
+			});
 		} catch (e) {
 			const status = e?.status;
 			if (status === 403) return;
@@ -3480,7 +3491,7 @@ function DevFleetPage() {
 				const ok = run.exit_code === 0;
 				notify(ok ? i18nT("pages.devFleetPage.provisioned") : i18nT("pages.devFleetPage.provision_failed_exit_code", { code: run.exit_code }), { type: ok ? "success" : "error" });
 				if (ok) {
-					await recordProvisioned(name, rid);
+					recordProvisioned(name, rid);
 					setProv((p) => ({
 						...p,
 						[name]: {

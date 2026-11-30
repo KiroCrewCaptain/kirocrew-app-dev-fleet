@@ -623,8 +623,16 @@ export default function DevFleetPage() {
   // refusal is shown now rather than at the next Up; a network failure keeps
   // the run for the next visit.
   async function recordProvisioned(name: string, rid: string) {
+    // The backend notes the venv identity it saw at the finish a moment after the
+    // run ends; the gateway records the venv only while it still matches.
+    let identity: string | undefined
+    for (let i = 0; i < 5 && !identity; i++) {
+      try { identity = (await api.get<{ venv_identity?: string | null }>('/run?id=' + rid))?.venv_identity || undefined } catch { /* retried below */ }
+      if (!identity) await sleep(1000)
+    }
+    if (!identity) return
     let rec: { ok?: boolean; error?: string } | undefined
-    try { rec = await api.postGateway<{ ok?: boolean; error?: string }>('/pod-venv-record', { name }) }
+    try { rec = await api.postGateway<{ ok?: boolean; error?: string }>('/pod-venv-record', { name, identity }) }
     catch (e: unknown) {
       const status = (e as { status?: number })?.status
       // 403: a viewer who is not the owner; only the owner's visit records.
@@ -654,7 +662,7 @@ export default function DevFleetPage() {
           // Only the gateway may record the venv a pod start will accept, and
           // the backend that ran this Provision is sandboxed, so the page reports
           // the success. A refusal surfaces now rather than at the next Up.
-          await recordProvisioned(name, rid)
+          void recordProvisioned(name, rid)
           // Flash a brief green "Provisioned", then clear. The
           // fleet refetch flips the row to its built state in the meantime.
           setProv((p) => ({ ...p, [name]: { rid, status: 'done', done: true, lines, startedAt, exit: 0 } }))
