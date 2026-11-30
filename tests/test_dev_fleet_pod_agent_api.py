@@ -25,6 +25,8 @@ from aiohttp import web
 from backend import agent_pod_api, agent_tools
 
 _POD_TOOLS = ("pod_up", "pod_restart", "pod_down", "pod_status", "pod_ls")
+#: Every declared tool: the five lifecycle verbs, the API call and the provision run.
+_ALL_POD_TOOLS = (*_POD_TOOLS, "pod_api", "pod_provision_start", "pod_provision_status")
 
 
 def _host_reads_tool_keys() -> bool:
@@ -459,13 +461,34 @@ def _verb(
 def test_pod_tools_are_declared_with_a_verb_each() -> None:
     """A declaration with no verb advertises a tool that cannot run."""
     declared = _declared()
-    assert set(declared) == set(_POD_TOOLS) == set(agent_tools.TOOLS)
-    for name in _POD_TOOLS:
+    assert set(declared) == set(_ALL_POD_TOOLS) == set(agent_tools.TOOLS)
+    for name in _ALL_POD_TOOLS:
         assert declared[name]["result"] == "text", name
         assert declared[name]["maxResultChars"] == 60_000, name
 
 
 @_NEW_HOST
+def test_lifecycle_declarations_stay_compatible_with_adopted_hosts() -> None:
+    """Adopted hosts keep a tool only when it equals the wheel copy.
+
+    These declarations change only together with an app-repository release.
+    """
+    import hashlib
+
+    entries = _declared()
+    expected = {
+        "pod_up": "6930695aa1f9656c3d527cddfe97802545b577e1a6c3c638fe2cb19eedc71d51",
+        "pod_restart": "66715205213235cdf7fefade751ea7068456db4e325edc0e25c97fd9c8567cca",
+        "pod_down": "84543d0dbecbd1e5049fc96a01e30e1a2e5ba07f6e8559cb8ab70eb48a16b19f",
+        "pod_status": "67a8547b106ff56e42f46112cd72e43041519085db18fdbeaa930700b4a68872",
+        "pod_ls": "f33c729f38257745e1ddd450e28f3ca0133baeeafc7f198f5cd8e3054c34b552",
+    }
+    for name, digest in expected.items():
+        assert (
+            hashlib.sha256(json.dumps(entries[name], sort_keys=True).encode()).hexdigest() == digest
+        ), name
+
+
 def test_pod_tools_keep_the_core_validation_bounds() -> None:
     """The bounds the core tool held are the declaration's, so the same calls are refused."""
     from kiro_crew.apps import app_agent_tools
@@ -503,6 +526,9 @@ def test_pod_tools_wait_as_long_as_the_core_tools_did() -> None:
         "pod_down": 120,
         "pod_status": 45,
         "pod_ls": 45,
+        "pod_api": 60,
+        "pod_provision_start": 60,
+        "pod_provision_status": 30,
     }
 
 
@@ -527,7 +553,8 @@ async def test_pod_up_tool_returns_the_token_verbatim(monkeypatch: pytest.Monkey
     out = _text(await agent_tools.pod_up({"worktree": "kc-wt-1"}))
     assert "tok-abc123" in out
     assert "http://127.0.0.1:7913" in out
-    assert "open: http://127.0.0.1:7913/?token=tok-abc123" in out.splitlines()
+    assert "open: http://127.0.0.1:7913/?token=<token>  (the token above)" in out.splitlines()
+    assert out.count("tok-abc123") == 1, "the open link must not carry the token"
     assert calls == [({"worktree": "kc-wt-1"},)]
 
 
@@ -557,7 +584,7 @@ async def test_a_pod_start_names_its_token_as_the_answers_credential(
     _verb(monkeypatch, "pod_up_response", {"ok": True, "port": 7913, "token": token})
     answer = await agent_tools.pod_up({"worktree": "kc-wt-1"})
     assert answer["credential"] == token
-    assert len(answer["text"]) == 3
+    assert len(answer["text"]) == 2
     assert not any(token in piece for piece in answer["text"])
 
 
@@ -589,7 +616,7 @@ def test_the_core_relays_a_pod_up_reply_byte_for_byte() -> None:
         "checkout: /home/u/clone-a/kc-wt-1\n"
         "limits: memory=4G cpu=200%\n"
         f"token: {token}  (use within 5 min; the session it opens lasts 2h)\n"
-        f"open: http://127.0.0.1:7913/?token={token}\n"
+        "open: http://127.0.0.1:7913/?token=<token>  (the token above)\n"
         "Past its window the pod refuses the token as expired; call pod_up "
         "again (the pod keeps running) for a fresh one.\n"
         "Stop it with pod_down when you are done: kc-wt-1"
@@ -897,6 +924,25 @@ async def test_the_tool_route_knows_only_the_declared_tools(granted: None) -> No
     assert resp.status == 404
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["pod_up", "pod_restart", "pod_down", "pod_status"])
+@pytest.mark.parametrize("arguments", [{}, {"worktree": 7}, {"worktree": "  "}])
+async def test_the_tool_route_refuses_a_bad_worktree_as_a_400(
+    monkeypatch: pytest.MonkeyPatch, granted: None, tool: str, arguments: dict[str, Any]
+) -> None:
+    """A missing, non-string or blank name is a 400 and never reaches the verb.
+
+    On main a missing name raised KeyError, and a blank or non-string one got a 200
+    text refusal; both are now this 400.
+    """
+    monkeypatch.setitem(agent_tools.TOOLS, tool, lambda _a: pytest.fail("no pod work"))
+    resp = await agent_tools.handle_agent_tool(
+        _ToolReq({"tool": tool, "arguments": arguments})  # type: ignore[arg-type]
+    )
+    assert resp.status == 400
+    assert _payload(resp)["code"] == "invalid_worktree"
+
+
 def test_the_route_hook_serves_the_declared_route() -> None:
     from backend import gateway_hooks
 
@@ -1031,7 +1077,7 @@ def test_the_declaration_validates_on_a_host_that_reads_it() -> None:
     block = AgentToolsConfig.from_value(_manifest()["agentTools"])
     assert block.validate("dev-fleet") == []
     assert block.namespace == "pod"
-    assert [t.name for t in block.tools] == list(_POD_TOOLS)
+    assert [t.name for t in block.tools] == list(_ALL_POD_TOOLS)
 
 
 @_NEW_HOST
