@@ -640,6 +640,10 @@ def _audit_granted(request: web.Request, operation: str, *, resources: str, outc
 
 def register_routes(app: web.Application) -> None:
     """Register this app's in-gateway routes (``_mod.register_routes(app)`` contract)."""
+    # Runs at every gateway start, before Dev Fleet can be turned on in this process:
+    # the empty pod trust record it leaves is how a later first enable is told apart
+    # from an upgrade.
+    pod_trust.mark_fresh_baseline()
     app.router.add_get(f"{API_PREFIX}/live-target", handle_live_target)
     app.router.add_post(f"{API_PREFIX}/live-target/removal-lease", handle_removal_lease_acquire)
     app.router.add_put(f"{API_PREFIX}/live-target/removal-lease", handle_removal_lease_renew)

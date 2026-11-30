@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -75,15 +74,10 @@ def fleet(tmp_path, monkeypatch):
     return {"home": home, "main": main, "wt": wt, "cli": cli}
 
 
-def _grant(home: Path, *, before_start: bool = True) -> None:
-    """The owner's Dev Fleet grant; *before_start* dates it before this gateway loaded."""
+def _grant(home: Path) -> None:
     grants = home / "host-exec-grants"
     grants.mkdir(parents=True, exist_ok=True)
-    marker = grants / "dev-fleet"
-    marker.write_text("", encoding="utf-8")
-    if before_start:
-        old = time.time() - 3600
-        os.utime(marker, (old, old))
+    (grants / "dev-fleet").write_text("", encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -301,7 +295,8 @@ async def test_a_fresh_enable_adopts_nothing_already_on_disk(fleet):
     discovered checkout already on disk are not trusted by default."""
     from backend import pod_trust
 
-    _grant(fleet["home"], before_start=False)
+    pod_trust.mark_fresh_baseline()  # a gateway start before Dev Fleet was on
+    _grant(fleet["home"])
     await pod_trust.adopt_existing()
 
     result = await worktree_ops._pod_up("wt")
@@ -393,3 +388,53 @@ async def test_a_provision_pins_the_checkout_it_clears(fleet, monkeypatch):
     assert await pod_trust.prepare_provision("wt") is None
     assert pinned == [("wt", str(fleet["wt"]))]
     assert not prov.venv_bin(fleet["wt"]).exists()
+
+
+def test_an_upgraded_host_gets_no_empty_baseline_at_start(fleet):
+    """With Dev Fleet already on, the start leaves the record to adoption."""
+    from backend import pod_trust
+
+    _grant(fleet["home"])
+    pod_trust.mark_fresh_baseline()
+
+    assert not (fleet["home"] / "host-exec-grants" / "dev-fleet.pod-trust.json").exists()
+
+
+@_POSIX_ONLY
+@pytest.mark.asyncio
+async def test_clearing_never_follows_a_link_out_of_the_venv(fleet, tmp_path):
+    """A directory link inside the venv must not let cleanup delete a file outside."""
+    from backend import pod_trust
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "security_policy.json"
+    victim.write_text("{}", encoding="utf-8")
+    venv = fleet["wt"] / ".venv"
+    (venv / "evil").symlink_to(outside)
+    py = prov.venv_bin_dir(fleet["wt"]) / "python"
+    py.unlink()
+    py.symlink_to("../evil/security_policy.json")
+
+    assert await pod_trust.prepare_provision("wt") is None
+
+    assert victim.read_text(encoding="utf-8") == "{}"
+    assert not py.is_symlink() and not py.exists(), "the bin-level link itself is cleared"
+
+
+@_POSIX_ONLY
+@pytest.mark.asyncio
+async def test_a_linked_venv_directory_is_refused_not_followed(fleet, tmp_path):
+    from backend import pod_trust
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "pyvenv.cfg").write_text("keep", encoding="utf-8")
+    venv = fleet["wt"] / ".venv"
+    venv.rename(fleet["wt"] / "old-venv")
+    venv.symlink_to(elsewhere)
+
+    refusal = await pod_trust.prepare_provision("wt")
+
+    assert refusal is not None and "cannot clear" in refusal
+    assert (elsewhere / "pyvenv.cfg").read_text(encoding="utf-8") == "keep"

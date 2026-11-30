@@ -38,7 +38,6 @@ import os
 import stat
 import sys
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -126,14 +125,20 @@ def _digest(path: Path, head: list[bytes] | None = None) -> str:
     return h.hexdigest()
 
 
-def _inside(path: Path, root: Path) -> bool:
-    here, base = os.path.normpath(path), os.path.normpath(root)
-    return here == base or here.startswith(base + os.sep)
+def _within(path: Path, real_venv: str) -> bool:
+    """Whether *path*'s directory, with every link in it resolved, is in the venv.
+
+    Lexical checks are not enough: the venv is agent-writable, so a directory inside
+    it can be a link to anywhere. The leaf itself is not resolved here; a caller that
+    follows it checks the next hop the same way.
+    """
+    here = os.path.realpath(path.parent)
+    return here == real_venv or here.startswith(real_venv + os.sep)
 
 
-def _interpreter(start: Path, venv: Path, files: list[Path]) -> list[str]:
+def _interpreter(start: Path, real_venv: str, files: list[Path]) -> list[str]:
     """Identity parts of the interpreter at *start*: each link's text while the chain
-    stays inside *venv*, then the bytes of a file inside it. A link that leaves the
+    stays inside the venv, then the bytes of a file inside it. A link that leaves the
     venv ends the chain by its text alone, so a patch update of the system or
     Homebrew Python behind it does not void the identity. *files* receives every
     path inside the venv the chain passed through.
@@ -148,7 +153,7 @@ def _interpreter(start: Path, venv: Path, files: list[Path]) -> list[str]:
         text = os.readlink(path)
         parts.append("link:" + text)
         nxt = Path(text) if os.path.isabs(text) else path.parent / text
-        if not _inside(nxt, venv):
+        if not _within(nxt, real_venv):
             return parts
         path = nxt
     raise OSError(f"{start} links on too far inside the venv")
@@ -166,6 +171,7 @@ def _identity(checkout: str) -> tuple[str | None, list[Path]]:
     """:func:`venv_identity`, and the venv files it covers (for clearing)."""
     root = Path(checkout)
     venv = root / ".venv"
+    real_venv = os.path.realpath(venv)
     entry = prov.venv_bin(root)
     cfg = venv / "pyvenv.cfg"
     py = prov.venv_bin_dir(root) / ("python.exe" if platform_compat.IS_WINDOWS else "python")
@@ -173,12 +179,12 @@ def _identity(checkout: str) -> tuple[str | None, list[Path]]:
     try:
         head: list[bytes] = []
         parts = [_digest(entry, head), _digest(cfg)]
-        parts += _interpreter(py, venv, files)
+        parts += _interpreter(py, real_venv, files)
         # The entry point names its interpreter itself; follow that one too when it
         # is another file in the venv (``python3.12``, say).
         named = _shebang(head)
-        if named is not None and _inside(named, venv) and named != py:
-            parts += _interpreter(named, venv, files)
+        if named is not None and named != py and _within(named, real_venv):
+            parts += _interpreter(named, real_venv, files)
     except OSError:
         return None, files + [py]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest(), files
@@ -195,16 +201,73 @@ def venv_identity(checkout: str) -> str | None:
     return _identity(checkout)[0]
 
 
+def _unlink_at(dir_fd: int, name: str) -> None:
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+
+
+def _unlink_venv_leaves(root: Path, bin_names: set[str]) -> None:
+    """Delete ``.venv/pyvenv.cfg`` and *bin_names* in the venv's bin directory, and
+    nothing else.
+
+    Names, never paths: each is unlinked in a directory descended from the checkout
+    with ``O_NOFOLLOW``, so a link planted for ``.venv`` or its bin directory is
+    refused (``ELOOP``) rather than followed out of the worktree, and ``unlink`` never
+    follows the leaf. Windows has no ``dir_fd``; there a linked or junctioned
+    ``.venv`` or bin directory is refused before deleting by path.
+    """
+    bin_leaf = prov.venv_bin_dir(root).name
+    if os.unlink in os.supports_dir_fd and os.open in os.supports_dir_fd:
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        root_fd = os.open(root, dir_flags)
+        try:
+            try:
+                venv_fd = os.open(".venv", dir_flags | os.O_NOFOLLOW, dir_fd=root_fd)
+            except FileNotFoundError:
+                return
+            try:
+                _unlink_at(venv_fd, "pyvenv.cfg")
+                try:
+                    bin_fd = os.open(bin_leaf, dir_flags | os.O_NOFOLLOW, dir_fd=venv_fd)
+                except FileNotFoundError:
+                    return
+                try:
+                    for name in bin_names:
+                        _unlink_at(bin_fd, name)
+                finally:
+                    os.close(bin_fd)
+            finally:
+                os.close(venv_fd)
+        finally:
+            os.close(root_fd)
+        return
+    venv = root / ".venv"
+    bindir = venv / bin_leaf
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    for directory in (venv, bindir):
+        if os.path.islink(directory) or is_junction(directory):
+            raise OSError(f"{directory} is a link; delete it and run Provision again")
+    for path in (venv / "pyvenv.cfg", *(bindir / name for name in bin_names)):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def clear_unrecorded_launcher(checkout: str) -> None:
-    """Before a Dev Fleet Provision: delete the files the identity covers unless they
-    match the record, so the run rebuilds them rather than leaving them as found.
+    """Before a Dev Fleet Provision: delete the venv files the identity covers unless
+    they match the record, so the run rebuilds them rather than leaving them as found.
 
     ``ensure_venv`` skips a venv that looks current, and a Provision that ends with
     exit 0 is recorded, so without this a launcher swapped in after the last
-    Provision would be recorded as Provision's own. ``python -m venv`` and the
-    editable install recreate all three files. The venv this process runs from is
-    never touched. Raises ``OSError`` when a file cannot be removed, so the caller
-    refuses the run instead of recording what is left.
+    Provision would be recorded as Provision's own. Only ``pyvenv.cfg`` and names in
+    the bin directory are deleted (:func:`_unlink_venv_leaves`); ``python -m venv``
+    and the editable install recreate them, and a chain starting there is rebuilt
+    from its first link. The venv this process runs from is never touched. Raises
+    ``OSError`` when a file cannot be removed, so the caller refuses the run instead
+    of recording what is left.
     """
     root = Path(checkout)
     try:
@@ -218,14 +281,8 @@ def clear_unrecorded_launcher(checkout: str) -> None:
     identity, files = _identity(checkout)
     if want and identity == want:
         return
-    venv = root / ".venv"
-    for path in files:
-        if not _inside(path, venv):
-            continue
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
+    bindir = prov.venv_bin_dir(root)
+    _unlink_venv_leaves(root, {path.name for path in files if path.parent == bindir})
 
 
 async def prepare_provision(name: str) -> str | None:
@@ -269,13 +326,13 @@ def _refusal_sync(main_repo: str, inferred: bool, name: str, checkout: str) -> s
     store = _read_store() or {}
     if not _checkout_registered(main_repo, inferred, store):
         return (
-            f"refusing to start {name!r}: Dev Fleet found the checkout {main_repo} "
+            f"Can't start {name!r}: Dev Fleet found the checkout {main_repo} "
             "by discovery and it is not one you registered. Set dev_fleet.repo_path "
             "in config.json to it, then start the pod again."
         )
     if not prov.has_venv(Path(checkout)):
         return (
-            f"refusing to start {name!r}: its .venv is missing or out of date. "
+            f"Can't start {name!r}: its .venv is missing or out of date. "
             "Run Provision for it on the Dev Fleet page (or pod_provision_start), "
             "then start it again."
         )
@@ -283,7 +340,7 @@ def _refusal_sync(main_repo: str, inferred: bool, name: str, checkout: str) -> s
     want = venvs.get(_real(checkout)) if isinstance(venvs, dict) else None
     if not want or venv_identity(checkout) != want:
         return (
-            f"refusing to start {name!r}: its .venv was not built by Dev Fleet's "
+            f"Can't start {name!r}: its .venv was not built by Dev Fleet's "
             "Provision, or changed after it. Run Provision for it on the Dev Fleet "
             "page (or pod_provision_start), then start it again."
         )
@@ -390,32 +447,41 @@ async def record_venv(name: str, expected: str | None = None) -> tuple[bool, str
     return True, ""
 
 
-#: When this module loaded, which in the gateway is its startup: ``gateway_routes``
-#: imports it at module level. A grant older than this predates the process.
-_LOADED_AT = time.time()
+def mark_fresh_baseline() -> None:
+    """At gateway start: with no owner grant yet, write an empty record.
+
+    This is what tells a later first enable from an upgrade, durably. A host that
+    starts this version without Dev Fleet on gets the empty record now, so turning
+    Dev Fleet on afterwards (from the dashboard or ``kirocrew app enable`` while the
+    gateway is stopped) finds a record and adopts nothing already on disk. A host
+    that already had Dev Fleet on has the grant and no record, which is the upgrade
+    :func:`adopt_existing` is for. Called from ``gateway_routes.register_routes``;
+    a stat, and one small write the first time. Never raises.
+
+    shortcut: a host upgraded and then enabled while stopped, before this version's
+    gateway ever started, still reads as an upgrade; that first start is the window.
+    """
+    try:
+        if _store_path().exists() or host_exec_granted(APP_NAME):
+            return
+        with _WRITE_LOCK:
+            if _read_store() is None:
+                _write_store({"venvs": {}})
+    except OSError:
+        logger.warning("could not record the Dev Fleet pod trust baseline", exc_info=True)
 
 
 def _adopt_sync(main_repo: str, paths: list[str]) -> None:
     with _WRITE_LOCK:
         if _read_store() is not None:
             return
+        venvs = {}
+        for path in paths:
+            identity = venv_identity(path)
+            if identity is not None:
+                venvs[_real(path)] = identity
         try:
-            granted_at = (config_dir() / GRANTS_LEAF / APP_NAME).stat().st_mtime
-        except OSError:
-            return
-        if granted_at >= _LOADED_AT:
-            # Turned on while this process runs: a fresh enable, not an upgrade. Start
-            # from nothing, so venvs and a checkout already on disk are not adopted.
-            baseline: dict[str, Any] = {"venvs": {}}
-        else:
-            venvs = {}
-            for path in paths:
-                identity = venv_identity(path)
-                if identity is not None:
-                    venvs[_real(path)] = identity
-            baseline = {"checkout": _real(main_repo), "venvs": venvs}
-        try:
-            _write_store(baseline)
+            _write_store({"checkout": _real(main_repo), "venvs": venvs})
         except OSError:
             logger.warning("could not record the Dev Fleet pod trust baseline", exc_info=True)
 
@@ -424,13 +490,10 @@ async def adopt_existing() -> None:
     """Record today's checkout and venvs once, so an upgraded install keeps working.
 
     GATEWAY ONLY. Runs only while Dev Fleet holds its owner-enable grant and no record
-    exists yet. A grant older than this process means Dev Fleet was on before this
-    check shipped, so what the owner already ran is adopted. A grant written while
-    this process runs is a fresh enable and starts from an empty record.
-
-    shortcut: a fresh enable followed by a gateway restart before any Dev Fleet call
-    reads as an upgrade; the backend polls within seconds of an enable, so the window
-    is that restart. After the first write this is a single stat. Never raises.
+    exists yet. A host that started this version before Dev Fleet was turned on
+    already has an empty record (:func:`mark_fresh_baseline`), so only an install that
+    had Dev Fleet on before the upgrade reaches here, and what the owner already ran
+    is adopted. After the first write this is a single stat. Never raises.
     """
     try:
         loop = asyncio.get_running_loop()
