@@ -161,6 +161,10 @@ them, the same list the copy that comes with Kiro Crew declares.
   that checkout, or **Make live** onto it.
 - **"Live state unavailable" right after turning the app on.** It clears on its
   own within about a minute.
+- **A worktree is not in the list.** Dev Fleet lists only worktrees whose folder
+  it can open. One whose folder was deleted, or one an agent session made in its
+  own private scratch folder, is left out, even when it is locked. To see the work
+  here, put it in a worktree inside your checkout's `.worktrees` folder.
 - **No pull-request column filled in.** Install the GitHub CLI and sign in.
 - **Prune keeps everything.** It removes only worktrees it can prove shipped: with
   no merged pull request, or with uncommitted files, a worktree is kept and the
