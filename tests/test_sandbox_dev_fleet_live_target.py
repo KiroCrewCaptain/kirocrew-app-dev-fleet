@@ -108,13 +108,17 @@ class TestNoBackendGetsThePointerBack:
         for prefix in _CREW_PREFIXES:
             assert _crew_path(prefix, sandbox._LIVE_TARGET_LEAF) in hidden
 
-    def test_the_isolated_startup_stays_scoped_to_md_notebook(self) -> None:
-        """dev-fleet owns no hidden leaf; the isolated start is keyed on md-notebook alone."""
+    def test_no_backend_has_an_isolated_start_of_its_own(self) -> None:
+        """dev-fleet owns no hidden leaf, and no backend's start is keyed on its app.
+
+        Kiro Crew's md-notebook copy, the one isolated start, left core with
+        kirodotdev/KiroCrew#45000.
+        """
         import kiro_crew.apps.backend  # noqa: F401 -- the source read below
 
         source = inspect.getsource(sys.modules["kiro_crew.apps.backend"])
         assert "dev-fleet" not in sandbox._APP_BACKEND_OWNED_LEAVES
-        assert "_shipped_md_notebook" in source
+        assert "_shipped_md_notebook" not in source
         assert "_shipped_dev_fleet" not in source
 
 

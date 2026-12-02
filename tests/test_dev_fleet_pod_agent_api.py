@@ -948,7 +948,7 @@ def test_the_route_hook_serves_the_declared_route() -> None:
     from backend import gateway_hooks
 
     manifest = _manifest()
-    assert manifest["backend"]["hooks"] == {"routes": "backend.gateway_hooks:register_routes"}
+    assert manifest["backend"]["hooks"]["routes"] == "backend.gateway_hooks:register_routes"
     routes = {(r.method, r.path): r for r in gateway_hooks.register_routes(None)}
     route = routes[("POST", "/" + manifest["agentTools"]["route"])]
     assert route.handler.__wrapped__ is agent_tools.handle_agent_tool
