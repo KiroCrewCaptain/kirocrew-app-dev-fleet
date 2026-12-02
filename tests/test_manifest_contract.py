@@ -3,15 +3,15 @@
 Kiro Crew adopts a user's built-in record onto this repository in place, at a
 pinned commit, so the tree must be something it can take over unchanged:
 
-- the same name, permissions, platform, ``defaultEnabled`` and skills as the
-  built-in (``tests/fixtures/builtin-app.json`` is its manifest at the commit this
-  was ported from), and a version never below its. Adoption refuses a manifest
-  that would widen a grant;
+- the same name, platform, ``defaultEnabled`` and skills as the built-in
+  (``tests/fixtures/builtin-app.json`` is its manifest at the commit this was ported
+  from), its permissions or fewer, and a version never below its. Adoption refuses a
+  manifest that would widen a grant;
 - a FILE-style ``backend.entryPoint`` inside the tree: the built-in's module-style
   entry (``kiro_crew.apps.builtins.dev_fleet.server``) resolves only inside the
   Kiro Crew package;
-- the in-gateway routes as ``backend.hooks.routes``, a ``module:callable`` inside
-  the tree;
+- the in-gateway routes as ``backend.hooks.routes`` and the pod-trust adoption as
+  ``backend.hooks.on_startup``, each a ``module:callable`` inside the tree;
 - the bundled skills byte for byte (``tests/fixtures/builtin-skills.sha256``), so
   an agent that uses ``pod-e2e`` or ``feature-demo-recording`` reads what it read;
 - no symlinks or file names a Windows checkout cannot hold, and no hardcoded
@@ -50,7 +50,12 @@ def test_identity_and_grants_match_the_builtin():
     m, b = _manifest(), _builtin()
     assert m["name"] == b["name"] == "dev-fleet"
     assert _version(m["version"]) >= _version(b["version"])
-    assert m["permissions"] == b["permissions"]
+    # Fewer API entries is no widening: the built-in still declares the two retired
+    # Make live and Restart routes of its own, which this app no longer calls.
+    assert set(m["permissions"]["api"]) <= set(b["permissions"]["api"])
+    assert {k: v for k, v in m["permissions"].items() if k != "api"} == {
+        k: v for k, v in b["permissions"].items() if k != "api"
+    }
     assert m["platform"] == b["platform"]
     assert m["defaultEnabled"] == b["defaultEnabled"] is False
     assert m["skills"] == b["skills"]
@@ -63,10 +68,12 @@ def test_backend_entry_and_hooks_resolve_inside_the_tree():
     entry = APP_ROOT / backend["entryPoint"]
     assert entry.is_file() and entry.resolve().is_relative_to(APP_ROOT)
     assert backend["port"] == "auto" and backend["healthCheck"] == "/health"
-    module, _, func = backend["hooks"]["routes"].partition(":")
-    hook_file = APP_ROOT / (module.replace(".", "/") + ".py")
-    assert hook_file.is_file()
-    assert f"def {func}(" in hook_file.read_text(encoding="utf-8")
+    assert set(backend["hooks"]) == {"routes", "on_startup"}
+    for hook in backend["hooks"].values():
+        module, _, func = hook.partition(":")
+        hook_file = APP_ROOT / (module.replace(".", "/") + ".py")
+        assert hook_file.is_file(), hook
+        assert re.search(rf"^(async )?def {func}\(", hook_file.read_text(encoding="utf-8"), re.M), hook
 
 
 def test_minimum_host_is_declared():
@@ -203,21 +210,42 @@ def _matches(entry: str, path: str) -> bool:
     return path == entry or path.startswith(entry + "/")
 
 
-def test_the_grant_covers_the_gateway_routes_and_the_app_list_alone():
-    """The page's host calls are declared (PORTING.md, gap 3), and nothing next to them.
+#: Kiro Crew's own routes the app calls, each by its exact entry: Make live and Restart
+#: from the page, with the owner's session; the pointer state and the removal lease
+#: from the backend, with its app token (App Kit seam level 34).
+CORE_ROUTES = (
+    "/api/gateway/live-target/cutover",
+    "/api/restart",
+    "/api/gateway/live-target",
+    "/api/gateway/live-target/removal-lease",
+)
 
-    Make live, Restart gateway and Open (pod token) POST to ``/api/apps/dev-fleet/``,
-    and the backend-down banner reads ``/api/apps``. kirodotdev/KiroCrew#36344 declares them in
-    the built-in's manifest (the fixture), the list as the exact entry ``=/api/apps``,
-    so the host's scoped client lets them through and adoption is no widening. A bare
-    ``/api/apps`` would also cover install, uninstall and every other app's routes.
+
+def test_the_grant_covers_the_gateway_routes_and_the_app_list_alone():
+    """The page's and the backend's host calls are declared (PORTING.md, gap 3), and
+    nothing next to them.
+
+    Open (pod token) and Create release worktree POST to ``/api/apps/dev-fleet/``,
+    Make live and Restart to Kiro Crew's own routes, and the backend-down banner reads
+    ``/api/apps``; the backend reads the pointer and holds leases on Kiro Crew's
+    live-target routes. kirodotdev/KiroCrew#36344 and the core change that moved Dev Fleet
+    onto those routes declare them in the built-in's manifest (the fixture), the host
+    routes as exact entries, so the host's scoped client lets them through and adoption is
+    no widening. A bare ``/api/apps`` would also cover install, uninstall and every other
+    app's routes, and the pointer and lease routes answer only their exact entry.
     """
     declared = _manifest()["permissions"]["api"]
-    for path in ("/api/apps/dev-fleet/make-live", "/api/apps/dev-fleet/restart-gateway",
-                 "/api/apps/dev-fleet/pod-token", "/api/apps"):
+    for path in ("/api/apps/dev-fleet/pod-token", "/api/apps/dev-fleet/create-release-worktree",
+                 "/api/apps", *CORE_ROUTES):
         assert any(_matches(d, path) for d in declared), path
+    for route in CORE_ROUTES:
+        assert f"={route}" in declared, route
     for path in ("/api/apps/install", "/api/apps/registry/install", "/api/apps/other/enable",
-                 "/api/apps/", "/api/appsx", "/api/sessions"):
+                 "/api/apps/", "/api/appsx", "/api/sessions", "/api/gateway",
+                 "/api/gateway/live-target/other", "/api/restart/when-idle",
+                 "/api/apps/dev-fleet/make-live", "/api/apps/dev-fleet/restart-gateway"):
         assert not any(_matches(d, path) for d in declared), path
     text = _bundle_text()
     assert '"/api/apps/dev-fleet"' in text
+    assert '"/api/gateway/live-target/cutover"' in text and '"/api/restart"' in text
+    assert '"/make-live"' not in text and '"/restart-gateway"' not in text

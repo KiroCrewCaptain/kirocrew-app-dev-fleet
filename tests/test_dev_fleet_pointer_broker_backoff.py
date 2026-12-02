@@ -33,7 +33,7 @@ def _gateway(answers: list[tuple[int, dict[str, str]]]) -> tuple[web.Application
 
     app = web.Application()
     app.router.add_post("/api/apps/dev-fleet/token", token)
-    app.router.add_get("/api/apps/dev-fleet/live-target", state)
+    app.router.add_get(pointer_broker.POINTER_ROUTE, state)
     return app, seen
 
 

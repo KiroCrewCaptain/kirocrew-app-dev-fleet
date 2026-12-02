@@ -2,16 +2,19 @@
  * Dev Fleet API client, over the host's permission-scoped client (`useAppApi`).
  *
  * Most routes are served by the SPAWNED backend, reverse-proxied at
- * `/apps/dev-fleet/api/...`, which this app's `permissions.api` declares. Four are
- * served by the gateway process itself under `/api/apps/dev-fleet/...`:
- * `make-live` and `restart-gateway` touch the live-target pointer (or its cutover
- * latch), which is masked from the sandboxed backend and everything it spawns,
- * `pod-token` mints a pod's dashboard token, which the pod refuses to issue to the
- * sandboxed backend, and `create-release-worktree` checks out the newest stable
- * tag, which must run at a strict tier with credentials bind-masked: only a
- * gateway-driven spawn gets that. `postGateway` targets that namespace. The
- * built-in's compiled page called it as dashboard code; this bundle calls it
- * through the scoped client, which admits only what `permissions.api` declares.
+ * `/apps/dev-fleet/api/...`, which this app's `permissions.api` declares. Two are
+ * served by the gateway process itself under `/api/apps/dev-fleet/...`: `pod-token`
+ * mints a pod's dashboard token, which the pod refuses to issue to the sandboxed
+ * backend, and `create-release-worktree` checks out the newest stable tag, which
+ * must run at a strict tier with credentials bind-masked: only a gateway-driven
+ * spawn gets that. `postGateway` targets that namespace.
+ *
+ * Make live and Restart are Kiro Crew's own routes, which name no app:
+ * `CUTOVER_PATH` (the live-target cutover, the machine owner's alone) and
+ * `RESTART_PATH` (the restart Settings → About uses). `postHost` sends them with
+ * the page's session. The built-in's compiled page called its routes as dashboard
+ * code; this bundle calls them through the scoped client, which admits only what
+ * `permissions.api` declares, each of the two by its exact entry.
  *
  * A refusal is a `DevFleetApiError` carrying the status, the raw body and the
  * backend's own sentence (`{"error": ...}`), so the page can tell a state to act
@@ -120,6 +123,40 @@ export function postGateway<T = any>(path: string, body: unknown): Promise<T> {
     },
     GATEWAY_BASE,
   )
+}
+
+/** The gateway's live-target cutover: Make live, its staged cancel and its undo. */
+export const CUTOVER_PATH = '/api/gateway/live-target/cutover'
+/** Kiro Crew's own restart, the one Settings → About uses. */
+export const RESTART_PATH = '/api/restart'
+
+/** POST to one of Kiro Crew's own routes (`CUTOVER_PATH`, `RESTART_PATH`). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function postHost<T = any>(path: typeof CUTOVER_PATH | typeof RESTART_PATH, body: unknown): Promise<T> {
+  return request<T>(
+    '',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    path,
+  )
+}
+
+/**
+ * The live gateway's start identity as the backend reports it now, or null when it
+ * cannot be read. `POST /api/restart` names none, so a restart reads it first and
+ * waits for a different one (`awaitGatewayBackGlobal`).
+ */
+export async function gatewayStartId(): Promise<string | null> {
+  try {
+    const j = await get<{ start_id?: unknown }>('/health')
+    const id = j?.start_id
+    return typeof id === 'string' || typeof id === 'number' ? String(id) : null
+  } catch {
+    return null
+  }
 }
 
 /** The backend's restart-handshake health (`/apps/dev-fleet/api/health`), unparsed. */
