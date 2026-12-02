@@ -159,6 +159,20 @@ export async function gatewayStartId(): Promise<string | null> {
   }
 }
 
+/**
+ * Whether a refused restart was Kiro Crew waiting out a worktree removal: it answers
+ * `POST /api/restart` with 409 `removal_in_progress` while one runs, since the restart
+ * would cut its `git worktree remove` mid-way.
+ */
+export function restartHeldByRemoval(e: unknown): boolean {
+  if (!(e instanceof DevFleetApiError) || e.status !== 409) return false
+  try {
+    return (JSON.parse(e.body) as { code?: unknown })?.code === 'removal_in_progress'
+  } catch {
+    return false
+  }
+}
+
 /** The backend's restart-handshake health (`/apps/dev-fleet/api/health`), unparsed. */
 export function rawHealth(signal: AbortSignal): Promise<Response> {
   return client().raw(`${BASE}/health`, { credentials: 'same-origin', signal })

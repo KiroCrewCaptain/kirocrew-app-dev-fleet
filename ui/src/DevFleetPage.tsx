@@ -928,11 +928,18 @@ export default function DevFleetPage() {
 
   // Kiro Crew's own restart (`POST /api/restart`), the one Settings → About uses.
   // It answers before it re-execs and names no start identity, so the one to wait
-  // past is read from the backend first.
+  // past is read from the backend first. Kiro Crew refuses it while a worktree
+  // removal runs (the restart would cut its `git worktree remove` mid-way), and the
+  // page says so in its own words.
   async function requestRestart(): Promise<{ ok: boolean; error?: string; startId: string | null }> {
     const startId = await api.gatewayStartId()
-    const r = await api.postHost<{ ok?: boolean; error?: string }>(api.RESTART_PATH, {})
-    return { ok: r?.ok === true, error: r?.error, startId }
+    try {
+      const r = await api.postHost<{ ok?: boolean; error?: string }>(api.RESTART_PATH, {})
+      return { ok: r?.ok === true, error: r?.error, startId }
+    } catch (e: unknown) {
+      if (!api.restartHeldByRemoval(e)) throw e
+      return { ok: false, error: i18nT('pages.devFleetPage.restart_waits_for_removal'), startId }
+    }
   }
 
   async function restartGateway() {
