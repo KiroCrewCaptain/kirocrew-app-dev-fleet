@@ -101,3 +101,19 @@ def collect_routes() -> list[tuple[str, str, Callable[..., Awaitable[Any]]]]:
 def register_routes(ctx: Any) -> list[Route]:
     """``backend.hooks.routes``: the built-in's in-gateway routes, made relative."""
     return [Route(method, _relative(path), _adapt(handler)) for method, path, handler in collect_routes()]
+
+
+async def on_startup(ctx: Any) -> None:
+    """``backend.hooks.on_startup``: record an upgraded install's checkout for its pods.
+
+    Runs in the gateway each time the app's hooks are wired (at a start with the app
+    on, and at its enable), after ``register_routes`` wrote the empty baseline a first
+    enable leaves. A host that had Dev Fleet on before pod trust has the owner's grant
+    and no record, and its dashboard pod starts, which run in the backend, read the
+    record the gateway writes; so the gateway writes it here, before any of them can
+    run. The backend's pointer reads, which once did this, now reach Kiro Crew's own
+    route instead of one of this app's. Never raises (``pod_trust.adopt_existing``).
+    """
+    from . import pod_trust
+
+    await pod_trust.adopt_existing()

@@ -233,10 +233,10 @@ def test_route_manifest_and_http_adapter_ownership_are_stable() -> None:
         ("POST", "/api/pod/provision", "api_dev_fleet_pod_provision"),
         ("POST", "/api/pod/provision/dismiss", "api_dev_fleet_pod_provision_dismiss"),
         ("POST", "/api/rebase", "api_dev_fleet_rebase"),
-        # NOT here: /api/restart-gateway and /api/make-live. They touch the live-target
-        # pointer (or its cutover latch), which is masked from this sandboxed backend and
-        # every child it spawns; the gateway process serves them under
-        # /api/apps/dev-fleet/ (gateway_routes.py, pinned by test_dev_fleet_gateway_routes).
+        # NOT here: Make live and Restart. They reach the live-target pointer or the
+        # gateway's own process, which this sandboxed backend must never reach; the page
+        # calls Kiro Crew's /api/gateway/live-target/cutover and /api/restart instead
+        # (pinned by test_dev_fleet_gateway_routes and test_manifest_contract).
     ]
     actual = [
         (route.method, route.resource.canonical, route.handler.__name__)

@@ -90,8 +90,8 @@ built-in from Kiro Crew, not pinning this copy.
    generic, app-agnostic way for a first-party app to carry them first.
    `tests/test_dev_fleet_pod_agent_api.py::test_every_route_is_named_in_the_strict_internal_table`
    reads the host's table and goes red the day they vanish.
-3. **The page's host routes are declared (closed by kirodotdev/KiroCrew#36344).** Make
-   live, Restart gateway and Open (the pod token) POST to the gateway's own routes
+3. **The page's host routes are declared (closed by kirodotdev/KiroCrew#36344).** Open
+   (the pod token) and Create release worktree POST to the gateway's own routes
    under `/api/apps/dev-fleet/` (`ui/src/devFleetApi.ts` `postGateway`), and the
    backend-down banner reads the app list at `/api/apps` (`backendStatus`). The
    built-in's compiled page called them as dashboard code; the bundle calls them
@@ -108,6 +108,22 @@ built-in from Kiro Crew, not pinning this copy.
    `None` on that change). On a host below level 7 the exact entry matches
    nothing, so there the banner keeps its generic text. Pinned by
    `tests/test_manifest_contract.py::test_the_grant_covers_the_gateway_routes_and_the_app_list_alone`.
+   Make live and Restart gateway are no longer this app's routes: under Kiro Crew's
+   ruling D9 (option A) the cutover and the restart are core's generic routes, App
+   Kit seam level 34. The page posts Make live, its staged cancel and Switch back to
+   `POST /api/gateway/live-target/cutover` (the machine owner's alone) and Restart to
+   `POST /api/restart` (`postHost`), and the backend reads the pointer state and
+   holds removal leases on `GET /api/gateway/live-target` and
+   `/api/gateway/live-target/removal-lease` with its app token (`pointer_broker.py`).
+   The manifest declares the four by their exact entries, which the wheel copy
+   declares too, and drops `make-live` and `restart-gateway`, which no route serves
+   now; dropping an entry is no widening. The gateway's lease registry is Kiro
+   Crew's (`backend/live_leases.py` names that module), so an agent's pod start in
+   the gateway and a removal lease see each other. The backend's pointer read used to
+   record an upgraded install's pod-trust checkout; `backend.hooks.on_startup` does
+   that now. The app's own copy of the cutover engine (`live._make_live`,
+   `live._restart_gateway`) is reached by no route and is left for a follow-up to
+   delete with its tests.
 4. **No public backend seam for spawned app processes (open owner question).** The
    backend imports Kiro Crew's private modules directly, as the built-in did:
    `kiro_crew` (`_facade_mirror`, `dep_sync`, `executors`, `frontend`, `hooks`,
@@ -154,16 +170,11 @@ built-in from Kiro Crew, not pinning this copy.
 8. **Not in the catalog.** `KiroCrewApps` has no `git` row for this repository.
 9. **Store listing localization.** No `l10n` block yet: the store row shows the
    English fields.
-10. **The backend starts before its gateway routes exist.** The built-in's
-    in-gateway routes were mounted at gateway startup, before any app backend was
-    spawned. As `backend.hooks.routes` they are registered when the app's hooks are
-    wired, after its backend may already have started, so the backend's first read
-    of the live-target state answers 404 and the page shows **Live state
-    unavailable** until the next read (the display cache holds it for 30 seconds;
-    measured clearing within about 45 seconds of enable on an isolated gateway).
-    Removal and Make Live read the state fresh, so no destructive action relies on
-    the cached failure. Closing it needs Kiro Crew to wire an app's hook routes
-    before spawning its backend.
+10. **The backend starts before its gateway routes exist (closed by the move onto
+    Kiro Crew's live-target routes).** The backend's live-target read was one of this
+    app's hook routes, registered only once the app's hooks were wired, so its first
+    read could answer 404. It now reads Kiro Crew's `GET /api/gateway/live-target`,
+    which every gateway serves from its start.
 
 ## UI
 

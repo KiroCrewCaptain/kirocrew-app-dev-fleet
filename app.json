@@ -37,10 +37,12 @@
     "api": [
       "/apps/dev-fleet/api",
       "/apps/dev-fleet/api/*",
-      "/api/apps/dev-fleet/make-live",
-      "/api/apps/dev-fleet/restart-gateway",
       "/api/apps/dev-fleet/pod-token",
       "/api/apps/dev-fleet/create-release-worktree",
+      "=/api/gateway/live-target/cutover",
+      "=/api/gateway/live-target",
+      "=/api/gateway/live-target/removal-lease",
+      "=/api/restart",
       "/api/pods/host-sign-in/*",
       "=/api/apps"
     ],
@@ -269,7 +271,8 @@
     "port": "auto",
     "healthCheck": "/health",
     "hooks": {
-      "routes": "backend.gateway_hooks:register_routes"
+      "routes": "backend.gateway_hooks:register_routes",
+      "on_startup": "backend.gateway_hooks:on_startup"
     }
   },
   "ui": {

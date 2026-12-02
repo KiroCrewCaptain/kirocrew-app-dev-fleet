@@ -128,9 +128,11 @@ found** and tells you how to name one (see [Settings & data](#settings--data)).
    checks out the newest stable Kiro Crew release as a worktree named
    `release-channel-stable`, so you can start a pod on it and compare.
 
-**Make live**, **Restart gateway**, opening a pod and creating the release
-worktree call Kiro Crew's own routes for this app; the manifest declares each of
-them, the same list the copy that comes with Kiro Crew declares.
+Opening a pod and creating the release worktree call Kiro Crew's routes for this
+app. **Make live** and **Restart gateway** call Kiro Crew's own: Make live answers
+only the person who owns this machine, and Restart gateway is the same restart as
+**Settings → About → Restart gateway**. The manifest declares each of them, the same
+list the copy that comes with Kiro Crew declares.
 
 ## Settings & data
 

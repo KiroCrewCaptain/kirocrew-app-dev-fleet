@@ -1,6 +1,6 @@
 """Dev Fleet make-live: switching the live gateway to another worktree.
 
-Covers the worktree detail view, the restart-gateway endpoint, the make-live plan,
+Covers the worktree detail view, the cutover's own restart, the make-live plan,
 cutover and undo, the committed latch, live-worktree resolution, the pod guard, the
 staged-only path and the user-unit status probes.
 """
@@ -137,7 +137,7 @@ async def test_worktree_detail_design_docs_filter():
     assert set(result["design_docs"]) == {"docs/README.md", "package/docs/spec.md", "design-doc.md"}
 
 
-# restart-gateway endpoint
+# Restart: Kiro Crew's own POST /api/restart, which no Dev Fleet process serves
 
 
 @pytest.mark.asyncio
@@ -179,17 +179,19 @@ async def test_restart_gateway_active_detached():
     assert "restart" in restart_calls[0]
 
 
-@pytest.mark.asyncio
-async def test_restart_gateway_audited():
-    """The restart-gateway endpoint lives in the gateway route module and is a coroutine
-    (the backend does not expose it — see gateway_routes.py)."""
-    import inspect
+def test_neither_process_serves_a_restart_of_its_own():
+    """Restart is Kiro Crew's ``POST /api/restart`` (the one Settings → About uses), so
+    neither the backend nor this app's in-gateway routes serve a second one."""
+    from aiohttp import web as _web
 
     from backend import gateway_routes
 
     assert not hasattr(mod, "api_dev_fleet_restart_gateway")
-    fn = gateway_routes.handle_restart_gateway
-    assert callable(fn) and inspect.iscoroutinefunction(fn)
+    gw = _web.Application()
+    gateway_routes.register_routes(gw)
+    gw_paths = [getattr(r.resource, "canonical", None) for r in gw.router.routes()]
+    assert "/api/apps/dev-fleet/restart-gateway" not in gw_paths
+    assert not hasattr(gateway_routes, "handle_restart_gateway")
 
 
 # make-live (switch the live gateway to another worktree)
@@ -648,11 +650,10 @@ async def test_make_live_already_live_space_path(monkeypatch, tmp_path):
     assert res["ok"] is False and res["code"] == "already_live"
 
 
-def test_make_live_route_registered_and_audited():
-    """/make-live is wired in the GATEWAY route module, not the backend's create_app:
-    the pointer it writes is masked from the backend and every child it spawns."""
-    import inspect
-
+def test_make_live_is_kiro_crews_cutover_route_not_one_of_this_apps():
+    """Make live is Kiro Crew's ``POST /api/gateway/live-target/cutover``: the pointer it
+    writes is masked from the backend and every child it spawns, and this app's own
+    in-gateway namespace serves no second cutover."""
     from aiohttp import web as _web
 
     from backend import gateway_routes
@@ -665,9 +666,8 @@ def test_make_live_route_registered_and_audited():
     gw = _web.Application()
     gateway_routes.register_routes(gw)
     gw_paths = [getattr(r.resource, "canonical", None) for r in gw.router.routes()]
-    assert "/api/apps/dev-fleet/make-live" in gw_paths
-    fn = gateway_routes.handle_make_live
-    assert callable(fn) and inspect.iscoroutinefunction(fn)
+    assert "/api/apps/dev-fleet/make-live" not in gw_paths
+    assert not hasattr(gateway_routes, "handle_make_live")
 
 
 # --- make-live: fail-closed pod guard ---

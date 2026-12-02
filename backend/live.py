@@ -4,8 +4,10 @@ Two processes share this module, and the split between them is the security
 boundary this module exists to respect:
 
 * The **gateway process** owns the live-target pointer (``service/live_target.py``).
-  ``_make_live`` and ``_restart_gateway`` run THERE, behind Dev Fleet's in-gateway
-  routes (``gateway_routes.py``), authorised by the dashboard owner's own request.
+  The cutover the page asks for runs THERE, behind Kiro Crew's own
+  ``POST /api/gateway/live-target/cutover``, authorised by the dashboard owner's own
+  request, and Restart is Kiro Crew's ``POST /api/restart``. No route of this app
+  calls ``_make_live`` or ``_restart_gateway`` any more.
 * The **sandboxed backend** (``server.py``) never touches the pointer file: the OS
   mask over ``live_target.json`` applies to it and to every child it spawns — a
   worktree's ``npm ci`` lifecycle scripts run in the backend's namespace, so any

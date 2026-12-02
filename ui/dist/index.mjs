@@ -513,6 +513,31 @@ function postGateway(path, body) {
 		body: JSON.stringify(body)
 	}, GATEWAY_BASE);
 }
+/** The gateway's live-target cutover: Make live, its staged cancel and its undo. */
+var CUTOVER_PATH = "/api/gateway/live-target/cutover";
+/** Kiro Crew's own restart, the one Settings → About uses. */
+var RESTART_PATH = "/api/restart";
+/** POST to one of Kiro Crew's own routes (`CUTOVER_PATH`, `RESTART_PATH`). */
+function postHost(path, body) {
+	return request("", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(body)
+	}, path);
+}
+/**
+* The live gateway's start identity as the backend reports it now, or null when it
+* cannot be read. `POST /api/restart` names none, so a restart reads it first and
+* waits for a different one (`awaitGatewayBackGlobal`).
+*/
+async function gatewayStartId() {
+	try {
+		const id = (await get("/health"))?.start_id;
+		return typeof id === "string" || typeof id === "number" ? String(id) : null;
+	} catch {
+		return null;
+	}
+}
 /** The backend's restart-handshake health (`/apps/dev-fleet/api/health`), unparsed. */
 function rawHealth(signal) {
 	return client().raw(`${BASE}/health`, {
@@ -3326,13 +3351,13 @@ function DevFleetPage() {
 						notify(i18nT("pages.devFleetPage.build_finished_restarting_gateway"), { type: "success" });
 						setRestarting(true);
 						setGatewayError(null);
-						postGateway("/restart-gateway", {}).then(async (r) => {
-							if (!r?.ok) {
-								const msg = r?.error || i18nT("pages.devFleetPage.restart_failed");
+						requestRestart().then(async (r) => {
+							if (!r.ok) {
+								const msg = r.error || i18nT("pages.devFleetPage.restart_failed");
 								notify(msg, { type: "error" });
 								setGatewayError(msg);
 								setRestarting(false);
-							} else await awaitGatewayBack(r.start_id ?? null);
+							} else await awaitGatewayBack(r.startId);
 						}).catch((e) => {
 							const msg = `${i18nT("pages.devFleetPage.restart_failed")}: ${e?.message || String(e)}`;
 							notify(msg, { type: "error" });
@@ -3866,20 +3891,29 @@ function DevFleetPage() {
 		notify(timedOut, { type: "error" });
 		setGatewayError(timedOut);
 	}
+	async function requestRestart() {
+		const startId = await gatewayStartId();
+		const r = await postHost(RESTART_PATH, {});
+		return {
+			ok: r?.ok === true,
+			error: r?.error,
+			startId
+		};
+	}
 	async function restartGateway() {
 		if (!await askConfirm(i18nT("pages.devFleetPage.restart_gateway_2"), pendingStage ? i18nT("pages.devFleetPage.restarting_completes_the_pending_cutover_boots", { staged: pendingStage.name }) : i18nT("pages.devFleetPage.applies_the_last_pull_build_the_dashboard_will_b"), { confirmLabel: i18nT("pages.devFleetPage.restart") })) return;
 		setRestarting(true);
 		setGatewayError(null);
 		try {
-			const r = await postGateway("/restart-gateway", {});
-			if (!r?.ok) {
-				const msg = r?.error || i18nT("pages.devFleetPage.restart_failed");
+			const r = await requestRestart();
+			if (!r.ok) {
+				const msg = r.error || i18nT("pages.devFleetPage.restart_failed");
 				notify(msg, { type: "error" });
 				setGatewayError(msg);
 				setRestarting(false);
 				return;
 			}
-			await awaitGatewayBack(r.start_id ?? null);
+			await awaitGatewayBack(r.startId);
 		} catch (e) {
 			const msg = `${i18nT("pages.devFleetPage.restart_failed")}: ${e?.message || String(e)}`;
 			notify(msg, { type: "error" });
@@ -3908,7 +3942,7 @@ function DevFleetPage() {
 		} : { confirmLabel: i18nT("pages.devFleetPage.make_live") })) return;
 		setFlag(w.name + ":makelive", true);
 		try {
-			const r = await postGateway("/make-live", cancellingStage && stagedWorktree?.path ? {
+			const r = await postHost(CUTOVER_PATH, cancellingStage && stagedWorktree?.path ? {
 				path: w.path,
 				expected_staged: stagedWorktree.path
 			} : undoing ? {

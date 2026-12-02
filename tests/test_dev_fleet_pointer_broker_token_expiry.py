@@ -2,7 +2,7 @@
 
 The broker presents its app token as ``?token=``, which the gateway accepts only
 until the token's ``exp`` (the 5-minute link window). A broker that kept the token
-until a read was refused sent one doomed ``GET /api/apps/dev-fleet/live-target``
+until a read was refused sent one doomed ``GET /api/gateway/live-target``
 per window, and each one wrote a ``token expired`` denial to the security log.
 The gateway's exchange answers ``expires_in`` (kirodotdev/KiroCrew#39075), and the
 broker re-exchanges before it runs out. The 401/403 re-exchange stays as the
@@ -61,8 +61,8 @@ def _fake_gateway(clock: ManualClock, *, expires_in: Any = _WINDOW):
 
     app = web.Application()
     app.router.add_post("/api/apps/dev-fleet/token", token)
-    app.router.add_get("/api/apps/dev-fleet/live-target", state)
-    app.router.add_post("/api/apps/dev-fleet/live-target/removal-lease", lease)
+    app.router.add_get(pointer_broker.POINTER_ROUTE, state)
+    app.router.add_post(pointer_broker.LEASE_ROUTE, lease)
     return app, seen
 
 
