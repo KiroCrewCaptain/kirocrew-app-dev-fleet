@@ -116,7 +116,7 @@
       "make_live": "लाइव करें",
       "make_live_failed": "लाइव करना विफल",
       "make_name_live": "“{{name}}” को लाइव करें?",
-      "make_live_runs_this_checkout": "गेटवे आगे यह चेकआउट चलाएगा:",
+      "make_live_runs_path": "गेटवे आगे {{path}} चलाएगा।",
       "manage_the_git_worktrees_of_your_main_checkout_s": "अपने main चेकआउट की git वर्कट्री एक ही जगह से प्रबंधित करें — सिंक, रीबेस, QA पॉड और सफ़ाई।",
       "marked_live_but_this_install_cant_confirm_it": "पैकेज्ड इंस्टॉल: पुष्टि नहीं हो सकती कि यह चेकआउट चल रहा है।",
       "more_actions": "और कार्रवाइयां",

@@ -122,7 +122,7 @@
       "make_live": "Сделать активным",
       "make_live_failed": "Не удалось сделать активным",
       "make_name_live": "Сделать «{{name}}» активным?",
-      "make_live_runs_this_checkout": "Дальше шлюз запустит этот checkout:",
+      "make_live_runs_path": "Дальше шлюз запустит {{path}}.",
       "manage_the_git_worktrees_of_your_main_checkout_s": "Управляйте git worktree основной рабочей копии — синхронизация, перебазирование, QA-поды и очистка в одном месте.",
       "marked_live_but_this_install_cant_confirm_it": "Пакетная установка: нельзя подтвердить, что запущена эта рабочая копия.",
       "more_actions": "Другие действия",

@@ -119,7 +119,7 @@
       "make_live": "Mettre en service",
       "make_live_failed": "Échec de la mise en service",
       "make_name_live": "Rendre « {{name}} » actif ?",
-      "make_live_runs_this_checkout": "La passerelle exécutera ensuite ce checkout :",
+      "make_live_runs_path": "La passerelle exécutera ensuite {{path}}.",
       "manage_the_git_worktrees_of_your_main_checkout_s": "Gérez les worktrees git de votre checkout principal — synchronisation, rebase, pods de QA et nettoyage au même endroit.",
       "marked_live_but_this_install_cant_confirm_it": "Installation empaquetée : impossible de confirmer que ce checkout s'exécute.",
       "more_actions": "Plus d'actions",

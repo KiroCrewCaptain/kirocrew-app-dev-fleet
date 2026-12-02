@@ -116,7 +116,7 @@
       "make_live": "Make live",
       "make_live_failed": "Make live failed",
       "make_name_live": "Make “{{name}}” live?",
-      "make_live_runs_this_checkout": "The gateway runs this checkout next:",
+      "make_live_runs_path": "The gateway will run {{path}} next.",
       "manage_the_git_worktrees_of_your_main_checkout_s": "Manage the git worktrees of your main checkout — sync, rebase, QA pods, and cleanup in one place.",
       "marked_live_but_this_install_cant_confirm_it": "Packaged install: can't confirm this checkout is running.",
       "more_actions": "More actions",

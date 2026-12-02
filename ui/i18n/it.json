@@ -119,7 +119,7 @@
       "make_live": "Rendi attivo",
       "make_live_failed": "Attivazione non riuscita",
       "make_name_live": "Rendere attivo «{{name}}»?",
-      "make_live_runs_this_checkout": "Il gateway eseguirà poi questo checkout:",
+      "make_live_runs_path": "Il gateway eseguirà poi {{path}}.",
       "manage_the_git_worktrees_of_your_main_checkout_s": "Gestisci i worktree git del tuo checkout principale — sincronizzazione, rebase, pod di QA e pulizia in un unico posto.",
       "marked_live_but_this_install_cant_confirm_it": "Installazione pacchettizzata: impossibile confermare che questo checkout sia in esecuzione.",
       "more_actions": "Altre azioni",
