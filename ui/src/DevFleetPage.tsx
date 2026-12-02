@@ -1005,9 +1005,9 @@ export default function DevFleetPage() {
               : canRestart
                 ? i18nT('pages.devFleetPage.swaps_the_code_behind_the_live_dashboard_to_this')
                 : i18nT('pages.devFleetPage.stages_the_code_behind_the_live_dashboard_manual', { cmd: fleet?.manual_restart || 'kirocrew restart' })}
-            <div className="mt-2 break-all select-text" data-testid="make-live-target-path">
+            <span className="mt-2 block break-all select-text" data-testid="make-live-target-path">
               {i18nT('pages.devFleetPage.make_live_runs_path', { path: w.path })}
-            </div>
+            </span>
           </>,
       undoing
         ? { confirmLabel: i18nT('pages.devFleetPage.undo_to_name', { name: w.name }) }
