@@ -116,6 +116,7 @@
       "make_live": "লাইভ করো",
       "make_live_failed": "লাইভ করা যায়নি",
       "make_name_live": "“{{name}}”-কে লাইভ করবে?",
+      "make_live_runs_this_checkout": "গেটওয়ে এরপর এই চেকআউট চালাবে:",
       "manage_the_git_worktrees_of_your_main_checkout_s": "আপনার main চেকআউটের git worktree পরিচালনা করুন — সিঙ্ক, রিবেস, QA pod এবং ক্লিনআপ সব এক জায়গায়।",
       "marked_live_but_this_install_cant_confirm_it": "প্যাকেজড ইনস্টল: এই চেকআউট চলছে কিনা নিশ্চিত করা যায় না।",
       "more_actions": "আরও অ্যাকশন",

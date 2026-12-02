@@ -113,6 +113,7 @@
       "make_live": "设为运行版本",
       "make_live_failed": "设为运行版本失败",
       "make_name_live": "将“{{name}}”设为运行版本？",
+      "make_live_runs_this_checkout": "网关接下来运行这个检出目录：",
       "manage_the_git_worktrees_of_your_main_checkout_s": "在一处管理主检出的 git 工作树 — 同步、变基、QA pod 和清理。",
       "marked_live_but_this_install_cant_confirm_it": "打包安装：无法确认正在运行此检出。",
       "more_actions": "更多操作",

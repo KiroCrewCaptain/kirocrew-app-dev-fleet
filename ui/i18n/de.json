@@ -116,6 +116,7 @@
       "make_live": "Live schalten",
       "make_live_failed": "Live schalten fehlgeschlagen",
       "make_name_live": "„{{name}}“ live schalten?",
+      "make_live_runs_this_checkout": "Als Nächstes führt das Gateway diesen Checkout aus:",
       "manage_the_git_worktrees_of_your_main_checkout_s": "Die Git-Worktrees Ihres Haupt-Checkouts verwalten — Synchronisieren, Rebasen, QA-Pods und Aufräumen an einem Ort.",
       "marked_live_but_this_install_cant_confirm_it": "Paketierte Installation: Nicht bestätigt, dass dieser Checkout läuft.",
       "more_actions": "Weitere Aktionen",
