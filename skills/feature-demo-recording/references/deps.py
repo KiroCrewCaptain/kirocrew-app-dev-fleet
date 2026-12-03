@@ -104,6 +104,14 @@ HYPERFRAMES_VERSION = "0.7.109"
 # The default npm registry here is an authenticated internal mirror that answers
 # E401 for public packages. Every npx call must name the public registry.
 PUBLIC_REGISTRY = "https://registry.npmjs.org"
+# hyperframes 0.7.109 pins onnxruntime-node 1.21.1. On Linux x64 its postinstall
+# downloads a CUDA archive from a GitHub release that now answers 404, so the npm
+# install, and the npx call around it, exits 1 (kirodotdev/KiroCrew#40982). The
+# CPU binaries ship in the npm package; this variable skips only the CUDA download.
+# shortcut: a workaround for the pinned version; drop it when the pin moves to a
+# release without onnxruntime-node (0.8.51 and later list none).
+HYPERFRAMES_INSTALL_ENV = "npm_config_onnxruntime_node_install_cuda=skip"
+HYPERFRAMES_INSTALL_NOTE = f"export {HYPERFRAMES_INSTALL_ENV} before rendering"
 
 
 class Result(dict):
@@ -373,7 +381,8 @@ def check_hyperframes() -> Result:
         return Result(
             "hyperframes",
             True,
-            f"{spec} resolvable via the configured registry (metadata only, not executed)",
+            f"{spec} resolvable via the configured registry (metadata only, not "
+            f"executed); {HYPERFRAMES_INSTALL_NOTE}",
         )
     pub = run(
         [npm, "view", spec, "version", f"--registry={PUBLIC_REGISTRY}"],
@@ -384,7 +393,8 @@ def check_hyperframes() -> Result:
             "hyperframes",
             True,
             f"{spec} resolvable only via {PUBLIC_REGISTRY} (metadata only, not "
-            f"executed) -- pass --registry={PUBLIC_REGISTRY} when rendering",
+            f"executed) -- pass --registry={PUBLIC_REGISTRY} when rendering; "
+            f"{HYPERFRAMES_INSTALL_NOTE}",
         )
     detail = (default_reg.stderr or pub.stderr or "registry did not answer").strip()
     return Result(

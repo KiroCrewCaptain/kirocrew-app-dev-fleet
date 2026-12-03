@@ -127,7 +127,7 @@ on disk is reused, not rebuilt.
 | `ffprobe` | measures durations; the timeline depends on it | NOT provided by imageio-ffmpeg -- needs a full ffmpeg install, so the doctor marks it human-installable |
 | `playwright` + chromium | drive and record the real UI | `pip install --user playwright` + `playwright install chromium` (auto) |
 | Node 18+ / `npx` | runs the renderer | reported, never installed -- this skill does not install a language runtime |
-| `hyperframes` (pinned) | HTML timeline -> MP4 | fetched by npx at RENDER time. The doctor only asks the registry whether the pinned version resolves (`npm view`, metadata, nothing executed -- a check that runs a downloaded package is a worse hazard than the one it reports). It tries the configured registry FIRST and falls back to `--registry=https://registry.npmjs.org` when that one refuses (an authenticated mirror answers E401 for public packages), and tells you which applies |
+| `hyperframes` (pinned) | HTML timeline -> MP4 | fetched by npx at RENDER time. The doctor only asks the registry whether the pinned version resolves (`npm view`, metadata, nothing executed -- a check that runs a downloaded package is a worse hazard than the one it reports). It tries the configured registry FIRST and falls back to `--registry=https://registry.npmjs.org` when that one refuses (an authenticated mirror answers E401 for public packages), and tells you which applies. The pinned version's `onnxruntime-node` postinstall downloads a CUDA archive that is gone (404) on Linux x64, so the install exits 1; `export npm_config_onnxruntime_node_install_cuda=skip` before rendering skips that download (CPU binaries ship in the package) |
 | a CJK font | only for CJK subtitles | reported. An *undeclared* family fails the render gate rather than degrading, so the family name is configuration |
 
 ## Step 1 -- write and measure the narration
@@ -193,6 +193,9 @@ FF=ffmpeg    # or the path deps.py printed for the ffmpeg row
 
 ```bash
 $PY <skill>/references/compose.py --brand brand.json   # -> index.html
+export npm_config_onnxruntime_node_install_cuda=skip   # the pin's onnxruntime-node
+                  # postinstall fetches a CUDA archive that is gone (404) and
+                  # fails the install on Linux x64; this skips only that download
 npm run check     # in a hyperframes project; fix everything it reports
                   # a private mirror answers E401 for public packages; pin
                   # --registry=https://registry.npmjs.org in package.json

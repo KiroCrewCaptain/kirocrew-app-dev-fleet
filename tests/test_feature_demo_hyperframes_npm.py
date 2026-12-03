@@ -28,6 +28,8 @@ _REFS = _REPO_ROOT / "skills/feature-demo-recording/references"
 _WIN = sys.platform == "win32"
 _REAL_WHICH = shutil.which
 _PATHEXT = ".COM;.EXE;.BAT;.CMD"
+# What onnxruntime-node 1.21.1's script/install.js reads to skip its CUDA download.
+_SKIP_CUDA = "npm_config_onnxruntime_node_install_cuda=skip"
 
 
 def load_skill_script(module_name, path):
@@ -111,7 +113,8 @@ def test_windows_launches_the_resolved_npm_cmd_from_path_not_the_cwd(
     assert row["ok"] is True
     assert (
         row["detail"]
-        == f"{spec} resolvable via the configured registry (metadata only, not executed)"
+        == f"{spec} resolvable via the configured registry (metadata only, not executed); "
+        f"export {_SKIP_CUDA} before rendering"
     )
 
 
@@ -170,3 +173,44 @@ def test_public_registry_retry_launches_the_same_resolved_npm(deps, monkeypatch,
     assert recorded[1][1:] == ["view", spec, "version", f"--registry={deps.PUBLIC_REGISTRY}"]
     assert row["ok"] is True
     assert row["detail"].startswith(f"{spec} resolvable only via {deps.PUBLIC_REGISTRY}")
+
+
+# --- kirodotdev/KiroCrew#40982: the pin's install fails on Linux x64 ------------
+#
+# hyperframes 0.7.109 pins onnxruntime-node 1.21.1, whose postinstall downloads a
+# CUDA archive from a GitHub release that now answers 404, so the install exits 1.
+# The doctor only reads metadata, so it must name the skip variable itself, and the
+# skill's render step must set it before npm installs the renderer.
+
+
+def test_doctor_names_the_cuda_skip_on_the_configured_registry_row(deps, launches, monkeypatch):
+    monkeypatch.setattr(deps, "which_any", lambda name, extra: "/usr/bin/npm")
+
+    row = deps.check_hyperframes()
+
+    assert deps.HYPERFRAMES_INSTALL_ENV == _SKIP_CUDA
+    assert row["ok"] is True
+    assert f"export {_SKIP_CUDA}" in row["detail"]
+
+
+def test_doctor_names_the_cuda_skip_on_the_public_registry_row(deps, monkeypatch):
+    monkeypatch.setattr(deps, "which_any", lambda name, extra: "/usr/bin/npm")
+
+    def configured_registry_fails(cmd, **_kw):
+        if cmd[-1].startswith("--registry="):
+            return subprocess.CompletedProcess(cmd, 0, f"{deps.HYPERFRAMES_VERSION}\n", "")
+        return subprocess.CompletedProcess(cmd, 1, "", "E401 Unauthorized")
+
+    monkeypatch.setattr(deps, "run", configured_registry_fails)
+
+    row = deps.check_hyperframes()
+
+    assert row["ok"] is True
+    assert f"--registry={deps.PUBLIC_REGISTRY} when rendering" in row["detail"]
+    assert f"export {_SKIP_CUDA}" in row["detail"]
+
+
+def test_render_step_sets_the_cuda_skip_before_npm_installs_the_renderer():
+    text = (_REFS.parent / "SKILL.md").read_text(encoding="utf-8")
+    step4 = text[text.index("## Step 4"):]
+    assert step4.index(f"export {_SKIP_CUDA}") < step4.index("npm run check")
