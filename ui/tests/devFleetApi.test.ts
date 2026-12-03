@@ -126,6 +126,19 @@ describe('devFleetApi gatewayStartId', () => {
   })
 })
 
+describe('devFleetApi restartHeldByRemoval', () => {
+  // Kiro Crew refuses its restart while a worktree removal runs, by code.
+  it('names the 409 the restart answers during a removal, and nothing else', async () => {
+    mockResponse(JSON.stringify({ ok: false, code: 'removal_in_progress', error: 'Cannot restart' }), 409)
+    const held = await failureOf(api.postHost(api.RESTART_PATH, {}))
+    expect(api.restartHeldByRemoval(held)).toBe(true)
+    vi.restoreAllMocks()
+    mockResponse(JSON.stringify({ ok: false, code: 'shutting_down', error: 'Cannot restart' }), 409)
+    expect(api.restartHeldByRemoval(await failureOf(api.postHost(api.RESTART_PATH, {})))).toBe(false)
+    expect(api.restartHeldByRemoval(new Error('Failed to fetch'))).toBe(false)
+  })
+})
+
 describe('devFleetApi behind an interposed access proxy', () => {
   const CHALLENGE_PAGE = '<!DOCTYPE html><html><body><h1>Access Required</h1>'
     + '<p><a href="https://gate.example/login">Sign in</a></p></body></html>'

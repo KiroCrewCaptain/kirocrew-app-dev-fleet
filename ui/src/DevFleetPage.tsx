@@ -928,11 +928,18 @@ export default function DevFleetPage() {
 
   // Kiro Crew's own restart (`POST /api/restart`), the one Settings → About uses.
   // It answers before it re-execs and names no start identity, so the one to wait
-  // past is read from the backend first.
+  // past is read from the backend first. Kiro Crew refuses it while a worktree
+  // removal runs (the restart would cut its `git worktree remove` mid-way), and the
+  // page says so in its own words.
   async function requestRestart(): Promise<{ ok: boolean; error?: string; startId: string | null }> {
     const startId = await api.gatewayStartId()
-    const r = await api.postHost<{ ok?: boolean; error?: string }>(api.RESTART_PATH, {})
-    return { ok: r?.ok === true, error: r?.error, startId }
+    try {
+      const r = await api.postHost<{ ok?: boolean; error?: string }>(api.RESTART_PATH, {})
+      return { ok: r?.ok === true, error: r?.error, startId }
+    } catch (e: unknown) {
+      if (!api.restartHeldByRemoval(e)) throw e
+      return { ok: false, error: i18nT('pages.devFleetPage.restart_waits_for_removal'), startId }
+    }
   }
 
   async function restartGateway() {
@@ -986,15 +993,22 @@ export default function DevFleetPage() {
         : cancellingStage
           ? i18nT('pages.devFleetPage.cancel_staged_cutover_2')
           : i18nT('pages.devFleetPage.make_name_live', { name: w.name }),
-      undoing
-        ? canRestart
-          ? i18nT('pages.devFleetPage.switches_the_live_dashboard_back_to_name_and_restarts', { name: w.name })
-          : i18nT('pages.devFleetPage.stages_name_as_the_live_target_to_finish_the_undo', { name: w.name, cmd: fleet?.manual_restart || 'kirocrew restart' })
-        : cancellingStage
-          ? i18nT('pages.devFleetPage.keeps_name_the_live_target_and_discards_the_stag', { name: w.name, staged: stagedWorktree?.name ?? '' })
-          : canRestart
-            ? i18nT('pages.devFleetPage.swaps_the_code_behind_the_live_dashboard_to_this')
-            : i18nT('pages.devFleetPage.stages_the_code_behind_the_live_dashboard_manual', { cmd: fleet?.manual_restart || 'kirocrew restart' }),
+      cancellingStage
+        ? i18nT('pages.devFleetPage.keeps_name_the_live_target_and_discards_the_stag', { name: w.name, staged: stagedWorktree?.name ?? '' })
+        // Kiro Crew accepts any operator-owned worktree root, so the person confirms
+        // the full path it will run, not only the row's name.
+        : <>
+            {undoing
+              ? canRestart
+                ? i18nT('pages.devFleetPage.switches_the_live_dashboard_back_to_name_and_restarts', { name: w.name })
+                : i18nT('pages.devFleetPage.stages_name_as_the_live_target_to_finish_the_undo', { name: w.name, cmd: fleet?.manual_restart || 'kirocrew restart' })
+              : canRestart
+                ? i18nT('pages.devFleetPage.swaps_the_code_behind_the_live_dashboard_to_this')
+                : i18nT('pages.devFleetPage.stages_the_code_behind_the_live_dashboard_manual', { cmd: fleet?.manual_restart || 'kirocrew restart' })}
+            <span className="mt-2 block break-all select-text" data-testid="make-live-target-path">
+              {i18nT('pages.devFleetPage.make_live_runs_path', { path: w.path })}
+            </span>
+          </>,
       undoing
         ? { confirmLabel: i18nT('pages.devFleetPage.undo_to_name', { name: w.name }) }
         : cancellingStage

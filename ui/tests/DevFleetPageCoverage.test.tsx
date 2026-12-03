@@ -1468,6 +1468,26 @@ describe('DevFleetPage gateway restart handshake', () => {
     await waitFor(() => expect(screen.queryByTestId('gateway-restart-error')).toBeNull())
   }, 15000)
 
+  it('says in its own words that Kiro Crew waits out a worktree removal', async () => {
+    let posts = 0
+    installFetch({ ...fleetOf(MAIN_ROW), gateway_service_active: true }, (u, opts) => {
+      if (u.includes('/api/restart') && isPost(opts)) {
+        posts++
+        return res({ ok: false, code: 'removal_in_progress', error: 'Cannot restart: a worktree removal is in progress.' }, 409)
+      }
+      return null
+    })
+    renderPage()
+    await waitFor(() => expect(screen.getByLabelText('Restart gateway')).toBeInTheDocument(), { timeout: 4000 })
+    fireEvent.click(screen.getByLabelText('Restart gateway'))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))
+    const banner = await waitFor(() => screen.getByTestId('gateway-restart-error'))
+    expect(banner).toHaveTextContent('Restart waits for a worktree removal. Try again once it finishes.')
+    expect(banner).not.toHaveTextContent('Cannot restart')
+    expect(posts).toBe(1)
+  }, 15000)
+
   it('names the failed operation when the restart POST cannot be sent', async () => {
     installFetch({ ...fleetOf(MAIN_ROW), gateway_service_active: true }, (u, opts) => {
       if (u.includes('/api/restart') && isPost(opts)) return Promise.reject(new Error('Failed to fetch'))
