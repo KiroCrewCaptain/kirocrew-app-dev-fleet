@@ -1411,7 +1411,7 @@ var PR_STATE_LABEL = {
 	CLOSED: () => i18nT("pages.devFleetPage.pr_state_closed")
 };
 var prStateLabel = (state) => PR_STATE_LABEL[state ?? ""]?.() ?? (state || "").toLowerCase();
-function DetailPanel({ w, d, busy, onRemove, onLoadLogs, logs, logsLoading }) {
+function DetailPanel({ w, d, busy, refreshing, onRemove, onLoadLogs, logs, logsLoading }) {
 	const mono = {
 		fontFamily: "ui-monospace, SF Mono, Menlo, monospace",
 		fontSize: 11.5
@@ -1679,7 +1679,7 @@ function DetailPanel({ w, d, busy, onRemove, onLoadLogs, logs, logsLoading }) {
 				}) : null, !w.is_main ? /* @__PURE__ */ jsx(Btn, {
 					danger: true,
 					onClick: onRemove,
-					disabled: !!busy[w.name + ":remove"],
+					disabled: !!busy[w.name + ":remove"] || !!refreshing,
 					children: iconLabel(/* @__PURE__ */ jsx(Trash2, {
 						size: 13,
 						className: "lucide-inline"
@@ -3409,7 +3409,7 @@ function DevFleetPage() {
 			...e,
 			[name]: open
 		}));
-		if (open && !detail[name] && !detailLoading[name]) {
+		if (open && !detailLoading[name]) {
 			setDetailLoading((d) => ({
 				...d,
 				[name]: true
@@ -4411,7 +4411,7 @@ function DevFleetPage() {
 				lines: pr.lines || [],
 				streaming: pr.status === "running" || pr.status === "starting"
 			}) : null,
-			open && detailLoading[w.name] ? /* @__PURE__ */ jsx(ContentSkeleton, { rows: 3 }) : null,
+			open && detailLoading[w.name] && !detail[w.name] ? /* @__PURE__ */ jsx(ContentSkeleton, { rows: 3 }) : null,
 			open && detail[w.name] ? /* @__PURE__ */ jsx("div", {
 				style: {
 					padding: "4px 0 14px 30px",
@@ -4426,6 +4426,7 @@ function DevFleetPage() {
 					w,
 					d: detail[w.name],
 					busy,
+					refreshing: !!detailLoading[w.name],
 					onRemove: () => removeWorktree(w.name, {
 						...w,
 						...detail[w.name]
