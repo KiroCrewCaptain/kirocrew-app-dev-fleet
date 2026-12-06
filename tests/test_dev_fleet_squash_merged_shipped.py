@@ -45,7 +45,13 @@ def _git(cwd, *args):
         "GIT_COMMITTER_EMAIL": "t@e",
     }
     return subprocess.run(
-        ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True
+        ["git", *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
     ).stdout.strip()
 
 
@@ -75,7 +81,7 @@ async def test_a_two_commit_squash_merge_still_lists_every_commit_in_cherry(tmp_
     _git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
 
     async def run_cmd(cmd, **_kwargs):
-        done = subprocess.run(cmd, capture_output=True, text=True)
+        done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
         return done.returncode, done.stdout, done.stderr
 
     monkeypatch.setattr(runtime, "_run_cmd", run_cmd)
