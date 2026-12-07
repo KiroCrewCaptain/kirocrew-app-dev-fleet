@@ -1,11 +1,12 @@
 """The release-worktree action's path quoting, on the hosts this app supports.
 
 ``release_worktree`` shell-quotes the paths in the commands its refusals show
-(kirodotdev/KiroCrew#44217). Kiro Crew ships ``kiro_crew.shell_quoting`` on ``main``
-only, and the route imports ``release_worktree`` on first use, outside its error
-handling, so importing the core module there makes **Create worktree from latest
-stable** a server error on every released host at or above ``minKiroCrewVersion``.
-The app carries the function itself, in ``backend/shell_quoting.py``.
+(kirodotdev/KiroCrew#44217). When that landed, Kiro Crew shipped
+``kiro_crew.shell_quoting`` on ``main`` only, and the route imports
+``release_worktree`` on first use, outside its error handling, so importing the
+core module there made **Create worktree from latest stable** a server error on
+every released host at or above the floor of the time (0.12.0). The app carries
+the function itself, in ``backend/shell_quoting.py``.
 """
 
 from __future__ import annotations
