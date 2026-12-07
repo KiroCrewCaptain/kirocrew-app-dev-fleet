@@ -48,6 +48,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _host import require, scrub  # noqa: E402
 from _pathcheck import (  # noqa: E402
     open_media_input,
     read_json_input,
@@ -56,12 +57,6 @@ from _pathcheck import (  # noqa: E402
     safe_output_path,
 )
 from _toolpath import user_bin_dirs, which_any  # noqa: E402
-
-from kiro_crew.deploy.engine import resolve_aws_bin  # noqa: E402
-from kiro_crew.security import (  # noqa: E402
-    redact_credentials,
-    redact_exfiltration_urls,
-)
 
 _AUTHORED_TEXT_FIELDS = ("say", "cap", "title", "sub", "eyebrow")
 # The AWS CLI expands a parameter value beginning with file:// or fileb:// by
@@ -130,12 +125,10 @@ def _scrub_script(lines: list[dict]) -> list[dict]:
                     f"line {i} {field}: refusing a file:// value -- the cloud CLI "
                     "would read that path and send its contents as narration"
                 )
-            out, urls = redact_exfiltration_urls(raw)
-            out, creds = redact_credentials(out)
+            out, n = scrub(raw)
             if out != raw:
                 # Count only. Naming what was removed would print the secret into
                 # the transcript and undo the redaction we just performed.
-                n = len(urls) + len(creds)
                 print(f"  ! line {i} {field}: redacted {n} credential-shaped span(s)")
                 line[field] = out
     return lines
@@ -249,6 +242,16 @@ def _piper_ready(binary: str, model: str) -> bool:
     return bool(exe and model and pathlib.Path(os.path.expanduser(model)).is_file())
 
 
+def _aws_cli() -> str | None:
+    """The absolute ``aws`` CLI the gateway itself would run, or None when not installed.
+
+    The backend SDK's aws_executable: the one lookup every gateway spawn of the CLI
+    shares (the caller's PATH, then the well-known install directories), so the
+    answer holds under a GUI-launched gateway's minimal PATH.
+    """
+    return require("aws_executable")()
+
+
 def resolve_provider(requested: str, piper_binary: str, piper_model: str) -> str:
     """Pick a speech provider, preferring the one that keeps text on this machine.
 
@@ -263,10 +266,9 @@ def resolve_provider(requested: str, piper_binary: str, piper_model: str) -> str
         return requested
     if _piper_ready(piper_binary, piper_model):
         return "piper"
-    # Probe the same binary the polly spawn in synthesize() executes (the
-    # shared deploy-engine resolver), so auto's answer holds under a
-    # GUI-launched gateway's minimal PATH.
-    if shutil.which(resolve_aws_bin()):
+    # Probe the same binary the polly spawn in synthesize() executes, so auto's
+    # answer holds under a GUI-launched gateway's minimal PATH.
+    if _aws_cli() is not None:
         return "polly"
     raise SystemExit(
         "no speech provider available. This pipeline speaks through piper or polly\n"
@@ -313,10 +315,14 @@ def synthesize(
         return out
     if provider == "polly":
         out = dest_raw.with_suffix(".mp3")
+        aws = _aws_cli()
+        if aws is None:
+            raise SystemExit(
+                "the aws CLI is not installed, and --provider polly speaks through it; "
+                "install it, or pass --provider piper or --silent"
+            )
         argv = [
-            # Resolved absolutely (shared deploy-engine resolver) so a
-            # GUI-launched gateway's minimal PATH still finds the CLI.
-            resolve_aws_bin(),
+            aws,
             "polly",
             "synthesize-speech",
             "--output-format",

@@ -133,10 +133,21 @@ built-in from Kiro Crew, not pinning this copy.
    `git_config_hooks`, `git_tmp_packs`, `instances`, `loop_lock`,
    `owner_only_files`, `platform`, `platform_compat`, `pod`, `pod.config`,
    `pod.launchd`, `sandbox`, `security`, `sel`, `service`, `service.common`,
-   `service.macos`; the `feature-demo-recording` skill's scripts import
-   `kiro_crew.security`, `kiro_crew.hooks` and `kiro_crew.deploy.engine`. A Kiro Crew
+   `service.macos`. A Kiro Crew
    release that moves one of these breaks the app (it fails to start; it never runs
-   with a check skipped). Whether Kiro Crew publishes a backend SDK for spawned app
+   with a check skipped). The `feature-demo-recording` skill's scripts no longer
+   do: they reach Kiro Crew only through the public backend SDK,
+   `kiro_crew.apps.backend_sdk`, from one module (`references/_host.py`), for
+   `is_sensitive_path`, `is_sensitive_write_path`, `read_bytes_nofollow`,
+   `copy_file_nofollow`, `scrub_outbound` and `aws_executable`. The highest of
+   these is App Kit seam level 62 (`copy_file_nofollow`, kirodotdev/KiroCrew#48595),
+   so a pin of this tree sets `minAppSdkLevel` to at least 62, and the scripts need
+   an interpreter whose Kiro Crew is that new; a missing name exits 78 naming it.
+   Their redaction is the outbound pass an app's context runs, which applies the
+   active policy and the dashboard's blocked-link rule on top of the two baseline
+   passes the built-in called, so it removes at least what those did.
+   `tests/test_feature_demo_host_imports.py` pins that no skill script names
+   another Kiro Crew module. Whether Kiro Crew publishes a backend SDK for spawned app
    processes is an open owner question, so this copy does not invent a bridge.
    The suite runs against a Kiro Crew source checkout at the commit in `tests/kirocrew-commit.txt` (CI clones it and installs it editable), as it ran inside Kiro Crew; that commit moves forward when a wheel-copy change is carried here.
 5. **Execution trust.** A built-in's spawned backend and hook routes are admitted
