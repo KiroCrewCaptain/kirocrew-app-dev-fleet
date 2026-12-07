@@ -140,8 +140,8 @@ built-in from Kiro Crew, not pinning this copy.
    `kiro_crew.apps.backend_sdk`, from one module (`references/_host.py`), for
    `is_sensitive_path`, `is_sensitive_write_path`, `read_bytes_nofollow`,
    `copy_file_nofollow`, `scrub_outbound` and `aws_executable`. The highest of
-   these is App Kit seam level 63 (`copy_file_nofollow`, kirodotdev/KiroCrew#48595),
-   so a pin of this tree sets `minAppSdkLevel` to at least 63, and the scripts need
+   these is App Kit seam level 62 (`copy_file_nofollow`, kirodotdev/KiroCrew#48595),
+   so a pin of this tree sets `minAppSdkLevel` to at least 62, and the scripts need
    an interpreter whose Kiro Crew is that new; a missing name exits 78 naming it.
    Their redaction is the outbound pass an app's context runs, which applies the
    active policy and the dashboard's blocked-link rule on top of the two baseline

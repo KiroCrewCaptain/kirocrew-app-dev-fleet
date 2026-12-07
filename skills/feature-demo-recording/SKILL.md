@@ -57,7 +57,7 @@ every script under `references/` routes its reads and writes through:
    the CENTRALIZED sensitive-path check rather than a local copy of the denylist,
    through Kiro Crew's public backend SDK (`references/_host.py`), so when the
    package or one of its names is missing it fails closed with exit 78 rather than
-   guessing. Any interpreter a Kiro Crew with App Kit level 63 or later is
+   guessing. Any interpreter a Kiro Crew with App Kit level 62 or later is
    installed into will do -- a provisioned worktree venv
    (`<worktree>/.venv/bin/python`) of a recent main is the usual one but is NOT
    guaranteed to exist, and a worktree on an older base lacks the names. Do NOT

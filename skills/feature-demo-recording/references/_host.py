@@ -22,9 +22,9 @@ import sys
 SDK = "kiro_crew.apps.backend_sdk"
 
 #: The App Kit seam level that publishes every name in SDK_NAMES:
-#: copy_file_nofollow is level 63, is_sensitive_write_path and aws_executable
+#: copy_file_nofollow is level 62, is_sensitive_write_path and aws_executable
 #: level 60, the rest older.
-REQUIRED_SDK_LEVEL = 63
+REQUIRED_SDK_LEVEL = 62
 
 #: Every backend SDK name the scripts use, pinned by
 #: tests/test_feature_demo_host_imports.py against the level each is published at.
