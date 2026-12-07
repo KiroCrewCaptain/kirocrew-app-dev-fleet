@@ -39,12 +39,8 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _host import scrub  # noqa: E402
 from _pathcheck import read_json_input, safe_input_path, safe_open_output  # noqa: E402
-
-from kiro_crew.security import (  # noqa: E402
-    redact_credentials,
-    redact_exfiltration_urls,
-)
 
 TARGET_FILL = 0.55  # how much of the frame the focal element should fill
 
@@ -102,10 +98,9 @@ def _clean(text) -> str:
     raw = "" if text is None else str(text)
     if not raw:
         return raw
-    out, urls = redact_exfiltration_urls(raw)
-    out, creds = redact_credentials(out)
+    out, n = scrub(raw)
     if out != raw:
-        print(f"  ! brand text: redacted {len(urls) + len(creds)} credential-shaped span(s)")
+        print(f"  ! brand text: redacted {n} credential-shaped span(s)")
     return out
 
 

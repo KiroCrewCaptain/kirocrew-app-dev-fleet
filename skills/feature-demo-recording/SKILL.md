@@ -53,15 +53,19 @@ Only `record.py` is written per video. Everything else is generic.
 Two rules come from the shared path-safety gate (`references/_pathcheck.py`), which
 every script under `references/` routes its reads and writes through:
 
-1. **Use an interpreter that can import `kiro_crew`.** The gate consults the
-   CENTRALIZED sensitive-path check rather than a local copy of the denylist, so
-   when the package is not importable it fails closed with exit 78 rather than
-   guessing. Any interpreter the package is installed into will do -- a
-   provisioned worktree venv (`<worktree>/.venv/bin/python`) is the usual one but
-   is NOT guaranteed to exist. Do NOT trust `command -v kirocrew` to name one: on
-   a host using a version manager it resolves to a shim whose interpreter cannot
-   import the package. Verify whichever you pick:
-   `<py> -c "import kiro_crew"`. Exit 78 with "cannot import kiro_crew" means the
+1. **Use an interpreter that can import a current Kiro Crew.** The gate consults
+   the CENTRALIZED sensitive-path check rather than a local copy of the denylist,
+   through Kiro Crew's public backend SDK (`references/_host.py`), so when the
+   package or one of its names is missing it fails closed with exit 78 rather than
+   guessing. Any interpreter a Kiro Crew with App Kit level 63 or later is
+   installed into will do -- a provisioned worktree venv
+   (`<worktree>/.venv/bin/python`) of a recent main is the usual one but is NOT
+   guaranteed to exist, and a worktree on an older base lacks the names. Do NOT
+   trust `command -v kirocrew` to name one: on a host using a version manager it
+   resolves to a shim whose interpreter cannot import the package. Verify
+   whichever you pick:
+   `<py> -c "from kiro_crew.apps.backend_sdk import copy_file_nofollow"`. Exit 78
+   with "this interpreter cannot reach kiro_crew.apps.backend_sdk" means the
    interpreter, not the script.
 2. **Run from the video project directory, with paths inside it.** Outputs must
    resolve within the working directory and inputs go through the descriptor-pinned
@@ -71,11 +75,11 @@ every script under `references/` routes its reads and writes through:
 `record_template.py` that lives in the video project -- imports playwright and the
 standard library, and is not gated. It therefore needs the opposite thing: an
 interpreter with **playwright** installed, which is often NOT the one that can
-import `kiro_crew`. Two interpreters is the normal case, and a
+import Kiro Crew. Two interpreters is the normal case, and a
 `ModuleNotFoundError: playwright` there is not the exit-78 gate.
 
 ```bash
-PY=<worktree>/.venv/bin/python      # must satisfy: $PY -c "import kiro_crew"
+PY=<worktree>/.venv/bin/python      # must satisfy: $PY -c "from kiro_crew.apps.backend_sdk import copy_file_nofollow"
 REC=python3                         # must satisfy: $REC -c "import playwright"
 cd <video-project-dir>
 $PY <skill>/references/deps.py

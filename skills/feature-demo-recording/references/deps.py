@@ -26,24 +26,25 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _host import sdk  # noqa: E402
 from _toolpath import user_bin_dirs, which_any  # noqa: E402
 
-# The deploy engine owns the repo-wide ``aws``-CLI resolution chokepoint, and
-# narrate.py's polly spawn resolves through it -- so this doctor must probe the
-# same binary, or its verdict disagrees with what the pipeline actually runs
-# under a GUI-launched gateway's minimal PATH. The doctor also has to stay
-# runnable WITHOUT kiro_crew on sys.path (diagnosing that environment is part
-# of its job), so the resolver is an optional dependency: when it is not
-# importable the probe degrades to the bare-name PATH lookup so the remaining
-# checks still run. (In that environment narrate.py cannot import either, so
-# spawn-parity is moot there; the fallback keeps the doctor itself alive.)
-try:
-    from kiro_crew.deploy.engine import resolve_aws_bin
-except ImportError:  # kiro_crew not importable for this interpreter
 
-    def resolve_aws_bin() -> str:
-        """Bare-name fallback matching the plain PATH-probe behaviour."""
-        return "aws"
+def _aws_cli() -> str | None:
+    """The ``aws`` CLI narrate.py's polly spawn would run, or None when there is none.
+
+    The backend SDK's aws_executable is the lookup that spawn uses, so this doctor
+    probes the same binary, or its verdict would disagree with what the pipeline
+    runs under a GUI-launched gateway's minimal PATH. The doctor also has to stay
+    runnable WITHOUT Kiro Crew (diagnosing that environment is part of its job), so
+    when the SDK name is not reachable it degrades to a plain PATH lookup and the
+    remaining checks still run. (There narrate.py refuses with exit 78, so spawn
+    parity is moot; the fallback keeps the doctor itself alive.)
+    """
+    lookup = sdk("aws_executable")
+    if lookup is None:
+        return shutil.which("aws")
+    return lookup()
 
 
 def _home() -> pathlib.Path:
@@ -164,7 +165,7 @@ def check_speech() -> Result:
         return Result("speech", True, "auto picks piper -- local, nothing leaves the machine")
     # Probe the same binary narrate.py's resolved polly spawn executes, so the
     # doctor's verdict agrees with the pipeline under a minimal PATH.
-    if shutil.which(resolve_aws_bin()):
+    if _aws_cli() is not None:
         detail = "auto picks polly -- runs in YOUR AWS account (costs a little)"
         if piper_bin:
             detail += "; piper is installed but has no model, so auto skips it. Set "

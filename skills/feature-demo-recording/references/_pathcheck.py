@@ -3,14 +3,15 @@
 _pathcheck.py -- shared path-safety helper for demo-recording reference scripts.
 
 These scripts are agent-invoked utilities that accept file paths from
-LLM-influenced CLI arguments. Direct open() would bypass kiro_crew path
+LLM-influenced CLI arguments. Direct open() would bypass Kiro Crew's path
 controls, so every path is vetted through the CENTRALIZED sensitive-path
-gate (kiro_crew.security.is_sensitive_path) -- never a local copy of the
-denylist, which would drift (miss .docker, .npmrc, .netrc, trust roots...).
+gate (the backend SDK's is_sensitive_path, through _host.py) -- never a local
+copy of the denylist, which would drift (miss .docker, .npmrc, .netrc, trust
+roots...).
 
-Fail-closed: these scripts record KiroCrew demos, so the worktree venv they
-run in has kiro_crew installed. If the import fails, path safety cannot be
-established and the script refuses to run.
+Fail-closed: these scripts record Kiro Crew demos, so the worktree venv they
+run in has Kiro Crew installed. If its backend SDK lacks a gate, path safety
+cannot be established and the script refuses to run (exit 78).
 
 Policy:
   - INPUT paths are refused when the centralized gate marks them sensitive.
@@ -23,6 +24,8 @@ import os
 import pathlib
 import stat as _stat
 import sys
+
+from _host import require
 
 # Directory-descriptor operations are POSIX-only: Windows has no O_DIRECTORY and
 # os.open there does not accept dir_fd, so the anchored walk cannot run at all.
@@ -52,20 +55,8 @@ def _sensitive_gate(real_path, write=False):
     the gateway's own config.json / security policy, which stay readable
     but must never be modified by agent-invoked tooling).
     """
-    try:
-        from kiro_crew.security import is_sensitive_path, is_sensitive_write_path
-    except ImportError:
-        print(
-            "FATAL: kiro_crew is not importable -- path safety cannot be "
-            "established. Run these scripts from a provisioned worktree venv "
-            "(.venv/bin/python) so the centralized sensitive-path gate is "
-            "available.",
-            file=sys.stderr,
-        )
-        sys.exit(78)  # EX_CONFIG
-    if write:
-        return is_sensitive_write_path(real_path)
-    return is_sensitive_path(real_path)
+    gate = require("is_sensitive_write_path" if write else "is_sensitive_path")
+    return gate(real_path)
 
 
 def _is_inside(real_path, real_base):
@@ -93,29 +84,19 @@ def safe_input_path(path):
 
 
 def read_json_input(path):
-    """Read and parse a JSON input through the centralized hooks read gate.
+    """Read and parse a JSON input through the centralized read gate.
 
-    hooks.safe_read_file_bytes_nolink opens with O_NOFOLLOW and validates the
+    The backend SDK's read_bytes_nofollow opens with O_NOFOLLOW and validates the
     OPENED descriptor's inode -- the file that is vetted is exactly the file
     that is read (no check-then-open window). Fail closed on any refusal.
     """
     import json
 
     real = safe_input_path(path)
-    try:
-        from kiro_crew import hooks
-    except ImportError:
-        print(
-            "FATAL: kiro_crew is not importable -- input reads require the "
-            "centralized hooks read gate. Run from a provisioned worktree "
-            "venv (.venv/bin/python).",
-            file=sys.stderr,
-        )
-        sys.exit(78)
-    data = hooks.safe_read_file_bytes_nolink(real)
+    data = require("read_bytes_nofollow")(real)
     if data is None:
         print(
-            f"FATAL: hooks read gate refused input: {path}\n" f"  (resolved: {real})",
+            f"FATAL: read gate refused input: {path}\n" f"  (resolved: {real})",
             file=sys.stderr,
         )
         sys.exit(78)
@@ -126,7 +107,7 @@ def open_media_input(path, workdir=None):
     """Copy a binary media input into a PRIVATE temp file via the centralized
     descriptor-pinned gate and return a path libraries can consume.
 
-    Delegates to kiro_crew.hooks.safe_copy_file_nolink: open(O_NOFOLLOW) ->
+    Delegates to the backend SDK's copy_file_nofollow: open(O_NOFOLLOW) ->
     fstat (regular, nlink==1) -> the OPENED descriptor's resolved real path
     must pass the centralized sensitive-path gate. O_NOFOLLOW only protects
     the FINAL path component; validating the fd's real path closes the
@@ -137,25 +118,16 @@ def open_media_input(path, workdir=None):
     0600 copy in workdir is readable by any child process while a same-user
     swap of the original can never retarget what was already copied.
 
-    Fails closed when kiro_crew is not importable. Returns
+    Fails closed when the backend SDK lacks the copy. Returns
     (copy_path, cleanup) where cleanup() removes the temp copy.
     """
-    try:
-        from kiro_crew import hooks
-    except ImportError:
-        print(
-            "FATAL: kiro_crew is not importable -- media input reads require "
-            "the centralized descriptor-pinned copy gate. Run from a "
-            "provisioned worktree venv (.venv/bin/python).",
-            file=sys.stderr,
-        )
-        sys.exit(78)
+    copy = require("copy_file_nofollow")
     if workdir is None:
         workdir = os.getcwd()
-    tmp_path = hooks.safe_copy_file_nolink(os.path.expanduser(path), dest_dir=workdir)
+    tmp_path = copy(os.path.expanduser(path), workdir)
     if tmp_path is None:
         print(
-            f"FATAL: media input refused by hooks copy gate: {path}",
+            f"FATAL: media input refused by the copy gate: {path}",
             file=sys.stderr,
         )
         sys.exit(78)

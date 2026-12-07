@@ -51,7 +51,7 @@ def load_skill_script(module_name, path):
 def deps(monkeypatch):
     """Load deps.py without leaking its ``sys.path`` insert or its helpers."""
     monkeypatch.setattr(sys, "path", list(sys.path))
-    for helper in ("_pathcheck", "_toolpath"):
+    for helper in ("_host", "_pathcheck", "_toolpath"):
         monkeypatch.setitem(sys.modules, helper, sys.modules.get(helper))
         monkeypatch.delitem(sys.modules, helper)
     return load_skill_script("kc_video_deps_hyperframes", _REFS / "deps.py")

@@ -50,7 +50,7 @@ _SCRIPT = {
 def narrate_mod(monkeypatch):
     """Load narrate.py without leaking its ``sys.path`` insert or its helpers."""
     monkeypatch.setattr(sys, "path", list(sys.path))
-    for helper in ("_pathcheck", "_toolpath"):
+    for helper in ("_host", "_pathcheck", "_toolpath"):
         monkeypatch.setitem(sys.modules, helper, sys.modules.get(helper))
         monkeypatch.delitem(sys.modules, helper)
     return load_skill_script("kc_video_narrate_platform", _REFS / "narrate.py")
