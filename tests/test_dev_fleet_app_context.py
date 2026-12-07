@@ -15,7 +15,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
@@ -510,17 +509,17 @@ async def test_fleet_payload_live_verified_says_whether_the_live_row_is_confirme
     assert fleet["worktrees"][0]["is_live"] is (live_path is not None)
 
 
-# staged_cancel_available: the payload must mirror the _make_live cancel
-# branch's own precondition (not can_restart), NOT _gateway_service_active
-# (which also goes true for the foreground last resort, where the pointer-only
-# cancel still works). Otherwise the dashboard offers a cancel that /make-live
-# refuses with staged_cutover_pending.
+# staged_cancel_available: the payload must mirror the cutover route's cancel
+# precondition (not can_restart), NOT _gateway_service_active (which also goes
+# true for the foreground probe, where the pointer-only cancel still works).
+# Otherwise the dashboard offers a cancel that the cutover refuses with
+# staged_cutover_pending.
 @pytest.mark.asyncio
 async def test_staged_cancel_available_truth_table():
     # No service backend at all: nothing to drive, cancel accepted.
     with patch.object(live_mod, "_gateway_backend", return_value=None):
         assert await mod._staged_cancel_available() is True
-    # Drivable manager (unit status ok): _make_live refuses the pointer-only
+    # Drivable manager (unit status ok): the cutover refuses the pointer-only
     # cancel, so the payload must say unavailable.
     with (
         patch.object(live_mod, "_gateway_backend", return_value=object()),

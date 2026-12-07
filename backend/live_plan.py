@@ -1,46 +1,12 @@
-"""What Dev Fleet tells the operator about a Make Live cutover.
+"""What Dev Fleet tells the operator about the live gateway's service.
 
-The dry-run plan of a cutover, the operator-facing text for a service that cannot
-be driven and for a cutover that staged but could not restart, the manual restart
-command, and whether a target is still the pointer's one-level undo target. Reached
-through ``live``, its facade.
+The operator-facing text for a service that cannot be driven, and the manual restart
+command. Reached through ``live``, its facade.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-
-from . import gateway_service, repository
 from .live_service import _LIVE_GATEWAY_LABEL, _live_gateway_unit
-from kiro_crew.service import live_target
-
-
-def _staged_notice(name: str, unit_status: str, *, desktop_app: bool = False) -> str:
-    """Operator-facing message for a cutover that staged but could not restart.
-
-    Leads with the remedy: the actionable command is what the operator needs
-    first, and the reason is diagnostic context after it. The reason string
-    already carries the "Dev Fleet cannot restart it" clause, so this must not
-    restate it.
-
-    With *desktop_app* the desktop app runs the gateway. The CLI's restart
-    refuses that gateway while the app runs, and a restart from the app comes
-    back on the app's own bundle, so the remedy is to quit the app first.
-    """
-    if desktop_app:
-        return (
-            f"{name} is staged as the live target. The Kiro Crew desktop app runs "
-            f"this gateway, so quit the app, then run `{_manual_restart_command()}` "
-            f"to finish the cutover — the gateway will come up on it. To back out "
-            f"instead, use the live row's Cancel staged cutover in Dev Fleet."
-        )
-    return (
-        f"{name} is staged as the live target. Run "
-        f"`{_manual_restart_command()}` to finish the cutover — the gateway "
-        f"will come up on it. To back out instead, use the live row's "
-        f"Cancel staged cutover in Dev Fleet. It was not automatic because "
-        f"{_make_live_status_error(unit_status)}."
-    )
 
 
 def _make_live_status_error(code: str) -> str:
@@ -112,47 +78,3 @@ def _manual_restart_command() -> str:
     terminal with no unit to bounce.
     """
     return "kirocrew restart"
-
-
-def _make_live_plan(
-    worktree: Path,
-    kcbin: Path,
-    *,
-    svc: "gateway_service.GatewayServiceBackend | None",
-    foreground: "gateway_service.ForegroundBackend | None" = None,
-) -> dict:
-    """Describe — without mutating anything — what making *worktree* live does.
-
-    Validates the target the same way the real cutover does, so a dry run
-    reports an unusable worktree instead of promising a cutover that would then
-    be refused. When the service is drivable the backend's own plan is folded in,
-    because the cutover restages that definition too. *foreground* is the
-    last-resort restart that will be ATTEMPTED when no manager is drivable
-    (see ``_make_live``): a dry run must report that restart as automatic, or
-    the preview would promise a manual step the real call then performs itself.
-    """
-    live_target.validate(str(worktree))
-    plan: dict = {
-        "mechanism": "live-target pointer",
-        "pointer_path": str(live_target.pointer_path()),
-        "exec": str(kcbin),
-        "restart": "automatic" if (svc is not None or foreground is not None) else "manual",
-    }
-    if svc is not None:
-        plan.update(svc.plan(worktree, kcbin))
-    elif foreground is not None:
-        plan.update(foreground.plan(worktree, kcbin))
-    else:
-        plan["manual_restart"] = _manual_restart_command()
-    return plan
-
-
-def _undo_binding_holds(real: Path) -> bool:
-    """``real`` is still the pointer's validated one-level undo target.
-
-    Synchronous (pointer read + path comparison): callers hop it to the executor.
-    Checked before validation and again under the single-flight lock, so a banner
-    rendered for an older cutover can never repoint a newer live target.
-    """
-    previous = live_target.read_previous_target()
-    return previous is not None and repository._same_path(str(real), str(previous))

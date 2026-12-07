@@ -355,9 +355,10 @@ async def api_dev_fleet_prune_run(request: web.Request) -> web.Response:
         # worktree, or a staged cutover target (removing a staged target
         # would leave live_target.json pointing at a missing checkout,
         # silently abandoning the pending restart).
-        # Per-item _MAKE_LIVE_LOCK is held inside _prune_one for each forced
-        # removal (recheck + _worktree_remove atomically), preventing a
-        # concurrent /make-live from staging between check and deletion.
+        # Per-item _MAKE_LIVE_LOCK and the gateway's removal lease are held
+        # inside _prune_one for each forced removal (recheck + _worktree_remove
+        # atomically), so a cutover cannot stage the path between check and
+        # deletion.
         try:
             live_path = await live._live_worktree_path()
             staged_path = await live._staged_target_resolved()

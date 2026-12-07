@@ -432,23 +432,6 @@ class TestLiveModuleSeam:
         assert calls == [True, False, False]
 
     @pytest.mark.asyncio
-    async def test_make_live_refuses_to_run_in_the_backend(self, monkeypatch) -> None:
-        async def provider(fresh: bool) -> live.PointerState:
-            raise AssertionError("must not be consulted")
-
-        live.install_pointer_provider(provider)
-        try:
-            result = await live._make_live("/wt/x")
-            assert result == {
-                "ok": False,
-                "code": "wrong_process",
-                "error": result["error"],
-            }
-            assert "gateway process" in result["error"]
-        finally:
-            live.install_pointer_provider(None)
-
-    @pytest.mark.asyncio
     async def test_local_reads_when_no_provider(self, monkeypatch, tmp_path) -> None:
         assert live._POINTER_PROVIDER is None
         monkeypatch.setattr(live.live_target, "read_target", lambda: None)
@@ -471,7 +454,6 @@ def test_pointer_state_payload_is_json_shaped() -> None:
 def clean_leases(monkeypatch):
     live._REMOVAL_LEASES.clear()
     live._LEASE_LOSS_EVENTS.clear()
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", False)
     yield
     live._REMOVAL_LEASES.clear()
     live._LEASE_LOSS_EVENTS.clear()
@@ -582,31 +564,6 @@ class TestRemovalLeasesInTheGateway:
         from backend import worktree_ops
 
         assert live._REMOVAL_LEASE_MAX_OUTSTANDING >= 4 * worktree_ops._PRUNE_CONCURRENCY
-
-    def test_no_lease_once_a_cutover_has_committed(self, clean_leases, monkeypatch) -> None:
-        monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", True)
-        assert live.acquire_removal_lease("/wt/a") is None
-
-    @pytest.mark.asyncio
-    async def test_make_live_refuses_busy_while_a_removal_is_leased(
-        self, clean_leases, monkeypatch
-    ) -> None:
-        async def _inner(*a, **k):
-            raise AssertionError("must not run while a removal is leased")
-
-        monkeypatch.setattr(live, "_make_live_inner", _inner)
-        live.acquire_removal_lease("/wt/victim")
-        result = await live._make_live("/wt/other")
-        assert result["ok"] is False and result["code"] == "busy"
-
-    @pytest.mark.asyncio
-    async def test_dry_run_ignores_leases(self, clean_leases, monkeypatch) -> None:
-        async def _inner(path, dry_run=False, expected_staged=None, *, undo=False):
-            return {"ok": True, "dry_run": dry_run}
-
-        monkeypatch.setattr(live, "_make_live_inner", _inner)
-        live.acquire_removal_lease("/wt/victim")
-        assert await live._make_live("/wt/other", dry_run=True) == {"ok": True, "dry_run": True}
 
     @pytest.mark.asyncio
     async def test_gateway_local_removal_lease_context(self, clean_leases) -> None:

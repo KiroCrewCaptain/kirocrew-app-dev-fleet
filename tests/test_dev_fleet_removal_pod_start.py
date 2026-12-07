@@ -120,7 +120,6 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(repository, "_UPSTREAM_REMOTE", "origin")
     monkeypatch.setattr(live, "_LIVE_WORKTREE", None)
     monkeypatch.setattr(live, "_LIVE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", False)
     monkeypatch.setattr(live, "_MAKE_LIVE_LOCK", asyncio.Lock())
     # This process plays the gateway: no lease client, and empty lease and start tables.
     monkeypatch.setattr(live, "_REMOVAL_LEASE_CLIENT", None)

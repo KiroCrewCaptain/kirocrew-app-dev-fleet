@@ -24,9 +24,9 @@ import pytest
 #: real service. Matched on BASENAME against every token of the argv, not just
 #: ``argv[0]``, because in this codebase the interesting name is usually not
 #: first: ``dev_fleet._run_cmd`` rewrites ``argv[0]`` to a trusted absolute path
-#: and then routes the spawn through ``sandboxed_spawn_argv``, and
-#: ``SystemdBackend.restart_detached`` invokes through ``systemd-run``, so the
-#: real program ends up in the middle of the final argv behind a wrapper.
+#: and then routes the spawn through ``sandboxed_spawn_argv``, and a restart
+#: routed through ``systemd-run`` puts it behind that wrapper, so the real
+#: program ends up in the middle of the final argv.
 #:
 #: Deliberately NOT here:
 #:
@@ -34,9 +34,9 @@ import pytest
 #:   ``sandbox`` wraps essentially EVERY subprocess in
 #:   ``systemd-run --user --scope --slice=kirocrew-agents.slice -p MemoryMax=…``
 #:   to apply cgroup resource limits, so denying it would refuse an ordinary
-#:   ``git config`` spawn. Its one service-control use (``restart_detached``)
-#:   passes ``systemctl restart`` as the wrapped command, which this guard
-#:   catches on the inner token instead.
+#:   ``git config`` spawn. A service-control use of it passes
+#:   ``systemctl restart`` as the wrapped command, which this guard catches on
+#:   the inner token instead.
 #: * ``sudo`` — a privilege prefix, not an action. Whether the spawn mutates
 #:   anything is decided by the command it wraps, and ``sudo systemctl restart``
 #:   is already caught on ``systemctl``.
@@ -213,7 +213,7 @@ def _refuse(reason: str, argv: object) -> None:
         f"(see issue #1722).\n"
         f"  argv: {argv!r}\n"
         f"This spawn must be stubbed. Depending on the code under test:\n"
-        f"  - dev_fleet make-live: stub BOTH `_run_cmd` and `_dropin_path`\n"
+        f"  - dev_fleet: stub `_run_cmd`\n"
         f"  - kiro_crew.service.*: patch `service.<platform>.subprocess.run`\n"
         f"  - pod runtime: stub the runtime's `systemctl` / `launchctl` helper\n"
         f"Read-only queries (`systemctl show`, `cat`, `is-active`) are allowed and "

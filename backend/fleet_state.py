@@ -1549,8 +1549,8 @@ async def _build_fleet() -> dict:
     # Undo exists only for a COMPLETED cutover: while a pointer is staged the
     # existing Cancel staged cutover action is the truthful inverse. Bind the
     # payload to a currently discovered row so a pruned/foreign checkout never
-    # becomes a clickable target; _make_live re-checks the pointer history under
-    # its mutation lock before acting.
+    # becomes a clickable target; Kiro Crew's cutover route re-checks the target
+    # before acting.
     undo_target = _completed_cutover_undo_target(
         worktrees,
         wts,

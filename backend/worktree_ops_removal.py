@@ -95,9 +95,10 @@ async def _worktree_remove_locked(
 
     Lock order (must never be reversed to prevent deadlock):
       _wt_lock(name)  →  _MAKE_LIVE_LOCK  →  _GIT_MUTATION_LOCK
-    The wrapper owns _wt_lock(name) for this entire function. The make-live
-    lock is held from the protection re-check through destructive deletion,
-    so neither rebase nor a live cutover can claim the target concurrently.
+    The wrapper owns _wt_lock(name) for this entire function. The removal
+    lock and the gateway's removal lease are held from the protection re-check
+    through destructive deletion, so neither rebase nor a live cutover can claim
+    the target concurrently.
     """
     target, err = await repository._find_worktree(name)
     if target is None:
@@ -527,7 +528,7 @@ async def _worktree_remove_locked(
             }
 
     # Hold _MAKE_LIVE_LOCK from the protection re-check through deletion.
-    # A concurrent /make-live can stage this worktree between the
+    # A concurrent cutover can stage this worktree between the
     # eager live-path check above and ``git worktree remove``; every removal
     # caller delegates this ownership to the same internal critical section.
     #

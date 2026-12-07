@@ -37,7 +37,6 @@ class _GatedBackend:
         self.stamp = stamp
         self.start_id_reads = 0
         self.active_probes = 0
-        self.restarts = 0
         self.release = asyncio.Event()
 
     async def start_id(self) -> str:
@@ -49,10 +48,6 @@ class _GatedBackend:
         self.active_probes += 1
         await self.release.wait()
         return True
-
-    async def restart_detached(self) -> tuple[bool, str]:
-        self.restarts += 1
-        return True, ""
 
 
 class _Callers:
@@ -190,25 +185,6 @@ async def test_concurrent_service_active_misses_share_one_probe(monkeypatch):
     )
     assert backend.active_probes == 1
     assert live._GATEWAY_SERVICE_ACTIVE is True
-
-
-@pytest.mark.asyncio
-async def test_restart_reads_a_fresh_identity_while_the_health_cache_holds_one(monkeypatch):
-    ManualClock().install(monkeypatch, live)
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", False)
-    backend = _GatedBackend("before-restart")
-    backend.release.set()
-    monkeypatch.setattr(live, "_gateway_backend", lambda: backend)
-
-    assert await live._cached_gateway_start_id() == "before-restart"
-    backend.stamp = "fresh"
-    out = await live._restart_gateway()
-
-    assert out == {"ok": True, "start_id": "fresh"}
-    assert backend.restarts == 1
-    assert backend.start_id_reads == 2
-    # The health cache still holds its value: the restart did not read through it.
-    assert await live._cached_gateway_start_id() == "before-restart"
 
 
 class _ForeignLoopTask:

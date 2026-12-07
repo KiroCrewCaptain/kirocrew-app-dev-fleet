@@ -284,17 +284,6 @@ async def _run_sync(mod, locked):
 
 
 @pytest.fixture(autouse=True)
-def _reset_make_live_committed_latch():
-    """``_MAKE_LIVE_COMMITTED`` is a process-local latch: once a real cutover
-    schedules a restart it refuses all further cutovers for the process's life.
-    In-process pytest would leak that latched state into later tests, so reset
-    it around every test to mirror a fresh gateway process."""
-    live_mod._MAKE_LIVE_COMMITTED = False
-    yield
-    live_mod._MAKE_LIVE_COMMITTED = False
-
-
-@pytest.fixture(autouse=True)
 def _reset_shutdown_admission_state():
     """``_SHUTDOWN_IN_PROGRESS`` is set by ``dev_fleet_cleanup`` and never cleared
     in production (the process exits).  In-process pytest leaks the latched True
@@ -312,8 +301,7 @@ def _mk_make_live_wt(tmp_path, *, venv: bool = False, dist: bool = False, venv_e
     """Build a fake worktree dir with optional .venv/bin/kirocrew and built dist.
 
     When ``venv`` is set the fake ``.venv/bin/kirocrew`` is created **executable**
-    (``venv_exec=True``, the realistic provisioned state that passes the make-live
-    exec-bit gate); pass ``venv_exec=False`` to simulate a present-but-non-executable
+    (``venv_exec=True``, the realistic provisioned state); pass ``venv_exec=False`` to simulate a present-but-non-executable
     binary (the ``venv_not_executable`` case)."""
     wt = tmp_path / "kirocrew-wt-feat"
     wt.mkdir(parents=True, exist_ok=True)
@@ -328,102 +316,6 @@ def _mk_make_live_wt(tmp_path, *, venv: bool = False, dist: bool = False, venv_e
         dd.mkdir(parents=True, exist_ok=True)
         (dd / "index.html").write_text("<html></html>")
     return wt
-
-
-def _assert_sandboxed(path, what: str, sandbox_root) -> None:
-    """Fail loudly when a host-mutating make-live seam resolves outside the sandbox.
-
-    The seams below decide WHERE the cutover writes and WHAT it executes. If one is
-    left unpatched the production code is correct and does exactly what it is told —
-    against the developer's own machine: it rewrites the live gateway's systemd
-    drop-in to point at a pytest tmpdir and restarts the unit, which then fails
-    203/EXEC on every boot once the tmpdir is reaped. Asserting containment here
-    makes the next missed seam fail inside the test instead of taking down the host.
-
-    *sandbox_root* is THIS test's own directory, not a generic temp root. The
-    distinction is the whole strength of the check: "somewhere under the system temp
-    dir" is satisfied by any tmp path at all, whereas "inside the tree this test
-    built" is satisfied only by the redirect actually taking effect. It also stops the
-    assertion depending on where ``tempfile`` happens to be rooted, which the suite's
-    isolation floor now controls.
-    """
-    resolved = Path(path).resolve()
-    root = Path(sandbox_root).resolve()
-    assert root == resolved or root in resolved.parents, (
-        f"{what} resolved OUTSIDE the temp sandbox: {resolved}. A test that reaches "
-        f"the cutover path must never touch a real host path."
-    )
-    assert (
-        Path.home() / ".config"
-    ).resolve() not in resolved.parents, (
-        f"{what} resolved inside the real user config dir: {resolved}"
-    )
-
-
-def _stub_make_live(
-    monkeypatch,
-    wt,
-    *,
-    live=None,
-    in_pod=False,
-    unit_status="ok",
-    platform="linux",
-    pointer_dir=None,
-):
-    """Wire the make-live seams: the path resolves to *wt*, pod/live/unit state
-    fixed. ``unit_status`` stubs _live_user_unit_status so tests never depend on
-    the host's real systemd --user state.
-
-    ``pointer_dir`` isolates the live-target pointer: when set (a tmp_path
-    sub-directory), ``live_target.pointer_path`` returns a file inside it so no
-    test ever reads or writes the real data home. Every test that reaches the
-    cutover path MUST pass this.
-
-    The service-definition and command seams are isolated **unconditionally**,
-    because forgetting them is not a test failure — it is a live-host outage.
-    ``_dropin_path`` otherwise resolves ``$XDG_CONFIG_HOME``/``~/.config`` and
-    ``_run_cmd`` otherwise runs the real ``systemctl --user``, so a test reaching
-    the cutover path would repoint and restart the developer's own gateway at a
-    tmpdir. Both are redirected under *wt*'s parent and containment-asserted; a
-    test that needs to observe or shape them re-patches after this call, which
-    wins because it is applied later.
-
-    ``platform`` pins the service backend (default systemd). Without it these
-    assertions silently follow the HOST's platform: the same test would check a
-    systemd drop-in on Linux and a launchd agent on macOS. Pinning keeps every
-    systemd expectation deterministic everywhere, and the launchd twins pin
-    ``"darwin"`` explicitly.
-    """
-    simulate_live_platform(monkeypatch, platform)
-    tool = "/usr/bin/systemctl" if platform == "linux" else "/bin/launchctl"
-    monkeypatch.setattr(live_mod, "shutil", MagicMock(which=MagicMock(return_value=tool)))
-    monkeypatch.setattr(
-        repository_mod,
-        "_discover_worktrees",
-        AsyncMock(return_value=[{"path": str(wt), "branch": "feat", "is_main": False}]),
-    )
-    monkeypatch.setattr(live_mod, "_live_worktree_path", AsyncMock(return_value=live))
-    monkeypatch.setattr(live_mod, "_in_pod", lambda: in_pod)
-    monkeypatch.setattr(live_mod, "_live_user_unit_status", AsyncMock(return_value=unit_status))
-    sandbox_root = Path(wt).parent
-    sandbox_dropin = sandbox_root / "_systemd" / f"{mod._live_gateway_unit()}.d" / "make-live.conf"
-    _assert_sandboxed(sandbox_dropin, "_dropin_path", sandbox_root)
-    monkeypatch.setattr(live_mod, "_dropin_path", lambda: sandbox_dropin)
-    monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "", "")))
-    # Prove the redirect actually took: a rename of the production symbol would
-    # otherwise leave the real path live while every test still looked green.
-    _assert_sandboxed(mod._dropin_path(), "patched _dropin_path()", sandbox_root)
-    if pointer_dir is not None:
-        pointer_dir.mkdir(parents=True, exist_ok=True)
-        ptr_file = pointer_dir / "live_target.json"
-        monkeypatch.setattr(live_mod.live_target, "pointer_path", lambda: ptr_file)
-    if platform == "darwin":
-        monkeypatch.setattr(
-            live_mod.gateway_service, "restart_contract_current", lambda _path: True
-        )
-        monkeypatch.setattr(
-            live_mod.gateway_service, "loaded_restart_contract_current", lambda _out: True
-        )
 
 
 async def _sync_step_argvs(monkeypatch) -> list:
