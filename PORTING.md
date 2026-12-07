@@ -21,7 +21,8 @@ built-in from Kiro Crew, not pinning this copy.
 ## What carried over unchanged
 
 - `app.json` `name` (`dev-fleet`), `version` (`1.0.0` at the port, `1.0.1` with the
-  fixes below, `1.0.2` with every change merged here since), `permissions`
+  fixes below, `1.0.2` with the changes after those, `1.0.3` with every change
+  merged here since, which needs Kiro Crew 0.16.0), `permissions`
   (`api: ["/apps/dev-fleet/api", "/apps/dev-fleet/api/*"]` plus the host routes
   of gap 3, `network`, `terminal`),
   `platform`, `defaultEnabled` (`false`), `skills`, and every display field.
@@ -52,8 +53,8 @@ built-in from Kiro Crew, not pinning this copy.
 | `host_grants.py` | Not carried | Kiro Crew reads host grants only from packages in `BUILTIN_NAMES`; a copy here would be read by nothing. See gap 2. |
 | `iconUrl` / `heroImage*` as absolute `/app-assets/...` SVGs | `iconPath` / `heroImage*` / `screenshots` as repo-relative PNGs under `assets/` | A registry app's art is repo-relative, and the catalog's publish step refuses SVG for a non-builtin source. The PNGs were rendered from the built-in SVGs with headless Chromium (the icon at 512x512 on the default theme's `--bg`, with `--ico-a` / `--ico-b` resolved to its `--muted` and `--accent`; heroes at 1200x675; detail banners at 1200x288). The SVGs are kept beside them. The store screenshot is the built-in's. |
 | `ui.pages` `[{"route": "/dev-fleet", "icon": "Server"}]`, page compiled into the dashboard (`website/src/apps/builtinRegistry.ts:66`) | `ui.entry: "dist/index.mjs"` (a committed ESM bundle built from `ui/src/`), `ui.pages` `[{"route": "/apps/dev-fleet", "label": "Dev Fleet"}]`, no `icon` | An installed app ships its page as a bundle AppHost loads. The legacy `/dev-fleet` route and `Server` glyph of an adopted record come from Kiro Crew's adoption pin (`legacyNav`), never from this manifest. |
-| No `minKiroCrewVersion`, no `license` | `"minKiroCrewVersion": "0.12.0"`, `"license": "Apache-2.0"` | The first Kiro Crew whose adoption can carry this record; the license is Kiro Crew's, which the code was released under. |
-| `from kiro_crew.shell_quoting import shell_quoted` (`release_worktree.py`, since kirodotdev/KiroCrew#44217) | `from .shell_quoting import shell_quoted`, a copy of that one function in `backend/shell_quoting.py` | `kiro_crew.shell_quoting` is on Kiro Crew `main` only: no release at or above `minKiroCrewVersion` ships it, so importing it made **Create worktree from latest stable** a server error on every released host. The copy is core's function as written and reads the platform from `kiro_crew.platform_compat`, which 0.12.0 has. `tests/test_dev_fleet_shell_quoting.py` imports `release_worktree` with the core module hidden, and checks the copy against core's while the pinned commit has it. |
+| No `minKiroCrewVersion`, no `license` | `"minKiroCrewVersion": "0.16.0"`, `"license": "Apache-2.0"` | The first Kiro Crew release line whose App Kit level (62) carries `copy_file_nofollow`, the highest seam this tree uses (the `feature-demo-recording` skill, gap 4). The 0.13.x line is level 9, the 0.14.x line level 20 and the 0.15.x line level 59, so none of them can run the skill's media copy; those lines still ship the built-in Dev Fleet. The license is Kiro Crew's, which the code was released under. |
+| `from kiro_crew.shell_quoting import shell_quoted` (`release_worktree.py`, since kirodotdev/KiroCrew#44217) | `from .shell_quoting import shell_quoted`, a copy of that one function in `backend/shell_quoting.py` | `kiro_crew.shell_quoting` was on Kiro Crew `main` only when this copy was made: no release at or above the floor of the time (0.12.0) shipped it, so importing it made **Create worktree from latest stable** a server error on every released host. The copy is core's function as written and reads the platform from `kiro_crew.platform_compat`, which 0.12.0 has. `tests/test_dev_fleet_shell_quoting.py` imports `release_worktree` with the core module hidden, and checks the copy against core's while the pinned commit has it. |
 
 ## Remaining gaps
 
