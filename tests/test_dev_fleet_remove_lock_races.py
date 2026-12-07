@@ -49,7 +49,6 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime, "_GIT_TRUSTED_HELPERS", None)
     monkeypatch.setattr(live, "_LIVE_WORKTREE", None)
     monkeypatch.setattr(live, "_LIVE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", False)
     monkeypatch.setattr(live, "_MAKE_LIVE_LOCK", asyncio.Lock())
     monkeypatch.setattr(worktree_ops, "_WT_LOCKS", {})
     monkeypatch.setattr(worktree_ops, "_GIT_MUTATION_LOCK", asyncio.Lock())
@@ -242,7 +241,7 @@ async def test_remove_refuses_when_worktree_becomes_live_under_lock(monkeypatch,
 @pytest.mark.asyncio
 async def test_remove_make_live_lock_held_during_deletion(monkeypatch, tmp_path):
     """FIX PRESENT: _MAKE_LIVE_LOCK is held while _run_cmd (git worktree
-    remove) executes.  A concurrent _make_live that tries to acquire the lock
+    remove) executes.  A concurrent removal that tries to acquire the lock
     in the same event-loop turn is blocked until _worktree_remove finishes.
     """
     # Record whether _MAKE_LIVE_LOCK was locked when _run_cmd ran.

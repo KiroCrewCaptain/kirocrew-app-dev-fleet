@@ -17,15 +17,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import kiro_crew
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
 from dev_fleet_app_helpers import (
     _POSIX_ONLY,
-    _mk_make_live_wt,
     _reap_cleanup_paths,
-    _stub_make_live,
 )
 
 import backend.server as mod
@@ -138,63 +135,6 @@ async def test_gateway_start_id_none_on_zero_empty_or_error():
 
 
 @pytest.mark.asyncio
-async def test_restart_gateway_returns_start_id_captured_before_restart():
-    """restart-gateway captures the unit's start identity BEFORE scheduling the
-    detached restart and returns it, so the frontend waits for a DIFFERENT one
-    rather than 'a 200 came back'."""
-    calls: list[list[str]] = []
-
-    async def mock_run_cmd(cmd, **kw):
-        calls.append(cmd)
-        if "is-active" in cmd:
-            return (0, "active\n", "")
-        if "show" in cmd:  # _gateway_start_id identity probe
-            return (0, "555000\n", "")
-        return (0, "", "")  # systemd-run
-
-    with (
-        patch.object(runtime_mod, "_run_cmd", side_effect=mock_run_cmd),
-        patch.object(live_mod, "sys", MagicMock(platform="linux")),
-        patch.object(
-            live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
-        ),
-    ):
-        result = await mod._restart_gateway()
-
-    assert result["ok"] is True
-    assert result["start_id"] == "555000"
-    # The identity probe MUST run before the detached restart is scheduled.
-    show_idx = next(i for i, c in enumerate(calls) if "show" in c)
-    run_idx = next(i for i, c in enumerate(calls) if "systemd-run" in c)
-    assert show_idx < run_idx
-
-
-@pytest.mark.asyncio
-async def test_restart_gateway_start_id_none_safe_when_probe_fails():
-    """A failed identity probe still restarts, with start_id=None — the frontend
-    then degrades to reload-on-first-response instead of hanging."""
-
-    async def mock_run_cmd(cmd, **kw):
-        if "is-active" in cmd:
-            return (0, "active\n", "")
-        if "show" in cmd:
-            return (1, "", "boom")  # probe fails
-        return (0, "", "")  # systemd-run
-
-    with (
-        patch.object(runtime_mod, "_run_cmd", side_effect=mock_run_cmd),
-        patch.object(live_mod, "sys", MagicMock(platform="linux")),
-        patch.object(
-            live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
-        ),
-    ):
-        result = await mod._restart_gateway()
-
-    assert result["ok"] is True
-    assert result["start_id"] is None
-
-
-@pytest.mark.asyncio
 async def test_api_health_includes_start_id():
     """/api/health carries the current start identity for the restart handshake."""
     with patch.object(live_mod, "_gateway_start_id", new_callable=AsyncMock, return_value="98765"):
@@ -214,36 +154,6 @@ async def test_api_health_start_id_none_safe():
     assert resp.status == 200
     assert payload["status"] == "ok"
     assert payload["start_id"] is None
-
-
-@pytest.mark.asyncio
-@_POSIX_ONLY
-async def test_make_live_returns_start_id(monkeypatch, tmp_path):
-    """A real cutover captures + returns the pre-restart start identity so the
-    dashboard reuses the same restart handshake."""
-    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
-    ptr_dir = tmp_path / "ptr"
-    _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir)
-    calls: list = []
-
-    async def fake_run_cmd(cmd, **kw):
-        calls.append(cmd)
-        if "show" in cmd and any("ExecMainStartTimestampMonotonic" in c for c in cmd):
-            return (0, "777111\n", "")
-        return (0, "", "")
-
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    res = await mod._make_live(str(wt), dry_run=False)
-    assert res["ok"] is True and res.get("cutover") is True
-    assert res["start_id"] == "777111"
-    # The identity probe must precede the detached restart.
-    show_idx = next(
-        i for i, c in enumerate(calls) if "show" in c and any("ExecMainStart" in x for x in c)
-    )
-    run_idx = next(
-        i for i, c in enumerate(calls) if c[:2] == ["systemd-run", "--user"] and "restart" in c
-    )
-    assert show_idx < run_idx
 
 
 def test_health_registered_on_proxied_api_path():

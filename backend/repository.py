@@ -430,9 +430,9 @@ async def ensure_main_repo_discovered() -> None:
     """Resolve the main checkout, and keep trying while there is none to find.
 
     The backend runs it from ``server.dev_fleet_startup``; the GATEWAY runs it lazily
-    from its in-gateway cutover route (``gateway_routes._ensure_repo``), because
-    ``_make_live`` validates its target against the discovered worktree set and the
-    gateway never ran the backend's startup hook; and ``/api/fleet`` runs it per poll
+    from its in-gateway routes (``gateway_routes._ensure_repo``), because they check
+    a path against the discovered worktree set and the gateway never ran the
+    backend's startup hook; and ``/api/fleet`` runs it per poll
     while nothing is resolved, so a user who answers the setup card stops seeing that
     card without restarting the gateway. Single-flight, so several concurrent first
     requests run discovery once between them rather than racing the globals below.

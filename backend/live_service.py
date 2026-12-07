@@ -112,8 +112,7 @@ def _staged_target() -> str | None:
     the pending restart survives a dismissed toast or a page reload.
 
     GATEWAY-LOCAL: reads the pointer file directly, which only the gateway may do.
-    ``_make_live`` (gateway-only) calls this; the backend's call sites go through
-    :func:`_staged_target_resolved`.
+    The backend's call sites go through :func:`_staged_target_resolved`.
     """
     pointed = live_target.read_target()
     if pointed is None:
@@ -363,10 +362,6 @@ def _gateway_backend() -> "gateway_service.GatewayServiceBackend | None":
         label=_gateway_label,
         platform=sys.platform,
         which=shutil.which,
-        # Resolved at call time so tests patching these module attributes still
-        # control the systemd rendering (see SystemdBackend's docstring).
-        dropin_path=_dropin_path,
-        dropin_content=_dropin_content,
         settle_unit=_settle_gateway_unit,
     )
 
@@ -439,11 +434,10 @@ async def _gateway_service_probe(now: float) -> bool:
     svc = _gateway_backend()
     active = False if svc is None else await svc.active()
     if not active:
-        # Foreground backend is the last-resort restart path for hosts without
-        # a drivable service manager. If eligible, the Restart button and the
-        # auto-restart-after-sync flow should still be available — but ONLY
-        # when the backend is not confined (status() == STATUS_OK), mirroring
-        # the foreground probe in ``live._make_live_inner``.
+        # The foreground probe covers hosts without a drivable service manager.
+        # If eligible, the Restart button and the auto-restart-after-sync flow
+        # stay available, but ONLY when the backend is not confined
+        # (status() == STATUS_OK).
         status = await _live_user_unit_status()
         if _foreground_eligible(status):
             fg = _foreground_backend()
@@ -476,8 +470,8 @@ async def _gateway_start_id() -> str | None:
     agent). Callers
     MUST treat ``None`` as "identity unavailable" and degrade to the legacy
     reload-on-first-response behaviour rather than waiting forever in
-    "restarting". Uses ``_gateway_unit_name()`` so it matches whichever unit
-    ``_restart_gateway`` / ``_make_live`` actually bounce (pod or live).
+    "restarting". Uses ``_gateway_unit_name()`` so it matches the unit this
+    backend's gateway runs as (pod or live).
     """
     svc = _gateway_backend()
     sid = None if svc is None else await svc.start_id()
@@ -502,9 +496,7 @@ async def _cached_gateway_start_id() -> str | None:
 
     A finished read, a stamp or ``None``, is served for ``_GATEWAY_START_ID_TTL``
     seconds. The cache is process-local and has no key: a restart replaces the
-    identity, and the TTL bounds how long the old one can be served. The restart
-    and make-live paths call :func:`_gateway_start_id` directly, because the
-    identity they hand the handshake must be read right before the bounce.
+    identity, and the TTL bounds how long the old one can be served.
     """
     global _GATEWAY_START_ID_INFLIGHT
     cached = _GATEWAY_START_ID_CACHE
@@ -550,13 +542,7 @@ def _foreground_eligible(status: str) -> bool:
     return status in gateway_service.FOREGROUND_ELIGIBLE and not launched_as_managed_service()
 
 
-# --- make-live: switch the live gateway to another worktree ---
-#
-# `_restart_gateway` only bounces the live unit in place — the shipped unit
-# file hardcodes WorkingDirectory/ExecStart/PATH, so there is no way to point
-# the live gateway at a DIFFERENT worktree. Make-live closes that gap with a
-# systemd drop-in that OVERRIDES those three fields (the main unit file is
-# never edited), then a detached restart applies it.
+# --- the live unit's eligibility ---
 
 
 def _in_pod() -> bool | None:
@@ -566,12 +552,9 @@ def _in_pod() -> bool | None:
     Returns ``True`` (definitely a pod), ``False`` (definitely not), or
     ``None`` when pod status cannot be resolved (config home unresolvable).
 
-    Cutting the real live gateway from a pod plane is refused: a pod is a
-    throwaway test instance and must never repoint the operator's live
-    gateway. The ambiguous ``None`` case is fail-CLOSED by the caller
-    (``_make_live`` refuses with ``pod_indeterminate``) — an unresolvable
-    home must NEVER be treated as "not a pod", which would let a pod cut the
-    operator's live gateway."""
+    A pod is a throwaway test instance, so inside one the backend probes the
+    pod's own unit, never the operator's live one. The ambiguous ``None`` case
+    is never treated as "not a pod"."""
     try:
         from kiro_crew.config.loader import config_dir
 
@@ -580,92 +563,14 @@ def _in_pod() -> bool | None:
         return None
 
 
-def _dropin_path() -> Path:
-    """Absolute path of the make-live systemd drop-in for the live unit.
-
-    Under :func:`_user_unit_dir`, beside the unit file of
-    :func:`_live_gateway_unit`, so the override applies to the unit the live
-    gateway actually runs as."""
-    return _user_unit_dir() / f"{_live_gateway_unit()}.d" / "make-live.conf"
-
-
-#: A path/value cannot be safely serialised into a service definition.
-#:
-#: Aliased to the adapter's exception so the systemd renderer below and the
-#: launchd backend raise ONE type: ``_make_live`` catches a single class, and the
-#: existing ``pytest.raises(mod._UnsafeUnitValue)`` assertions keep working.
-#:
-#: Raised for a value containing a newline, NUL, or any other control character.
-#: Such a value would split or truncate the drop-in, and because the broken
-#: override is PERSISTED, the failed cutover would then poison every subsequent
-#: restart of the live unit (the restart stops the gateway but the malformed unit
-#: refuses to start, and recovery restarts hit the same wall).
-_UnsafeUnitValue = gateway_service._UnsafeTargetValue
-
-
-# Control chars (C0 range + DEL) are unrepresentable in a single directive
-# value: NUL/newline split or truncate the unit; a tab is ambiguous whitespace.
-_SD_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
-# A value needs double-quoting only when it carries whitespace or a systemd
-# command-line / assignment metacharacter. A plain path is emitted verbatim so
-# ordinary worktrees render byte-for-byte identically to before this guard.
-_SD_NEEDS_QUOTE_RE = re.compile(r"""[\s"'\\$;`]""")
-
-
-def _sd_value(raw: str) -> str:
-    """Serialise *raw* for a systemd unit directive value.
-
-    All three directives make-live emits — ``WorkingDirectory``, ``ExecStart``
-    and ``Environment`` — undergo specifier expansion, so a literal ``%`` is
-    doubled to ``%%``. Control characters are rejected outright
-    (``_UnsafeUnitValue`` → ``unsafe_path``). Only when *raw* contains
-    whitespace or a systemd metacharacter is it wrapped in double quotes (with
-    ``\\`` and ``"`` backslash-escaped, per systemd's command-line C-style
-    quoting); a clean path is returned unquoted so existing units are
-    unchanged."""
-    if _SD_CTRL_RE.search(raw):
-        raise _UnsafeUnitValue(repr(raw))
-    escaped = raw.replace("%", "%%")
-    if _SD_NEEDS_QUOTE_RE.search(raw):
-        inner = escaped.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{inner}"'
-    return escaped
-
-
-def _dropin_content(worktree: Path, kcbin: Path) -> str:
-    """Render the drop-in that repoints the live unit at *worktree*.
-
-    The lone empty ``ExecStart=`` line RESETS the unit's ExecStart before the
-    replacement — systemd otherwise APPENDS, and a Type=simple service with
-    two ExecStart values is a fatal unit error. ``~`` is NOT expanded inside
-    ``Environment=``, so the operator bin dir is materialised to an absolute
-    path here (a literal ``~/.local/bin`` would corrupt PATH). The ``PATH``
-    comes from ``gateway_service.cutover_path``, so the unit's own entries stay
-    on it.
-
-    Every interpolated value passes through ``_sd_value`` so a worktree path
-    with spaces, ``%`` specifiers, or quotes is escaped (and a control-char
-    path rejected) rather than silently splitting/expanding the directive."""
-    path_env = ":".join(gateway_service.cutover_path(worktree / ".venv" / "bin"))
-    return (
-        "[Service]\n"
-        f"WorkingDirectory={_sd_value(str(worktree))}\n"
-        "ExecStart=\n"
-        f"ExecStart={_sd_value(str(kcbin))} gateway --no-open\n"
-        f"Environment={_sd_value('PATH=' + path_env)}\n"
-    )
-
-
 async def _live_user_unit_status() -> str:
-    """Classify the live gateway unit for make-live eligibility.
+    """Classify the live gateway unit for the page's Make live and Restart state.
 
-    make-live writes a ``systemctl --user`` drop-in and restarts the --user
-    unit. A ``kirocrew service install`` SYSTEM unit
-    (``/etc/systemd/system/kirocrew.service``) is NOT controllable that way:
-    the drop-in would be written and the cutover would "succeed" while the
-    detached ``--user restart`` bounces nothing (a silent false success).
-    Gate on the unit actually being known to the --user manager
-    (``systemctl --user cat`` rc==0, same plane ``_restart_gateway`` acts on).
+    Kiro Crew's cutover writes a ``systemctl --user`` drop-in and restarts the
+    --user unit. A ``kirocrew service install`` SYSTEM unit
+    (``/etc/systemd/system/kirocrew.service``) is NOT controllable that way, so
+    this gates on the unit actually being known to the --user manager
+    (``systemctl --user cat`` rc==0).
 
     Returns:
       ``"no_systemd"``   — not Linux / systemctl absent (make-live needs --user systemd);
