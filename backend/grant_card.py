@@ -126,7 +126,7 @@ def _grant_if_still_enabled() -> str:
     ``enable_app`` applies (``_app_activation_denied``) runs here too, so a policy
     that denies Dev Fleet is not bypassed by the card.
     """
-    from kiro_crew.apps.manager_records import app_record_lock
+    from kiro_crew.apps.manager import app_record_lock
 
     with app_record_lock(APP_NAME):
         if not _may_ask():
