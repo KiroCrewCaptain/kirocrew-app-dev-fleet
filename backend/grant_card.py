@@ -1,8 +1,8 @@
 """Ask the owner on the dashboard for the host-exec grant an older install never got.
 
-#30816 moved the pod gate's authority from ``apps/dev-fleet/installed.json`` (agent
-writable, renamable) to a marker only the gateway writes (``host_exec_grants``). An
-install that turned Dev Fleet on BEFORE that change has ``enabled: true`` in the
+The pod gate's authority is a marker only the gateway writes (``host_exec_grants``),
+not ``apps/dev-fleet/installed.json`` (agent writable, renamable). An
+install that turned Dev Fleet on before the marker existed has ``enabled: true`` in the
 record and no marker, so every agent pod tool is refused until the owner turns the
 app off and on again.
 
@@ -122,15 +122,23 @@ def _grant_if_still_enabled() -> str:
 
     ``disable_app`` holds the same lock (``app_record_lock``) while it writes the
     record and revokes the grant, so a disable cannot land between the check and
-    the write and leave a disabled app holding a grant.
+    the write and leave a disabled app holding a grant. The governance check
+    ``enable_app`` applies (``_app_activation_denied``) runs here too, so a policy
+    that denies Dev Fleet is not bypassed by the card.
     """
-    from kiro_crew.apps.manager import is_app_enabled
     from kiro_crew.apps.manager_records import app_record_lock
 
     with app_record_lock(APP_NAME):
-        if not is_app_enabled(APP_NAME):
+        if not _may_ask():
             return "disabled"
         return "granted" if grant_host_exec(APP_NAME) else "failed"
+
+
+def _may_ask() -> bool:
+    """Whether the record says Dev Fleet is on and governance permits activating it."""
+    from kiro_crew.apps.manager import _app_activation_denied, is_app_enabled
+
+    return is_app_enabled(APP_NAME) and _app_activation_denied(APP_NAME) is None
 
 
 def _audit(outcome: str, error: str = "") -> None:
@@ -194,14 +202,16 @@ async def ask_owner_for_grant(request: web.Request) -> str:
     already said no, or there is no dashboard to ask), so today's refusal stands.
     """
     global _pending
-    from kiro_crew.apps.manager import is_app_enabled
 
     if await asyncio.to_thread(host_exec_granted, APP_NAME):
         return "granted"
-    if _declined or not await asyncio.to_thread(is_app_enabled, APP_NAME):
+    if _declined or not await asyncio.to_thread(_may_ask):
         return ""
     state = request.app.get("state") if hasattr(request, "app") else None
     if state is None or not callable(getattr(state, "request_approval", None)):
+        return ""
+    # Read again after the awaits above: the owner may have said no meanwhile.
+    if _declined:
         return ""
     if _pending is None or _pending.done():
         _pending = asyncio.ensure_future(_ask(state, _slot_of(request)))

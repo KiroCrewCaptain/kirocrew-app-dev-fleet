@@ -238,6 +238,21 @@ async def test_a_disable_before_the_answer_wins(enabled_record, pod_work, home) 
 
 
 @pytest.mark.asyncio
+async def test_a_policy_that_denies_dev_fleet_raises_no_card(
+    enabled_record, pod_work, monkeypatch
+) -> None:
+    from kiro_crew.apps import manager
+
+    monkeypatch.setattr(manager, "_app_activation_denied", lambda _n: "denied by policy")
+    state = _State()
+    text = _text(await agent_tools.handle_agent_tool(_ToolReq(state)))  # type: ignore[arg-type]
+    assert "[app_not_enabled]" in text
+    assert state.cards == []
+    assert grant_card._grant_if_still_enabled() == "disabled"
+    assert host_exec_granted("dev-fleet") is False
+
+
+@pytest.mark.asyncio
 async def test_an_app_never_enabled_raises_no_card(home, pod_work) -> None:
     state = _State()
     text = _text(await agent_tools.handle_agent_tool(_ToolReq(state)))  # type: ignore[arg-type]
