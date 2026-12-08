@@ -49,13 +49,17 @@ APP_NAME = "dev-fleet"
 ANSWER_WAIT_SECS = 20.0
 
 CARD_TOOL = "Dev Fleet: allow agents to start pods"
+#: States only what the gateway measured: the record says on, no grant exists. The
+#: record is agent-writable, so the card never claims the owner turned the app on.
 CARD_TEXT = (
-    "Dev Fleet was turned on before a security update. "
-    "Allow agents to start pods on this machine?"
+    "An agent asks to start Dev Fleet pods on this machine. Pods run code outside "
+    "the sandbox. Dev Fleet shows as on but holds no grant, which happens when it "
+    "was turned on before a security update. Allow agents to start pods?"
 )
 CARD_PURPOSE = (
     "Allow records the Dev Fleet grant, the same one turning the app on in the "
-    "App Store records. Reject keeps pods refused."
+    "App Store records. Reject keeps pods refused. If you never turned Dev Fleet "
+    "on, reject."
 )
 
 #: The refusal while the card is still open.
