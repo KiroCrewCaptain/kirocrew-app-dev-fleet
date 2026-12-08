@@ -164,6 +164,9 @@ async def _ask(state: Any, slot: str) -> bool:
 async def _ask_once(state: Any, slot: str) -> bool:
     """Raise the card, wait for it, and write the grant on the owner's yes."""
     global _declined
+    # An earlier card may have written the grant while this call awaited its checks.
+    if await asyncio.to_thread(host_exec_granted, APP_NAME):
+        return True
     approval_id = f"dev-fleet-grant-{uuid.uuid4().hex}"
     approved = await state.request_approval(
         approval_id,
