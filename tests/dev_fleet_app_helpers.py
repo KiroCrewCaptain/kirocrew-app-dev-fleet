@@ -254,7 +254,7 @@ async def _run_sync(mod, locked):
         patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value="main"),
         patch.object(worktree_ops_mod, "_venv_python", return_value=Path("/fake/.venv/bin/python")),
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: f"/usr/bin/{n}"),
-        patch.object(worktree_ops_mod.dep_sync, "locked_console_scripts", return_value=locked),
+        patch.object(worktree_ops_mod, "locked_console_scripts", return_value=locked),
         patch(
             "backend.worktree_ops.sandboxed_spawn_argv",
             side_effect=lambda cmd, mode, env=None: (cmd, env or {}, None),

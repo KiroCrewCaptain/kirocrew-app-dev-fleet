@@ -290,7 +290,7 @@ async def test_sync_unresolved_git_names_override_not_path(monkeypatch):
         patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value=mod.BASE_BRANCH),
         patch.object(worktree_ops_mod, "_venv_python", return_value=Path("/fake/.venv/bin/python")),
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: None),
-        patch.object(worktree_ops_mod.dep_sync, "locked_console_scripts", return_value=[]),
+        patch.object(worktree_ops_mod, "locked_console_scripts", return_value=[]),
     ):
         worktree_ops_mod._SYNC_RID = None
         res = await mod._sync()

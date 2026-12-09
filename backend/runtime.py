@@ -19,11 +19,17 @@ from typing import Any, Awaitable, Callable
 
 from kiro_crew import platform_compat
 from . import npm_preflight, sync_runner
+from ._host import (
+    IS_POSIX,
+    IS_WINDOWS,
+    GitHookScanError,
+    find_node_tool,
+    kill_and_reap,
+    node_bin_dirs,
+)
 from ._vendored import env_key_allowed
-from kiro_crew.env import find_node_tool, node_bin_dirs
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.git_config_hooks import (
-    ConfigHookScanError,
     config_hook_disable_args,
     config_hook_disable_args_sandboxed_async,
 )
@@ -299,7 +305,7 @@ def _sanitize_helper_value(val: str) -> str | None:
             return None
         if len(argv) != 3 or argv[1:] != ["auth", "git-credential"]:
             return None
-        gh_names = ("gh", "gh.exe") if platform_compat.IS_WINDOWS else ("gh",)
+        gh_names = ("gh", "gh.exe") if IS_WINDOWS else ("gh",)
         if Path(argv[0]).name not in gh_names:
             return None
         trusted_gh = _trusted_bin("gh")
@@ -311,7 +317,7 @@ def _sanitize_helper_value(val: str) -> str | None:
     return val if val in _KEYCHAIN_HELPER_NAMES else None
 
 
-if platform_compat.IS_WINDOWS:  # pragma: no cover - exercised on Windows hosts
+if IS_WINDOWS:  # pragma: no cover - exercised on Windows hosts
     _TRUSTED_BIN_DIRS = tuple(
         str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / sub)
         for sub in (r"Git\cmd", r"Git\bin", "GitHub CLI", "nodejs")
@@ -380,7 +386,11 @@ def _invalidate_toolchain_cache() -> None:
     """
     global _BUILD_PATH_CACHE
     _BUILD_PATH_CACHE = None
-    node_bin_dirs.cache_clear()
+    # The backend SDK's ``node_bin_dirs`` answers from the gateway's memoized resolver
+    # and offers no way to drop that memo, so this one clear still reaches it directly.
+    from kiro_crew.env import node_bin_dirs as memoized_node_bin_dirs
+
+    memoized_node_bin_dirs.cache_clear()
 
 
 # Upper bound on a propagated "sandbox unavailable" message. Wide enough to
@@ -458,7 +468,7 @@ def _trusted_bin(name: str) -> str | None:
     ):
         _TRUSTED_BIN_CACHE[name] = override
         return override
-    suffixes = ("", ".exe", ".cmd") if platform_compat.IS_WINDOWS else ("",)
+    suffixes = ("", ".exe", ".cmd") if IS_WINDOWS else ("",)
     for d in _TRUSTED_BIN_DIRS:
         for suffix in suffixes:
             cand = Path(d) / (name + suffix)
@@ -477,7 +487,7 @@ def _trusted_bin(name: str) -> str | None:
                 # the resolved target must not be writable by US and must
                 # carry no group/other write bits. A user-planted shim is
                 # writable by its planter; real system binaries are not.
-                if platform_compat.IS_POSIX and (os.access(real, os.W_OK) or st.st_mode & 0o022):
+                if IS_POSIX and (os.access(real, os.W_OK) or st.st_mode & 0o022):
                     continue
                 # Pin the RESOLVED target, not the entry we searched: a bin-dir
                 # entry can itself be a user-writable symlink (Homebrew's
@@ -592,7 +602,7 @@ async def _communicate_capped(
 
     async def _kill_once() -> None:
         # Kill, never read. Both drains are already awaiting the two pipes and read them
-        # to EOF, so `platform_compat.kill_and_reap` -- whose reap is a `communicate()` --
+        # to EOF, so `kill_and_reap` -- whose reap is a `communicate()` --
         # would read the streams they hold, which asyncio refuses with a RuntimeError.
         # The exit status is collected by the `wait()` after the drains finish.
         nonlocal killed
@@ -711,7 +721,7 @@ async def _run_cmd(
             cmd = await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), _with_config_hooks_off, cmd, cwd, dict(base_env)
             )
-    except ConfigHookScanError as exc:
+    except GitHookScanError as exc:
         return -1, "", f"git hook config refused: {exc}"
     except RuntimeError as exc:
         # A sandboxed scan fails closed where no OS sandbox backend exists and unsandboxed
@@ -757,10 +767,10 @@ async def _run_cmd(
             # mem / CPU) — required for every chokepoint-routed spawn.
             # Own process group so a timeout kill reaps descendants (e.g.
             # `pod up` spawning pip), matching _start_run.
-            start_new_session=platform_compat.IS_POSIX,
+            start_new_session=IS_POSIX,
             creationflags=(
                 subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-                if platform_compat.IS_WINDOWS
+                if IS_WINDOWS
                 else 0
             ),
         )
@@ -792,7 +802,7 @@ async def _run_cmd(
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
             await _kill_tree(proc.pid)
-            await platform_compat.kill_and_reap(proc)
+            await kill_and_reap(proc)
             return -1, "", f"timeout ({timeout}s)"
         except asyncio.CancelledError:
             # Backend shutdown/restart cancels in-flight handlers: the child
@@ -802,7 +812,7 @@ async def _run_cmd(
             # child cannot REPLACE the in-flight CancelledError with
             # ProcessLookupError and swallow the cancellation.
             await _kill_tree(proc.pid)
-            await platform_compat.kill_and_reap(proc)
+            await kill_and_reap(proc)
             raise
         return (
             # An unknown status is a FAILURE, not a success. ``or 0`` mapped None to
@@ -1056,10 +1066,10 @@ async def _start_run(
                         profile=RLIMIT_PROFILE_BUILD,
                         # Own process group so a timeout kill reaps descendants
                         # (pip/npm children), not just the immediate CLI process.
-                        start_new_session=platform_compat.IS_POSIX,
+                        start_new_session=IS_POSIX,
                         creationflags=(
                             subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-                            if platform_compat.IS_WINDOWS
+                            if IS_WINDOWS
                             else 0
                         ),
                     )
@@ -1085,7 +1095,7 @@ async def _start_run(
             async with _SHUTDOWN_ADMISSION_LOCK:
                 if _SHUTDOWN_IN_PROGRESS:
                     await _kill_tree(proc.pid)
-                    await platform_compat.kill_and_reap(proc)
+                    await kill_and_reap(proc)
                     async with _RUNS_LOCK:
                         _RUNS[rid]["status"] = "done"
                         _RUNS[rid]["exit_code"] = -1
@@ -1189,7 +1199,7 @@ async def _start_run(
                         proc = None
             if proc is not None and proc.returncode is None:
                 await _kill_tree(proc.pid)
-                await platform_compat.kill_and_reap(proc)
+                await kill_and_reap(proc)
             raise
         except Exception as exc:  # noqa: BLE001
             # readline() raising (e.g. a single output line exceeding the
@@ -1198,7 +1208,7 @@ async def _start_run(
             # so a worktree-controlled build can't outlive its run record.
             if proc is not None and proc.returncode is None:
                 await _kill_tree(proc.pid)
-                await platform_compat.kill_and_reap(proc)
+                await kill_and_reap(proc)
             async with _RUNS_LOCK:
                 _RUNS[rid]["status"] = "done"
                 _RUNS[rid]["exit_code"] = -1
@@ -1330,7 +1340,7 @@ _WINDOWS_SAFE_ENV_KEYS = (
 )
 
 _SAFE_ENV_KEYS = _POSIX_SAFE_ENV_KEYS + (
-    _WINDOWS_SAFE_ENV_KEYS if platform_compat.IS_WINDOWS else ()
+    _WINDOWS_SAFE_ENV_KEYS if IS_WINDOWS else ()
 )
 
 

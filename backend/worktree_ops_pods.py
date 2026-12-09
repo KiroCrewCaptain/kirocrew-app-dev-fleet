@@ -16,8 +16,8 @@ import json
 from pathlib import Path
 from typing import Any, TypeGuard
 
-from kiro_crew import hooks, platform_compat
 from . import fleet_state, live, pod_trust, repository, runtime
+from ._host import IS_WINDOWS, read_bytes_nofollow
 from kiro_crew.executors import subprocess_executor
 from .loop_lock import LoopBoundLock
 from ._vendored import RECLAIMED_MARKER, SYSTEMCTL_STOP_WAIT_SECS
@@ -51,9 +51,9 @@ def _read_pin_strict(cfg: Any, name: str) -> tuple[bool, str | None]:
     # TOCTOU-safe: O_NOFOLLOW open + fstat validation of the DESCRIPTOR
     # (symlink/regular-file/containment/sensitivity checked atomically
     # against the opened inode, not a raceable path). Raises -> caller denies.
-    data = hooks.safe_read_file_bytes_nolink(str(env_path), within_root=str(cfg.pods_dir))
+    data = read_bytes_nofollow(str(env_path), within_root=str(cfg.pods_dir))
     if data is None:
-        # hooks gate refused (symlink/hardlink/containment/sensitive/IO):
+        # the gateway's read gate refused (symlink/hardlink/containment/sensitive/IO):
         # "exists but cannot be positively read" is a DENY, never "unpinned".
         raise OSError(f"pin file refused by hooks read gate: {env_path}")
     # A leading UTF-8 byte-order mark (a Windows editor's "UTF-8") would
@@ -528,7 +528,7 @@ async def _pod_restart(name: str, memory: str = "", cpu: str = "") -> dict:
     state its stop keeps), so there the button keeps its down-then-up behaviour
     and the home is reclaimed.
     """
-    if platform_compat.IS_WINDOWS:
+    if IS_WINDOWS:
         # Check before the down: a refused up would otherwise leave the pod's home
         # reclaimed and nothing started in its place.
         refusal = await pod_trust.start_refusal(name)

@@ -342,7 +342,7 @@ async def test_every_verb_answers_an_unusable_checkout(
     It is reached through the subprocess cwd and through the discovery chain inside
     ``_pod_checkout_guard``, so this asserts on every verb rather than on raise sites.
     """
-    monkeypatch.setattr(agent_pod_api.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(agent_pod_api, "IS_WINDOWS", False)
     from backend import repository
 
     async def _aboom(*_a: Any, **_k: Any) -> Any:
@@ -993,7 +993,7 @@ async def test_a_malformed_ceiling_is_a_400_before_any_pod_work(
 async def test_pod_restart_route_returns_the_handle(
     monkeypatch: pytest.MonkeyPatch, granted: None
 ) -> None:
-    monkeypatch.setattr(agent_pod_api.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(agent_pod_api, "IS_WINDOWS", False)
     seen: dict[str, Any] = {}
 
     async def _fake_restart(name: str, **limits: str) -> dict[str, Any]:
@@ -1017,7 +1017,7 @@ async def test_pod_restart_route_returns_the_handle(
 async def test_pod_restart_route_reports_a_refusal_as_409(
     monkeypatch: pytest.MonkeyPatch, granted: None
 ) -> None:
-    monkeypatch.setattr(agent_pod_api.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(agent_pod_api, "IS_WINDOWS", False)
 
     async def _refuse(name: str, **_l: str) -> dict[str, Any]:
         return {"ok": False, "error": "nothing to restart"}
@@ -1059,7 +1059,7 @@ async def test_pod_restart_route_refuses_on_windows_before_any_pod_work(
     monkeypatch: pytest.MonkeyPatch, granted: None
 ) -> None:
     """The only Windows restart deletes the home, which this tool promises to keep."""
-    monkeypatch.setattr(agent_pod_api.platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(agent_pod_api, "IS_WINDOWS", True)
     monkeypatch.setattr(agent_pod_api, "_ops", lambda: pytest.fail("no pod work on Windows"))
     resp = await agent_pod_api.handle_pod_restart(
         _Req(body={"worktree": "w", "memory": "256M"})  # type: ignore[arg-type]

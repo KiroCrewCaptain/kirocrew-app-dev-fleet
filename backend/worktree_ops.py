@@ -12,9 +12,9 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import executors
 from . import _facade_mirror, fleet_state, repository, runtime
+from ._host import reap_stale_tmp_packs
 from .worktree_ops_pods import _wt_lock
 from .worktree_ops_removal import _worktree_remove
-from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
 from .loop_lock import LoopBoundLock
 
 # --- rebase ---
@@ -841,16 +841,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the owner family, from their homes
-    from kiro_crew import (  # noqa: F401
-        dep_sync,
-        frontend,
-        hooks,
-        platform_compat,
-    )
     from . import (  # noqa: F401
         live,
         npm_preflight,
         pod_trust,
+    )
+    from ._host import (  # noqa: F401
+        IS_WINDOWS,
+        GitHookScanError,
+        dep_sync_module_path,
+        edition_configured,
+        installed_package_origin,
+        locked_console_scripts,
+        pid_identity_alive,
+        read_bytes_nofollow,
+        venv_not_mapped_to,
     )
     from ._vendored import (  # noqa: F401
         RECLAIMED_MARKER,
@@ -858,9 +863,6 @@ if TYPE_CHECKING:  # names it serves from outside the owner family, from their h
     )
     from kiro_crew.executors import (  # noqa: F401
         subprocess_executor,
-    )
-    from kiro_crew.git_config_hooks import (  # noqa: F401
-        ConfigHookScanError,
     )
     from kiro_crew.sandbox import (  # noqa: F401
         sandboxed_spawn_argv,

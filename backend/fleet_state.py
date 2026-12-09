@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from . import git_facts, live, repository, runtime
+from ._host import is_link_or_junction
 from kiro_crew.executors import subprocess_executor
 from .loop_lock import LoopBoundLock
-from kiro_crew.platform_compat import is_link_or_junction
 
 # --- build-pending detection (server-side truth) ---
 _START_EPOCH = time.time()
@@ -1106,7 +1106,7 @@ def _dir_size_bytes(path: str) -> int | None:
     Never follows a symlink or a reparse point into a recursive walk. A junction
     is a reparse point, not a symlink, so ``follow_symlinks=False`` on the
     directory test alone does not exclude it -- ``is_dir()`` still reports True
-    for one, so this checks :func:`platform_compat.is_link_or_junction` before
+    for one, so this checks :func:`is_link_or_junction` before
     pushing any directory entry onto the walk stack. Without that check, a
     junction could make the walk recurse forever (there is no cycle guard or
     timeout on this walk otherwise), or walk through an ancestor-style

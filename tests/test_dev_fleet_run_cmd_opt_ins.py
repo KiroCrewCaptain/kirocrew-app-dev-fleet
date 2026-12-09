@@ -285,7 +285,7 @@ def _record_kills(monkeypatch) -> list[int]:
         raise AssertionError("the capped reader must not reap through communicate()")
 
     monkeypatch.setattr(runtime, "_kill_tree", _kill_tree)
-    monkeypatch.setattr(runtime.platform_compat, "kill_and_reap", _no_reap)
+    monkeypatch.setattr(runtime, "kill_and_reap", _no_reap)
     return killed
 
 

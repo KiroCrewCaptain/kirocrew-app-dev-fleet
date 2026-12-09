@@ -285,7 +285,7 @@ async def test_sync_stages_dist_on_a_stock_checkout(monkeypatch):
     src/kiro_crew/static/dist; without this step Pull+Build reports success and
     the gateway keeps serving the previous bundle.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: False)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
     argvs = await _sync_step_argvs(monkeypatch)
     stage_at = [i for i, a in enumerate(argvs) if _is_stage_step(a)]
     assert stage_at, f"no staging step in {argvs}"
@@ -318,7 +318,7 @@ async def test_sync_never_stages_dist_on_an_edition_checkout(monkeypatch):
     replace the edition dashboard with upstream's; leaving the shipped bundle in
     place is what frontend's own edition guards already do.
     """
-    monkeypatch.setattr(worktree_ops_mod.frontend, "edition_configured", lambda: True)
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: True)
     argvs = await _sync_step_argvs(monkeypatch)
     assert not any(_is_stage_step(a) for a in argvs)
     # The BUILD is skipped too. The build publishes into website/dist, so on a

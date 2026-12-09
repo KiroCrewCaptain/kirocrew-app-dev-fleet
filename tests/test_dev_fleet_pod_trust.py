@@ -172,7 +172,7 @@ async def test_a_failed_baseline_write_keeps_a_first_enable_closed(fleet, monkey
 async def test_a_windows_restart_is_refused_before_the_pod_is_taken_down(fleet, monkeypatch):
     """Windows restarts by down then up; a refused up must not leave the home reclaimed."""
     down = AsyncMock(return_value={"ok": True, "error": None})
-    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(worktree_ops, "IS_WINDOWS", True)
     monkeypatch.setattr(worktree_ops, "_pod_down", down)
 
     result = await worktree_ops._pod_restart("wt")

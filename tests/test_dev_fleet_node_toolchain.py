@@ -200,8 +200,14 @@ def test_invalidate_drops_both_cache_layers(node_dir):
 
     That is only true if BOTH memo layers are dropped: `_BUILD_PATH_CACHE` and
     `node_bin_dirs`'s lru_cache. Leaving either one makes the remedy inert for
-    the long-lived gateway that printed it.
+    the long-lived gateway that printed it. The memo is the gateway's own
+    resolver's, which the backend SDK's `node_bin_dirs` answers from, so the
+    stand-in replaces that resolver and the build path reaches it through the SDK.
     """
+    from kiro_crew import env as host_env
+
+    from backend import _host
+
     cleared: list[str] = []
 
     class _Resolver:
@@ -211,9 +217,13 @@ def test_invalidate_drops_both_cache_layers(node_dir):
         def cache_clear(self):
             cleared.append("lru")
 
-    with patch.object(runtime, "node_bin_dirs", _Resolver()):
+    with (
+        # The node_dir fixture stubs the module's binding; this test needs the real one.
+        patch.object(runtime, "node_bin_dirs", _host.node_bin_dirs),
+        patch.object(host_env, "node_bin_dirs", _Resolver()),
+    ):
         runtime._BUILD_PATH_CACHE = None
-        runtime._build_path()
+        assert runtime._build_path().split(os.pathsep)[0] == str(node_dir)
         assert runtime._BUILD_PATH_CACHE is not None
         runtime._invalidate_toolchain_cache()
         assert runtime._BUILD_PATH_CACHE is None, "_BUILD_PATH_CACHE not dropped"

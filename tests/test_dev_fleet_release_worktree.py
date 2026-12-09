@@ -18,8 +18,9 @@ Two layers of test:
 The one property a unit test cannot exercise -- that the checkout runs at the
 gateway's STRICT tier, so ``~/.aws`` and an ``include.path`` pointing at it are
 bind-masked from the git child wherever an OS sandbox backend runs it -- is pinned by
-identity: the action uses ``worktree.py``'s strict-tier ``_run_git`` and
-filter-refusing ``_checkout_filter`` verbatim
+identity: the action uses ``worktree.py``'s strict-tier ``_run_git`` verbatim, and its
+filter-refusing ``_checkout_filter`` through the backend SDK's
+``checkout_filter_reason``, which answers with it at call time
 (``test_the_checkout_uses_the_strict_tier_gateway_primitives``).
 """
 
@@ -246,12 +247,14 @@ def _install(
 
     def _filter(_root: str) -> str:
         if filter_raises:
-            raise release_worktree.SandboxUnavailable("no sandbox backend")
+            raise release_worktree.SandboxUnavailableError(
+                "no sandbox backend", "no_backend", "no sandbox backend"
+            )
         if filter_exc is not None:
             raise filter_exc
         return filter_key
 
-    monkeypatch.setattr(release_worktree, "_checkout_filter", _filter)
+    monkeypatch.setattr(release_worktree, "checkout_filter_reason", _filter)
 
 
 def _shell_quoted(path: str) -> str:
@@ -841,14 +844,27 @@ async def test_a_private_remote_unfetchable_at_a_stricter_tier_is_refused_with_a
     assert "tier" not in got2["error"]
 
 
-def test_the_checkout_uses_the_strict_tier_gateway_primitives():
+def test_the_checkout_uses_the_strict_tier_gateway_primitives(monkeypatch):
     """The property no unit test can run -- that the checkout masks ~/.aws and an
     include.path pointing at it -- is the STRICT tier's. Pin that the action uses
     exactly ``worktree.py``'s strict-tier ``_run_git`` and filter-refusing
-    ``_checkout_filter`` rather than a re-implementation, so that guarantee holds."""
+    ``_checkout_filter`` rather than a re-implementation, so that guarantee holds.
+    The filter probe is reached through the backend SDK's ``checkout_filter_reason``,
+    which answers with ``worktree.py``'s own verdict, looked up at call time."""
+    from kiro_crew.apps import backend_sdk
+
     assert dash_worktree._SANDBOX_MODE == "strict"
     assert release_worktree._run_git is dash_worktree._run_git
-    assert release_worktree._checkout_filter is dash_worktree._checkout_filter
+    assert release_worktree.checkout_filter_reason is backend_sdk.checkout_filter_reason
+    seen: list[str] = []
+
+    def _verdict(root: str) -> str:
+        seen.append(root)
+        return "filter.gateway.smudge"
+
+    monkeypatch.setattr(dash_worktree, "_checkout_filter", _verdict)
+    assert release_worktree.checkout_filter_reason("/the/repo") == "filter.gateway.smudge"
+    assert seen == ["/the/repo"]
 
 
 # --------------------------------------------------------------------------
@@ -918,7 +934,7 @@ def _direct_runners(monkeypatch, env: dict[str, str], *, net_env: dict[str, str]
     ``net_env`` overrides the environment the NETWORK runner (``runtime._run_cmd``:
     ls-remote, fetch) uses, defaulting to ``env``. Pass :func:`_neutralized_net_env`
     to run those calls under the production git neutralizers for fidelity -- the local
-    strict-tier calls (``_run_git``, ``_checkout_filter``) keep ``env``.
+    strict-tier calls (``_run_git``, ``checkout_filter_reason``) keep ``env``.
     """
 
     net = net_env if net_env is not None else env
@@ -945,7 +961,7 @@ def _direct_runners(monkeypatch, env: dict[str, str], *, net_env: dict[str, str]
 
     monkeypatch.setattr(runtime, "_run_cmd", _run_cmd)
     monkeypatch.setattr(release_worktree, "_run_git", _run_git)
-    monkeypatch.setattr(release_worktree, "_checkout_filter", _checkout_filter)
+    monkeypatch.setattr(release_worktree, "checkout_filter_reason", _checkout_filter)
 
 
 def _origin_with_tag(
