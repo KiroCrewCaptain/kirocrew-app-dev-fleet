@@ -15,7 +15,7 @@ from typing import Any
 
 from . import git_facts, live, repository, runtime
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.loop_lock import LoopBoundLock
+from .loop_lock import LoopBoundLock
 from kiro_crew.platform_compat import is_link_or_junction
 
 # --- build-pending detection (server-side truth) ---

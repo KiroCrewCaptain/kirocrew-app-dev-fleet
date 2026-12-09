@@ -56,6 +56,7 @@ built-in from Kiro Crew, not pinning this copy.
 | `ui.pages` `[{"route": "/dev-fleet", "icon": "Server"}]`, page compiled into the dashboard (`website/src/apps/builtinRegistry.ts:66`) | `ui.entry: "dist/index.mjs"` (a committed ESM bundle built from `ui/src/`), `ui.pages` `[{"route": "/apps/dev-fleet", "label": "Dev Fleet"}]`, no `icon` | An installed app ships its page as a bundle AppHost loads. The legacy `/dev-fleet` route and `Server` glyph of an adopted record come from Kiro Crew's adoption pin (`legacyNav`), never from this manifest. |
 | No `minKiroCrewVersion`, no `license` | `"minKiroCrewVersion": "0.16.0"`, `"license": "Apache-2.0"` | The first Kiro Crew release line whose App Kit level (62) carries `copy_file_nofollow`, the highest seam this tree uses (the `feature-demo-recording` skill, gap 4). The 0.13.x line is level 9, the 0.14.x line level 20 and the 0.15.x line level 59, so none of them can run the skill's media copy; those lines still ship the built-in Dev Fleet. The license is Kiro Crew's, which the code was released under. |
 | `from kiro_crew.shell_quoting import shell_quoted` (`release_worktree.py`, since kirodotdev/KiroCrew#44217) | `from .shell_quoting import shell_quoted`, a copy of that one function in `backend/shell_quoting.py` | `kiro_crew.shell_quoting` was on Kiro Crew `main` only when this copy was made: no release at or above the floor of the time (0.12.0) shipped it, so importing it made **Create worktree from latest stable** a server error on every released host. The copy is core's function as written and reads the platform from `kiro_crew.platform_compat`, which 0.12.0 has. `tests/test_dev_fleet_shell_quoting.py` imports `release_worktree` with the core module hidden, and checks the copy against core's while the pinned commit has it. |
+| `from kiro_crew.loop_lock import LoopBoundLock` (`fleet_state.py`, `live.py`, `release_worktree.py`, `runtime.py`, `worktree_ops*.py`) | `from .loop_lock import LoopBoundLock`, a copy of the class in `backend/loop_lock.py` | `kiro_crew.loop_lock` is a private Kiro Crew module, so a release that moves it breaks the app. The copy is Kiro Crew's code apart from the wording of its one warning, and `tests/test_vendored_loop_lock.py` drives both through the same sequence and holds them to the same answers. |
 
 ## Remaining gaps
 
@@ -132,7 +133,7 @@ built-in from Kiro Crew, not pinning this copy.
    `platform_compat`), `apps.host_exec_grants`, `apps.manager`, `apps.proxy_auth`,
    `atomic_write`, `cli_server_stop`, `config.loader`, `config.paths`,
    `dashboard.handlers._shared`, `dashboard.origin`, `env`, `executors`,
-   `git_config_hooks`, `git_tmp_packs`, `instances`, `loop_lock`,
+   `git_config_hooks`, `git_tmp_packs`, `instances`,
    `owner_only_files`, `platform`, `platform_compat`, `pod`, `pod.config`,
    `pod.launchd`, `sandbox`, `security`, `sel`, `service`, `service.common`,
    `service.macos`. A Kiro Crew
