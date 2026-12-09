@@ -18,10 +18,17 @@ import sys
 import tempfile
 from pathlib import Path
 
-from kiro_crew import dep_sync, frontend, platform_compat
 from . import fleet_state, npm_preflight, repository, runtime
+from ._host import (
+    GitHookScanError,
+    dep_sync_module_path,
+    edition_configured,
+    installed_package_origin,
+    locked_console_scripts,
+    pid_identity_alive,
+    venv_not_mapped_to,
+)
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.git_config_hooks import ConfigHookScanError
 from kiro_crew.sandbox import sandboxed_spawn_argv, shielded_prepare_off_loop
 
 
@@ -65,12 +72,15 @@ async def _prune_dead_sync_base_refs(repo: str) -> None:
     A ref whose PID is still alive is LEFT ALONE. It may be a second gateway's
     live pin, and deleting that would reopen exactly the window the PID suffix
     exists to close -- so the prune is bounded by the number of live gateways,
-    which is the real floor. Liveness goes through
-    ``platform_compat.pid_exists``: a raw ``os.kill(pid, 0)`` is a liveness probe
-    only on POSIX, and on Windows it TERMINATES the process it is asked about --
-    which here would mean killing the very live gateway this is meant to spare.
-    ``pid_exists`` also collapses "exists but we cannot signal it" into alive,
-    which is the answer we want: unsure means do not touch.
+    which is the real floor. Liveness goes through the gateway's own
+    ``pid_identity_alive``: a raw ``os.kill(pid, 0)`` is a liveness probe only on
+    POSIX, and on Windows it TERMINATES the process it is asked about -- which
+    here would mean killing the very live gateway this is meant to spare. With no
+    recorded identity it probes the PID locally and collapses "exists but we
+    cannot signal it" into alive. Only a ``False`` deletes: the PID is gone, or it
+    is the supervisor an in-app restart left as this process's ancestor, whose own
+    run ended with the exec. ``None`` (a PID this host cannot probe) reads as alive,
+    because unsure means do not touch.
 
     Best-effort throughout: this is housekeeping, and a sync must not fail
     because a stale ref could not be removed.
@@ -93,7 +103,7 @@ async def _prune_dead_sync_base_refs(repo: str) -> None:
             # process group and every process respectively, so they must never
             # reach a liveness probe even a harmless one.
             continue
-        if platform_compat.pid_exists(pid):
+        if pid_identity_alive(pid, None, None) is not False:
             continue  # owner still running -- may be another gateway's live pin
         await repository._git(repo, "update-ref", "-d", ref)
 
@@ -295,8 +305,8 @@ async def _sync_start_locked() -> dict:
         lambda: (
             runtime._trusted_bin("git"),
             runtime._toolchain_bin("npm"),
-            dep_sync.locked_console_scripts(target_py),
-            dep_sync.installed_package_origin(target_py),
+            locked_console_scripts(target_py),
+            installed_package_origin(target_py),
         ),
     )
     if git_bin is None:
@@ -418,7 +428,7 @@ async def _sync_start_locked() -> dict:
     # the other direction. The substitute has always refused this (dep_sync's own
     # first check); the reinstall branch did not, so the safer path was the only
     # guarded one. Checking here covers both, on every platform.
-    foreign = dep_sync.venv_not_mapped_to(venv_origin, Path(repo))
+    foreign = venv_not_mapped_to(venv_origin, Path(repo))
     if foreign:
         return {
             "ok": False,
@@ -432,7 +442,7 @@ async def _sync_start_locked() -> dict:
     # assembled, because the preflight belongs between fetch and merge and there
     # is nothing to preflight when the frontend half is skipped (see the edition
     # rationale where the build steps are appended).
-    frontend_half = not frontend.edition_configured()
+    frontend_half = not edition_configured()
     # The preflight goes AFTER fetch and BEFORE merge, and that position is the
     # whole point rather than a detail.
     #
@@ -561,7 +571,7 @@ async def _sync_start_locked() -> dict:
         # stdlib module the snapshot imports. mkdtemp is unguessable and 0o700.
         snapshot_dir = Path(tempfile.mkdtemp(prefix="kirocrew-dep-sync-"))
         dep_sync_snapshot = snapshot_dir / "dep_sync.py"
-        shutil.copyfile(dep_sync.__file__, dep_sync_snapshot)
+        shutil.copyfile(dep_sync_module_path(), dep_sync_snapshot)
         steps = [
             fetch_step,
             *preflight_steps,
@@ -640,7 +650,7 @@ async def _sync_start_locked() -> dict:
             argv = await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), runtime._with_config_hooks_off, argv, str(repo), base_env
             )
-        except ConfigHookScanError as exc:
+        except GitHookScanError as exc:
             for _p in cleanups:
                 try:
                     os.unlink(_p)

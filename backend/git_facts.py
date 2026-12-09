@@ -15,8 +15,8 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from . import repository
+from ._host import open_file_no_reparse
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.platform_compat import open_file_no_reparse
 
 #: The fleet view's per-worktree git facts, path -> entry with keys ``local``
 #: (the worktree's own key), ``base`` (the base ref's key), ``info`` (a

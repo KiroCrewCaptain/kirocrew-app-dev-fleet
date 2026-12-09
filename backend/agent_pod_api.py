@@ -70,9 +70,10 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import platform_compat
 from kiro_crew.apps.host_exec_grants import host_exec_granted
 from kiro_crew.sel import sel
+
+from ._host import IS_WINDOWS
 
 APP_NAME = "dev-fleet"
 
@@ -439,7 +440,7 @@ async def pod_restart_response(body: dict[str, Any]) -> web.Response:
     limits, err = _clean_limits(body)
     if err is not None:
         return err
-    if platform_compat.IS_WINDOWS:
+    if IS_WINDOWS:
         # `pod restart` cannot keep a Windows pod's home, and the only Windows
         # restart there is (the dashboard button's down-then-up) deletes it. This
         # tool promises the home is kept, so it refuses before any pod work.

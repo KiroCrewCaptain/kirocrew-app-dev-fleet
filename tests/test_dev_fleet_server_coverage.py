@@ -575,9 +575,9 @@ def test_read_pin_strict_no_env_file_is_unpinned(tmp_path):
 
 
 def test_read_pin_strict_refused_read_raises(monkeypatch, tmp_path):
-    """A hooks-gate refusal is a DENY, never 'unpinned'."""
+    """A read-gate refusal is a DENY, never 'unpinned'."""
     cfg = _pin_cfg(tmp_path, "CHECKOUT=/x\n")
-    monkeypatch.setattr(worktree_ops.hooks, "safe_read_file_bytes_nolink", lambda *a, **k: None)
+    monkeypatch.setattr(worktree_ops, "read_bytes_nofollow", lambda *a, **k: None)
     with pytest.raises(OSError, match="refused by hooks read gate"):
         worktree_ops._read_pin_strict(cfg, "feat")
 
@@ -593,11 +593,7 @@ def test_read_pin_strict_refused_read_raises(monkeypatch, tmp_path):
 )
 def test_read_pin_strict_parses_checkout(monkeypatch, tmp_path, body, expected):
     cfg = _pin_cfg(tmp_path, body)
-    monkeypatch.setattr(
-        worktree_ops.hooks,
-        "safe_read_file_bytes_nolink",
-        lambda *a, **k: body.encode(),
-    )
+    monkeypatch.setattr(worktree_ops, "read_bytes_nofollow", lambda *a, **k: body.encode())
     assert worktree_ops._read_pin_strict(cfg, "feat") == expected
 
 
@@ -881,7 +877,7 @@ async def test_pod_down_success(monkeypatch, allow_pod):
 @pytest.mark.asyncio
 async def test_pod_restart_keeps_the_home_by_never_calling_down(monkeypatch, allow_pod):
     """Restart runs `pod restart`, and `pod down` is the only verb that reclaims."""
-    monkeypatch.setattr(worktree_ops_pods.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(worktree_ops_pods, "IS_WINDOWS", False)
     down = AsyncMock(return_value={"ok": True, "error": None})
     monkeypatch.setattr(worktree_ops, "_pod_down", down)
     monkeypatch.setattr(
@@ -900,7 +896,7 @@ async def test_pod_restart_keeps_the_home_by_never_calling_down(monkeypatch, all
 
 @pytest.mark.asyncio
 async def test_pod_restart_reports_the_cli_refusal(monkeypatch, allow_pod):
-    monkeypatch.setattr(worktree_ops_pods.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(worktree_ops_pods, "IS_WINDOWS", False)
     monkeypatch.setattr(
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
     )

@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 from . import runtime, scratch_worktrees
-from kiro_crew.atomic_write import read_json_or
+from ._host import read_json_or
 from kiro_crew.executors import subprocess_executor
 
 logger = logging.getLogger(__name__)

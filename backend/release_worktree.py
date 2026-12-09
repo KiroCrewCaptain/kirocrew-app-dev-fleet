@@ -31,7 +31,7 @@ and no ``FETCH_HEAD``, when the action runs; the action adds no background tag f
 
 THE TRUST BOUNDARY, in one statement. No git child this action runs is ever LESS
 confined than an agent's own commands. The local steps (the worktree-list,
-``_checkout_filter`` and promisor probes, ``rev-parse``, ``worktree add``, the HEAD
+``checkout_filter_reason`` and promisor probes, ``rev-parse``, ``worktree add``, the HEAD
 readback, cleanup) run STRICT via ``_run_git``. The route's main-checkout discovery
 (``gateway_routes._ensure_repo``), which runs before this module, is outside that
 statement. The two network steps (``ls-remote``, ``fetch``) run at the STRICTER of
@@ -81,18 +81,19 @@ from pathlib import Path
 
 from kiro_crew import sandbox_tiers
 from . import repository, runtime
+from ._host import SandboxUnavailableError, checkout_filter_reason
 from ._vendored import parse_version
 
 # The checkout-safety helpers are the dashboard follow-up card's, reused as-is
-# rather than copied: `_checkout_filter` refuses a repo that declares a content
-# filter, `_run_git` runs git at the strict tier with hooks/fsmonitor off and
-# config hooks disabled by name, and `SandboxUnavailable` is its fail-closed
-# signal when no OS sandbox backend exists and unsandboxed execution is not
-# permitted. Importing them keeps this action on exactly the security-reviewed
-# path, and a change to that path reaches here too.
+# rather than copied: `checkout_filter_reason` (the backend SDK's name for its
+# `_checkout_filter`) refuses a repo that declares a content filter, `_run_git` runs
+# git at the strict tier with hooks/fsmonitor off and config hooks disabled by name,
+# and `SandboxUnavailable` is its fail-closed signal when no OS sandbox backend exists
+# and unsandboxed execution is not permitted (the filter probe raises the SDK's
+# `SandboxUnavailableError` for the same refusal). Reaching them keeps this action on
+# exactly the security-reviewed path, and a change to that path reaches here too.
 from kiro_crew.dashboard.handlers.worktree import (
     SandboxUnavailable,
-    _checkout_filter,
     _run_git,
 )
 from .loop_lock import LoopBoundLock
@@ -723,8 +724,8 @@ async def create_release_worktree() -> dict:
         # slips in afterwards (credentials are masked there), so this is the early,
         # friendly refusal; the tier is the boundary.
         try:
-            offending = await asyncio.to_thread(_checkout_filter, repo)
-        except SandboxUnavailable as exc:
+            offending = await asyncio.to_thread(checkout_filter_reason, repo)
+        except SandboxUnavailableError as exc:
             return _sandbox_refusal(str(exc))
         except (OSError, subprocess.SubprocessError) as exc:
             return {

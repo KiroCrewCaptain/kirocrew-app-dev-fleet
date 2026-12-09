@@ -598,7 +598,7 @@ def test_trusted_bin_rejects_self_writable_target(monkeypatch, tmp_path):
     monkeypatch.delenv(runtime._bin_override_var("git"), raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "elsewhere"))
-    monkeypatch.setattr(platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(runtime, "IS_POSIX", True)
     monkeypatch.setattr(runtime, "_TRUSTED_BIN_DIRS", (str(binder),))
 
     assert runtime._trusted_bin("git") is None

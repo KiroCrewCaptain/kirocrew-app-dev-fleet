@@ -3,7 +3,8 @@
 A copy of ``shell_quoted`` from Kiro Crew's ``kiro_crew/shell_quoting.py``
 (kirodotdev/KiroCrew#44217), function as written. That module is on Kiro Crew
 ``main`` only, and every release this app supports predates it, so importing it would
-fail on a released host. ``kiro_crew.platform_compat`` is in every one of them.
+fail on a released host. The function reads ``platform_compat.IS_WINDOWS`` as core's
+does; here that name is the app's ``_host``, which reads it from the backend SDK.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import os
 import shlex
 import subprocess
 
-from kiro_crew import platform_compat
+from . import _host as platform_compat
 
 
 def shell_quoted(path: str | os.PathLike[str]) -> str:
