@@ -852,6 +852,7 @@ if TYPE_CHECKING:  # names it serves from outside the owner family, from their h
         locked_console_scripts,
         pid_identity_alive,
         read_bytes_nofollow,
+        sandboxed_argv_async,
         venv_not_mapped_to,
     )
     from ._vendored import (  # noqa: F401
@@ -860,8 +861,4 @@ if TYPE_CHECKING:  # names it serves from outside the owner family, from their h
     )
     from kiro_crew.executors import (  # noqa: F401
         subprocess_executor,
-    )
-    from kiro_crew.sandbox import (  # noqa: F401
-        sandboxed_spawn_argv,
-        shielded_prepare_off_loop,
     )

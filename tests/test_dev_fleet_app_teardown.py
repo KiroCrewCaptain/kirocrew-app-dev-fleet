@@ -424,7 +424,7 @@ async def test_pod_provision_registers_disk_invalidation(monkeypatch):
     monkeypatch.setattr(wt_ops, "_pod_env", lambda: {})
     monkeypatch.setattr(
         wt_ops,
-        "shielded_prepare_off_loop",
+        "sandboxed_argv_async",
         AsyncMock(return_value=(["kirocrew", "pod", "provision", "feat-x"], {}, None)),
     )
 

@@ -917,7 +917,7 @@ async def test_sync_fetch_standard_merge_strict(monkeypatch):
 
     captured: list[tuple[list, str]] = []
 
-    def fake_sandbox(argv, mode, *, env=None, **kw):
+    async def fake_sandbox(argv, *, mode, env=None, **kw):
         captured.append((list(argv), mode))
         return list(argv), dict(env or {}), None
 
@@ -926,7 +926,7 @@ async def test_sync_fetch_standard_merge_strict(monkeypatch):
         patch.object(worktree_ops_mod, "_venv_python", return_value=Path("/fake/.venv/bin/python")),
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: f"/usr/bin/{n}"),
         patch.object(runtime_mod, "_build_env", return_value={}),
-        patch.object(worktree_ops_mod, "sandboxed_spawn_argv", fake_sandbox),
+        patch.object(worktree_ops_mod, "sandboxed_argv_async", fake_sandbox),
         patch.object(
             runtime_mod, "_start_run", new_callable=AsyncMock, return_value="rid-sync-test"
         ),
@@ -943,6 +943,10 @@ async def test_sync_fetch_standard_merge_strict(monkeypatch):
     for argv, m in captured:
         if "pip" in " ".join(map(str, argv)) or argv[0] == "npm":
             assert m == "strict"
+    # Per step: the network fetch is the only step prepared at "standard".
+    assert [m for _argv, m in captured] == [
+        "standard" if "fetch" in argv else "strict" for argv, _m in captured
+    ]
 
 
 @pytest.mark.asyncio

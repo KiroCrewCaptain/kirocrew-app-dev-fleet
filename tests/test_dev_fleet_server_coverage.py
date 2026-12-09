@@ -948,6 +948,33 @@ async def test_pod_token_reports_mint_failure(monkeypatch):
     assert await worktree_ops._pod_token("feat") == {"ok": False, "error": "keyring locked"}
 
 
+def test_a_failed_pod_token_audit_names_the_error_class(monkeypatch, caplog):
+    """The audit row is best effort, so its failure is logged, and the log names the
+    class: an error whose message is empty would otherwise leave only a colon."""
+
+    class _Unproven(Exception):
+        pass
+
+    def _mutex(_cfg, _name):
+        raise OSError("pods dir gone")
+
+    class _Audit:
+        def record(self, *_a, **_kw):
+            raise KeyError()
+
+    monkeypatch.setattr(
+        runtime,
+        "rt",
+        SimpleNamespace(pod_name_mutex=_mutex, PodOwnershipUnproven=_Unproven),
+        raising=False,
+    )
+    monkeypatch.setattr(runtime, "_audit", lambda: _Audit())
+    with caplog.at_level("WARNING", logger=runtime.logger.name):
+        got = worktree_ops_pods._mint_pod_token_locked(SimpleNamespace(), "feat", "/x")
+    assert got["code"] == "pod_token_mint_failed"
+    assert "SEL audit failed for pod.token: KeyError: " in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_pod_logs_refused_by_guard(monkeypatch):
     monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value="denied"))
@@ -999,15 +1026,18 @@ async def test_pod_provision_starts_run_and_records_it(monkeypatch):
     monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
     monkeypatch.setattr(fleet_state, "_PROVISION_INFLIGHT", {"feat": "run-0"})
     monkeypatch.setattr(runtime, "_RUNS", {"run-0": {"status": "done"}})
-    monkeypatch.setattr(
-        worktree_ops,
-        "sandboxed_spawn_argv",
-        lambda argv, tier, env=None: (list(argv), {}, None),
-    )
+    tiers: list[str] = []
+
+    async def _prepare(argv, *, mode, env=None):
+        tiers.append(mode)
+        return list(argv), {}, None
+
+    monkeypatch.setattr(worktree_ops, "sandboxed_argv_async", _prepare)
     monkeypatch.setattr(runtime, "_start_run", AsyncMock(return_value="run-9"))
 
     assert await worktree_ops._pod_provision("feat") == {"ok": True, "run_id": "run-9"}
     assert fleet_state._PROVISION_INFLIGHT["feat"] == "run-9"
+    assert tiers == ["strict"], "provisioning runs worktree code, at the strict tier"
 
 
 @pytest.mark.asyncio

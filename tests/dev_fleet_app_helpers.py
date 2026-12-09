@@ -256,8 +256,8 @@ async def _run_sync(mod, locked):
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: f"/usr/bin/{n}"),
         patch.object(worktree_ops_mod, "locked_console_scripts", return_value=locked),
         patch(
-            "backend.worktree_ops.sandboxed_spawn_argv",
-            side_effect=lambda cmd, mode, env=None: (cmd, env or {}, None),
+            "backend.worktree_ops.sandboxed_argv_async",
+            side_effect=lambda cmd, *, mode, env=None: (cmd, env or {}, None),
         ),
         patch.object(
             runtime_mod, "_start_run", new_callable=AsyncMock, return_value="run-123"
@@ -322,7 +322,7 @@ async def _sync_step_argvs(monkeypatch) -> list:
     """Run _sync with every spawn stubbed; return each step's argv, in order."""
     captured: list = []
 
-    def fake_sandbox(argv, mode, *, env=None, **kw):
+    async def fake_sandbox(argv, *, mode, env=None, **kw):
         captured.append(list(argv))
         return list(argv), dict(env or {}), None
 
@@ -330,7 +330,7 @@ async def _sync_step_argvs(monkeypatch) -> list:
         patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value=mod.BASE_BRANCH),
         patch.object(worktree_ops_mod, "_venv_python", return_value=Path("/fake/.venv/bin/python")),
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: f"/usr/bin/{n}"),
-        patch.object(worktree_ops_mod, "sandboxed_spawn_argv", fake_sandbox),
+        patch.object(worktree_ops_mod, "sandboxed_argv_async", fake_sandbox),
         patch.object(runtime_mod, "_start_run", new_callable=AsyncMock, return_value="rid-steps"),
     ):
         worktree_ops_mod._SYNC_RID = None

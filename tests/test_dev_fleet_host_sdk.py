@@ -217,3 +217,14 @@ def test_audit_rows_are_attributed_to_this_app(monkeypatch):
             "error": "dirty",
         }
     ]
+
+
+def test_the_pod_and_sync_spawns_are_prepared_by_the_sdk():
+    from kiro_crew.apps import backend_sdk
+
+    from backend import worktree_ops_pods, worktree_ops_sync
+
+    for module in (worktree_ops_pods, worktree_ops_sync):
+        assert module.sandboxed_argv_async is backend_sdk.sandboxed_argv_async
+        for private in ("sandboxed_spawn_argv", "shielded_prepare_off_loop"):
+            assert not hasattr(module, private), (module.__name__, private)

@@ -36,7 +36,8 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: ``installed_package_origin``, ``locked_console_scripts``, ``venv_not_mapped_to``,
 #: level 55); below them the sandbox tier clamp (``stricter_sandbox_mode``, 48),
 #: ``pid_identity_alive`` (27), the file, git, Node and sandbox tier lookups (22), the
-#: no-reparse open (21), the git hook scan's refusal (17), and the rest of the SDK (7).
+#: no-reparse open (21), the git hook scan's refusal (17), and the rest of the SDK, the
+#: sandbox preparation among it (7).
 REQUIRED_SDK_LEVEL = 55
 
 #: The name the gateway knows this app by, which its audit rows are attributed to.
@@ -65,6 +66,7 @@ SDK_NAMES: tuple[str, ...] = (
     "read_bytes_nofollow",
     "read_json_or",
     "reap_stale_tmp_packs",
+    "sandboxed_argv_async",
     "scrub_outbound",
     "stricter_sandbox_mode",
     "venv_not_mapped_to",
