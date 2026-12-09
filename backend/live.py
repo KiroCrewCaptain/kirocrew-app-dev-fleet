@@ -37,8 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Iterator
 
-from kiro_crew import _facade_mirror
-from . import gateway_service, repository, runtime
+from . import _facade_mirror, gateway_service, repository, runtime
 from .live_leases import (
     _LEASE_CONFIRMS,
     _LEASE_LOSS_EVENTS,
@@ -627,7 +626,7 @@ __all__ = (
 # This module is the facade of Dev Fleet's live-target code, and every name is
 # reached through it as ``live.<name>`` (``server.py`` re-exports ``__all__``): a read is
 # served by the owner that binds the name, and a write -- ``monkeypatch.setattr``,
-# ``mock.patch`` -- reaches every owner holding it (:mod:`kiro_crew._facade_mirror`). Owners
+# ``mock.patch`` -- reaches every owner holding it (:mod:`._facade_mirror`). Owners
 # never import this module. The shared state stays here: the pointer provider, the
 # live-worktree cache, the removal lock, lease acquisition and the backend's lease client.
 # New work goes to the owner of its responsibility:

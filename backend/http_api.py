@@ -12,7 +12,6 @@ from pathlib import Path
 from aiohttp import web
 
 from . import fleet_state, live, repository, runtime, worktree_ops
-from kiro_crew.apps.proxy_auth import raw_request_target
 
 # --- standalone backend config ---
 PORT = int(os.environ.get("PORT", 9100))
@@ -563,10 +562,11 @@ async def hmac_proxy_middleware(request: web.Request, handler) -> web.Response:
     # Reconstruct the signed message exactly as routes_proxy.py builds it
     body = await request.read() if request.can_read_body else b""
     body_hash = hashlib.sha256(body).hexdigest()
-    # The gateway signs the RAW percent-encoded request-target; recompute over
-    # the same wire bytes, never the decoded path + query_string (which diverge
-    # on percent-encodable characters and would fail closed with 401).
-    msg = f"{ts_str}:{request.method}:{raw_request_target(request)}:{body_hash}"
+    # The gateway signs the RAW percent-encoded request-target, query string included;
+    # recompute over the same wire bytes (``request.raw_path``, the request line's target
+    # verbatim), never the decoded path + query_string (which diverge on
+    # percent-encodable characters and would fail closed with 401).
+    msg = f"{ts_str}:{request.method}:{request.raw_path}:{body_hash}"
 
     expected_sig = _hmac_mod.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
     # Compared as BYTES, never as ``str``: ``hmac.compare_digest`` raises

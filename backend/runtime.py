@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable
 
 from kiro_crew import platform_compat
 from . import npm_preflight, sync_runner
+from ._vendored import env_key_allowed
 from kiro_crew.env import find_node_tool, node_bin_dirs
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.git_config_hooks import (
@@ -1341,9 +1342,9 @@ def _is_safe_env_key(key: str) -> bool:
     literal membership test silently drops ``SystemRoot`` on Windows, so a
     spawned ``git`` cannot initialize Winsock and a fetch dies with
     ``getaddrinfo() thread failed to start``, and why POSIX must stay exact)
-    lives on :func:`platform_compat.env_key_allowed`.
+    lives on :func:`._vendored.env_key_allowed`.
     """
-    return platform_compat.env_key_allowed(key, _SAFE_ENV_KEYS)
+    return env_key_allowed(key, _SAFE_ENV_KEYS)
 
 
 def _sanitized_npm_registry_env(value: str) -> "str | None":
