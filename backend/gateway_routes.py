@@ -41,10 +41,8 @@ from aiohttp import web
 
 from . import pod_trust, repository, runtime
 from kiro_crew.apps.manager import is_app_enabled
-from kiro_crew.dashboard.handlers._shared import (
-    read_bounded_json,
-    require_owner_dashboard_request,
-)
+from .request_body import read_bounded_json
+from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kirocrew.app.dev-fleet.gateway")

@@ -10,8 +10,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import _facade_mirror, executors
-from . import fleet_state, repository, runtime
+from kiro_crew import executors
+from . import _facade_mirror, fleet_state, repository, runtime
 from .worktree_ops_pods import _wt_lock
 from .worktree_ops_removal import _worktree_remove
 from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
@@ -773,7 +773,7 @@ __all__ = (
 # This module is the facade of Dev Fleet's worktree operations, and every name is reached
 # through it as ``worktree_ops.<name>`` (``server.py`` re-exports ``__all__``): a read is
 # served by the owner that binds the name, and a write -- ``monkeypatch.setattr``,
-# ``mock.patch`` -- reaches every owner holding it (:mod:`kiro_crew._facade_mirror`). Owners
+# ``mock.patch`` -- reaches every owner holding it (:mod:`._facade_mirror`). Owners
 # never import this module. Rebase, prune and the background tasks stay here; new work goes
 # to the owner of its responsibility:
 #   ``worktree_ops_sync`` -- Pull + Build sync of the main checkout
@@ -852,14 +852,15 @@ if TYPE_CHECKING:  # names it serves from outside the owner family, from their h
         npm_preflight,
         pod_trust,
     )
+    from ._vendored import (  # noqa: F401
+        RECLAIMED_MARKER,
+        SYSTEMCTL_STOP_WAIT_SECS,
+    )
     from kiro_crew.executors import (  # noqa: F401
         subprocess_executor,
     )
     from kiro_crew.git_config_hooks import (  # noqa: F401
         ConfigHookScanError,
-    )
-    from kiro_crew.pod.config import (  # noqa: F401
-        SYSTEMCTL_STOP_WAIT_SECS,
     )
     from kiro_crew.sandbox import (  # noqa: F401
         sandboxed_spawn_argv,

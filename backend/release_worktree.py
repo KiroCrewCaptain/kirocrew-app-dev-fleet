@@ -81,7 +81,7 @@ from pathlib import Path
 
 from kiro_crew import sandbox_tiers
 from . import repository, runtime
-from kiro_crew.apps.version import parse_version
+from ._vendored import parse_version
 
 # The checkout-safety helpers are the dashboard follow-up card's, reused as-is
 # rather than copied: `_checkout_filter` refuses a repo that declares a content

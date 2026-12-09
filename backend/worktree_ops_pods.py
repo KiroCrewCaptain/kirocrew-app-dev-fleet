@@ -20,7 +20,7 @@ from kiro_crew import hooks, platform_compat
 from . import fleet_state, live, pod_trust, repository, runtime
 from kiro_crew.executors import subprocess_executor
 from .loop_lock import LoopBoundLock
-from kiro_crew.pod.config import SYSTEMCTL_STOP_WAIT_SECS
+from ._vendored import RECLAIMED_MARKER, SYSTEMCTL_STOP_WAIT_SECS
 from kiro_crew.sandbox import sandboxed_spawn_argv, shielded_prepare_off_loop
 
 #: How long ``kirocrew pod down`` may run: the ``systemctl stop`` wait, plus the
@@ -225,7 +225,7 @@ def _reclaim_pod_locked(
             # stderr can carry a path or credential from the pod's own output.
             err = runtime._redact((cp.stderr or "").strip())
             return "failed", err or f"stop rc={cp.returncode}"
-        if runtime.rt.RECLAIMED_MARKER in (cp.stdout or ""):
+        if RECLAIMED_MARKER in (cp.stdout or ""):
             # The env file now pins the NEW pod's checkout -- clearing it would
             # strip that pod's identity.
             return "handed_over", f"pod {name!r} was reclaimed by a new pod mid-teardown"
