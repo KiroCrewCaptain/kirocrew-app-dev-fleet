@@ -27,18 +27,20 @@ from backend import fleet_state, repository, runtime, worktree_ops
 # helpers
 # --------------------------------------------------------------------------
 class _CapturingSel:
-    """Minimal SEL stand-in that records every audit call."""
+    """Minimal stand-in for the app's audit writer that records every row."""
 
     def __init__(self) -> None:
         self.events: list[dict] = []
 
-    def log_tool_invocation(self, **kw) -> None:
-        self.events.append(kw)
+    def record(self, operation: str, outcome: str, *, resources: str = "", error: str = "") -> None:
+        self.events.append(
+            {"operation": operation, "outcome": outcome, "resources": resources, "error": error}
+        )
 
 
 def _sel_capture(monkeypatch) -> _CapturingSel:
     sink = _CapturingSel()
-    monkeypatch.setattr(runtime, "_sel", lambda: sink)
+    monkeypatch.setattr(runtime, "_audit", lambda: sink)
     return sink
 
 

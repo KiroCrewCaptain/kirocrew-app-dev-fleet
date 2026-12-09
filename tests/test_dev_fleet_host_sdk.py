@@ -61,11 +61,15 @@ def _names_taken_from_host(tree: ast.Module) -> set[str]:
 
 def _host_own_names() -> set[str]:
     """The names ``_host`` defines itself, which are not SDK names."""
-    return {
-        node.name
-        for node in _tree(_HOST_FILE).body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-    } | {"SDK", "SDK_NAMES", "REQUIRED_SDK_LEVEL"}
+    own: set[str] = set()
+    for node in _tree(_HOST_FILE).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            own.add(node.name)
+        elif isinstance(node, ast.Assign):
+            own |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            own.add(node.target.id)
+    return own
 
 
 def test_every_name_the_backend_takes_from_host_is_listed():
@@ -173,3 +177,43 @@ def test_seam_reads_the_bound_context_at_its_level(monkeypatch):
 
     _host.bind(_Raising())
     assert _host.seam("broken") is None
+
+
+def test_redaction_keeps_the_text_of_the_sdks_outbound_pass(monkeypatch):
+    from backend import runtime
+
+    seen: list[str] = []
+
+    def _outbound(text: str) -> SimpleNamespace:
+        seen.append(text)
+        return SimpleNamespace(text=f"<{text}>", credentials_removed=0, urls_removed=0)
+
+    monkeypatch.setattr(runtime, "scrub_outbound", _outbound)
+    assert runtime._redact("abc") == "<abc>"
+    assert seen == ["abc"]
+
+
+def test_audit_rows_are_attributed_to_this_app(monkeypatch):
+    """The SDK writer mints the attribution: ``app:dev-fleet``, the operation prefixed."""
+    from kiro_crew.apps import audit_sdk
+
+    from backend import runtime
+
+    rows: list[dict] = []
+
+    class _Log:
+        def log_api_access(self, **kw):
+            rows.append(kw)
+
+    monkeypatch.setattr(audit_sdk, "sel", lambda: _Log())
+    runtime._audit().record("dev_fleet_sync", "denied", resources="wt", error="dirty")
+    assert rows == [
+        {
+            "caller": "app:dev-fleet",
+            "operation": "dev-fleet.dev_fleet_sync",
+            "outcome": "denied",
+            "source": "app",
+            "resources": "wt",
+            "error": "dirty",
+        }
+    ]

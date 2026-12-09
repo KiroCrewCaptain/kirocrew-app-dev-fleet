@@ -34,10 +34,13 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: The App Kit seam level that publishes every name in :data:`SDK_NAMES`. The newest
 #: are the pull-and-build reads (``dep_sync_module_path``, ``edition_configured``,
 #: ``installed_package_origin``, ``locked_console_scripts``, ``venv_not_mapped_to``,
-#: level 55); below them ``pid_identity_alive`` (27), the file, git and Node lookups
-#: (22), the no-reparse open (21), the git hook scan's refusal (17), and the rest of
-#: the SDK (7).
+#: level 55); below them the sandbox tier clamp (``stricter_sandbox_mode``, 48),
+#: ``pid_identity_alive`` (27), the file, git, Node and sandbox tier lookups (22), the
+#: no-reparse open (21), the git hook scan's refusal (17), and the rest of the SDK (7).
 REQUIRED_SDK_LEVEL = 55
+
+#: The name the gateway knows this app by, which its audit rows are attributed to.
+APP_NAME = "dev-fleet"
 
 #: The backend SDK names this app uses, each the gateway's own spelling.
 SDK_NAMES: tuple[str, ...] = (
@@ -45,9 +48,12 @@ SDK_NAMES: tuple[str, ...] = (
     "IS_POSIX",
     "IS_WINDOWS",
     "SandboxUnavailableError",
+    "audit_log",
     "checkout_filter_reason",
+    "configured_sandbox_mode",
     "dep_sync_module_path",
     "edition_configured",
+    "effective_sandbox_mode",
     "find_node_tool",
     "installed_package_origin",
     "is_link_or_junction",
@@ -59,6 +65,8 @@ SDK_NAMES: tuple[str, ...] = (
     "read_bytes_nofollow",
     "read_json_or",
     "reap_stale_tmp_packs",
+    "scrub_outbound",
+    "stricter_sandbox_mode",
     "venv_not_mapped_to",
 )
 

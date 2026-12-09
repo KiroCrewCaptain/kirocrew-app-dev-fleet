@@ -700,12 +700,9 @@ async def _auto_prune_reaper() -> None:
                 res = await _auto_prune_once()
                 had_error = bool(res["failed"] or res.get("error"))
                 if res["removed"] or had_error:
-                    runtime._sel().log_tool_invocation(
-                        session_key="api",
-                        source="api",
-                        tool_name="dev_fleet_auto_prune",
-                        tool_kind="dev_fleet",
-                        outcome="failure" if had_error else "success",
+                    runtime._audit().record(
+                        "dev_fleet_auto_prune",
+                        "failure" if had_error else "success",
                         resources=runtime._redact(",".join(res["removed"])),
                         error=(
                             ""

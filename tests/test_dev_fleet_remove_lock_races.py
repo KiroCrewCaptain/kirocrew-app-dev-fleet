@@ -78,8 +78,8 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(fleet_state, "_fleet_forget", lambda name: None)
     monkeypatch.setattr(
         runtime,
-        "_sel",
-        lambda: type("_FakeSel", (), {"log_tool_invocation": lambda self, **kw: None})(),
+        "_audit",
+        lambda: type("_FakeSel", (), {"record": lambda self, *a, **kw: None})(),
     )
 
 

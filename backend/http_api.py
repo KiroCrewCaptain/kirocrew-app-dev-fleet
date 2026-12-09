@@ -145,7 +145,7 @@ async def api_dev_fleet_disk(request: web.Request) -> web.Response:
 
 
 def _audited(tool_name: str):
-    """Audit every Dev Fleet mutation via SEL, exactly once per request.
+    """Audit every Dev Fleet mutation to the security event log, once per request.
 
     The decision is made at the single response boundary of the handler:
     2xx -> success, 4xx -> denied, 5xx/exception -> failure.  Target
@@ -174,12 +174,9 @@ def _audited(tool_name: str):
             try:
                 resp = await handler(request)
             except Exception as exc:
-                runtime._sel().log_tool_invocation(
-                    session_key="api",
-                    source="api",
-                    tool_name=tool_name,
-                    tool_kind="dev_fleet",
-                    outcome="failure",
+                runtime._audit().record(
+                    tool_name,
+                    "failure",
                     resources=runtime._redact(target),
                     error=type(exc).__name__,
                 )
@@ -203,12 +200,9 @@ def _audited(tool_name: str):
             err = ""
             if outcome != "success":
                 err = runtime._redact(str(payload.get("error", "")))[:200] or f"http_{resp.status}"
-            runtime._sel().log_tool_invocation(
-                session_key="api",
-                source="api",
-                tool_name=tool_name,
-                tool_kind="dev_fleet",
-                outcome=outcome,
+            runtime._audit().record(
+                tool_name,
+                outcome,
                 resources=runtime._redact(target),
                 error=err,
             )
@@ -521,12 +515,9 @@ async def hmac_proxy_middleware(request: web.Request, handler) -> web.Response:
         # Every auth decision lands in the tamper-evident SEL trail — an
         # HMAC denial is a permission decision like any handler outcome.
         try:
-            runtime._sel().log_tool_invocation(
-                session_key="api",
-                source="api",
-                tool_name="dev-fleet:proxy-hmac",
-                tool_kind="dev_fleet",
-                outcome="denied",
+            runtime._audit().record(
+                "dev-fleet:proxy-hmac",
+                "denied",
                 resources=f"{request.method} {request.path}",
                 error=reason,
             )

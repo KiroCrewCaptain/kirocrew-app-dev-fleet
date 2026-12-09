@@ -708,14 +708,14 @@ async def test_auto_prune_reaper_idles_for_a_configured_non_kirocrew_repo():
         patch.object(repository_mod, "_REPO_INVALID_MSG", "not a Kiro Crew checkout: ..."),
         patch.object(worktree_ops_mod, "_auto_prune_cfg", return_value=(True, 0.01)),
         patch.object(worktree_ops_mod, "_auto_prune_once", new=prune),
-        patch.object(runtime_mod, "_sel", return_value=sel),
+        patch.object(runtime_mod, "_audit", return_value=sel),
         patch.object(worktree_ops_mod, "asyncio", wraps=asyncio) as aio,
     ):
         aio.sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
         with pytest.raises(asyncio.CancelledError):
             await mod._auto_prune_reaper()
     prune.assert_not_awaited()
-    sel.log_tool_invocation.assert_not_called()
+    sel.record.assert_not_called()
 
 
 @pytest.mark.asyncio

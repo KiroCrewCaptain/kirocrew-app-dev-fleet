@@ -146,7 +146,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(repository, "_git", AsyncMock(return_value="abc1234"))
     monkeypatch.setattr(fleet_state, "_fleet_forget", lambda name: None)
     monkeypatch.setattr(
-        runtime, "_sel", lambda: type("_S", (), {"log_tool_invocation": lambda self, **kw: None})()
+        runtime, "_audit", lambda: type("_S", (), {"record": lambda self, *a, **kw: None})()
     )
     monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock(return_value=None))
     monkeypatch.setattr(runtime, "_find_cli", lambda: ["kirocrew"])

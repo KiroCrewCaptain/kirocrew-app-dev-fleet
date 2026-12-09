@@ -311,11 +311,9 @@ def _mint_pod_token_locked(cfg, name: str, expected_checkout: str) -> dict:
         }
     finally:
         try:
-            runtime._sel().log_api_access(
-                caller="dev_fleet",
-                operation="pod.token",
-                outcome=outcome,
-                source="app",
+            runtime._audit().record(
+                "pod.token",
+                outcome,
                 resources=resources,
                 error=audit_error,
             )

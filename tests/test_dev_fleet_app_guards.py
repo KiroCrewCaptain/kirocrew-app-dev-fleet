@@ -42,8 +42,10 @@ async def _run_settled(rid: str) -> None:
 
 def _fake_sel_capture(events):
     class _FakeSel:
-        def log_tool_invocation(self, **kw):
-            events.append(kw)
+        def record(self, operation, outcome, *, resources="", error=""):
+            events.append(
+                {"operation": operation, "outcome": outcome, "resources": resources, "error": error}
+            )
 
     return lambda: _FakeSel()
 
@@ -54,7 +56,7 @@ async def test_mutation_denied_emits_sel_event(monkeypatch):
     from backend.server import api_dev_fleet_worktree_remove
 
     events: list = []
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: _fake_sel_capture(events)())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: _fake_sel_capture(events)())
 
     payload = json.dumps({"name": "nope"}).encode()
 
@@ -80,7 +82,7 @@ async def test_mutation_denied_emits_sel_event(monkeypatch):
     assert len(events) == 1
     ev = events[0]
     assert ev["outcome"] == "denied"
-    assert ev["tool_name"] == "dev_fleet_worktree_remove"
+    assert ev["operation"] == "dev_fleet_worktree_remove"
     assert ev["resources"] == "nope"
 
 
@@ -90,7 +92,7 @@ async def test_mutation_success_emits_sel_event(monkeypatch):
     from backend.server import api_dev_fleet_pod_down
 
     events: list = []
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: _fake_sel_capture(events)())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: _fake_sel_capture(events)())
 
     payload = json.dumps({"name": "feature-x"}).encode()
 
@@ -122,7 +124,7 @@ async def test_mutation_success_emits_sel_event(monkeypatch):
     assert resp.status == 200
     assert len(events) == 1
     assert events[0]["outcome"] == "success"
-    assert events[0]["tool_name"] == "dev_fleet_pod_down"
+    assert events[0]["operation"] == "dev_fleet_pod_down"
     assert events[0]["resources"] == "feature-x"
 
 
@@ -131,7 +133,7 @@ async def test_worktree_remove_non_string_name_is_400(monkeypatch):
     """A list-valued 'name' must be a 400, not a TypeError->500 (Codex R17 #2)."""
     from backend.server import api_dev_fleet_worktree_remove
 
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: _fake_sel_capture([])())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: _fake_sel_capture([])())
 
     payload = json.dumps({"name": ["feature"]}).encode()
 
@@ -160,7 +162,7 @@ async def test_mutation_ok_false_audited_as_denied(monkeypatch):
     from backend.server import api_dev_fleet_worktree_remove
 
     events: list = []
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: _fake_sel_capture(events)())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: _fake_sel_capture(events)())
 
     payload = json.dumps({"name": "feature-x"}).encode()
 

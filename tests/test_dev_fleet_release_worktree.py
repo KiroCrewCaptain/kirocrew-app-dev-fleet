@@ -281,8 +281,8 @@ def _set_agent_tier(monkeypatch, tier: str) -> None:
     sandbox layer's own contract, tested there); this fixes the *input* so the test
     exercises the threading of that tier into the network calls, which is this module's
     job."""
-    monkeypatch.setattr(release_worktree.sandbox_tiers, "configured_sandbox_mode", lambda: tier)
-    monkeypatch.setattr(release_worktree.sandbox_tiers, "effective_sandbox_mode", lambda m: m)
+    monkeypatch.setattr(release_worktree, "configured_sandbox_mode", lambda: tier)
+    monkeypatch.setattr(release_worktree, "effective_sandbox_mode", lambda m: m)
 
 
 # --------------------------------------------------------------------------
@@ -820,6 +820,26 @@ async def test_network_steps_clamp_up_to_the_agent_tier_on_a_strict_install(repo
     got = await release_worktree.create_release_worktree()
     assert got["ok"] is True, got
     assert fake.run_cmd_modes and all(m == "strict" for m in fake.run_cmd_modes)
+
+
+def test_the_network_tier_only_ever_clamps_up(monkeypatch):
+    """The clamp is the backend SDK's ``stricter_sandbox_mode``: every tier of the
+    gateway's strictness order comes out at ``standard`` or the tier itself, whichever
+    is stricter, so the network steps are never less confined than the agent's tier."""
+    from kiro_crew.apps import backend_sdk
+    from kiro_crew.platform.governance import _ORDINAL_SCALES
+
+    assert release_worktree.stricter_sandbox_mode is backend_sdk.stricter_sandbox_mode
+    assert not hasattr(release_worktree, "sandbox_tiers"), "the private tier module is gone"
+    scale = list(_ORDINAL_SCALES["sandbox"])
+    assert "standard" in scale and "strict" in scale
+    floor = scale.index("standard")
+    for agent in scale:
+        _set_agent_tier(monkeypatch, agent)
+        got = release_worktree._network_tier()
+        assert got in scale, (agent, got)
+        assert scale.index(got) == max(scale.index(agent), floor), (agent, got)
+        assert scale.index(got) >= scale.index(agent), f"{agent!r} was lowered to {got!r}"
 
 
 @pytest.mark.asyncio
