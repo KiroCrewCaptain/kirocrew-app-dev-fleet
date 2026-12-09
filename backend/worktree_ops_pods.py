@@ -17,11 +17,10 @@ from pathlib import Path
 from typing import Any, TypeGuard
 
 from . import fleet_state, live, pod_trust, repository, runtime
-from ._host import IS_WINDOWS, read_bytes_nofollow
+from ._host import IS_WINDOWS, read_bytes_nofollow, sandboxed_argv_async
 from kiro_crew.executors import subprocess_executor
 from .loop_lock import LoopBoundLock
 from ._vendored import RECLAIMED_MARKER, SYSTEMCTL_STOP_WAIT_SECS
-from kiro_crew.sandbox import sandboxed_spawn_argv, shielded_prepare_off_loop
 
 #: How long ``kirocrew pod down`` may run: the ``systemctl stop`` wait, plus the
 #: unit refresh and state queries before it, the cgroup drain after it, and the
@@ -318,7 +317,11 @@ def _mint_pod_token_locked(cfg, name: str, expected_checkout: str) -> dict:
                 error=audit_error,
             )
         except Exception as exc:  # noqa: BLE001
-            runtime.logger.warning("SEL audit failed for pod.token: %s", runtime._redact(str(exc)))
+            runtime.logger.warning(
+                "SEL audit failed for pod.token: %s: %s",
+                type(exc).__name__,
+                runtime._redact(str(exc)),
+            )
 
 
 #: What a pod start answers while its worktree is being removed or rebased.
@@ -721,14 +724,8 @@ async def _pod_provision(name: str) -> dict:
             if running:
                 return {"ok": False, "error": "provision already running", "run_id": prev}
         await runtime._warm_build_path()
-        p_argv, p_env, p_cleanup = await shielded_prepare_off_loop(
-            functools.partial(
-                sandboxed_spawn_argv,
-                runtime._find_cli() + ["pod", "provision", name],
-                "strict",
-                env=_pod_env(),
-            ),
-            executor=subprocess_executor(),
+        p_argv, p_env, p_cleanup = await sandboxed_argv_async(
+            runtime._find_cli() + ["pod", "provision", name], mode="strict", env=_pod_env()
         )
         rid = await runtime._start_run(
             "provision " + name,

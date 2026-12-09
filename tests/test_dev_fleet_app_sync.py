@@ -48,8 +48,8 @@ async def test_sync_script_emits_step_markers():
         patch.object(worktree_ops_mod, "_venv_python", return_value=Path("/fake/.venv/bin/python")),
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: f"/usr/bin/{n}"),
         patch(
-            "backend.worktree_ops.sandboxed_spawn_argv",
-            side_effect=lambda cmd, mode, env=None: (cmd, env or {}, None),
+            "backend.worktree_ops.sandboxed_argv_async",
+            side_effect=lambda cmd, *, mode, env=None: (cmd, env or {}, None),
         ),
         patch.object(
             runtime_mod, "_start_run", new_callable=AsyncMock, return_value="run-123"

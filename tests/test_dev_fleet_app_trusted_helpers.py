@@ -341,7 +341,7 @@ async def test_sync_build_steps_never_see_credential_helpers(monkeypatch):
     monkeypatch.setattr(runtime_mod, "_GIT_TRUSTED_HELPERS", helpers)
     captured: list[tuple[list, dict]] = []
 
-    def fake_sandbox(argv, mode, *, env=None, **kw):
+    async def fake_sandbox(argv, *, mode, env=None, **kw):
         captured.append((list(argv), dict(env or {})))
         return list(argv), dict(env or {}), None
 
@@ -349,7 +349,7 @@ async def test_sync_build_steps_never_see_credential_helpers(monkeypatch):
         patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value=mod.BASE_BRANCH),
         patch.object(worktree_ops_mod, "_venv_python", return_value=Path("/fake/.venv/bin/python")),
         patch.object(runtime_mod, "_trusted_bin", side_effect=lambda n: f"/usr/bin/{n}"),
-        patch.object(worktree_ops_mod, "sandboxed_spawn_argv", fake_sandbox),
+        patch.object(worktree_ops_mod, "sandboxed_argv_async", fake_sandbox),
         patch.object(
             runtime_mod, "_start_run", new_callable=AsyncMock, return_value="rid-cred-test"
         ),
@@ -503,6 +503,35 @@ async def test_run_cmd_pins_trusted_path(monkeypatch):
     assert captured["argv"][0].startswith(("/usr/", "/bin"))
     assert captured["env"]["PATH"] == mod._TRUSTED_PATH
     mod._TRUSTED_BIN_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_the_hook_scan_runs_the_git_the_call_runs(monkeypatch, tmp_path):
+    """``KIROCREW_DEVFLEET_BIN_GIT`` may name a git outside the trusted dirs. The hook
+    name scan lists names with that same git, ``cmd[0]``, never one found by name: on a
+    host whose only git is the override, a scan that could not start its git would read
+    as "no hooks" and the real call would run with the repository's hooks on."""
+    override = tmp_path / "opt" / "git"
+    override.parent.mkdir()
+    override.write_text("#!/bin/sh\nexit 0\n")
+    override.chmod(0o755)
+    monkeypatch.setenv(runtime_mod._bin_override_var("git"), str(override))
+    monkeypatch.setattr(runtime_mod, "_TRUSTED_BIN_CACHE", {})
+    seen: dict = {}
+
+    def fake_scan(target, *, git, env=None):
+        seen["scan_git"] = git
+        return []
+
+    def fake_sandbox(argv, mode, *, env=None, **kw):
+        seen["call_git"] = argv[0]
+        raise RuntimeError("stop before spawning")
+
+    monkeypatch.setattr(runtime_mod, "config_hook_disable_args", fake_scan)
+    monkeypatch.setattr(runtime_mod, "sandboxed_spawn_argv", fake_sandbox)
+    rc, _out, err = await mod._run_cmd(["git", "status"], cwd=str(tmp_path))
+    assert rc == -1 and "sandbox unavailable" in err
+    assert seen == {"scan_git": str(override), "call_git": str(override)}
 
 
 @pytest.mark.asyncio
@@ -847,11 +876,11 @@ async def test_sync_pip_uses_target_repo_venv(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime_mod, "_trusted_bin", lambda n: f"/usr/bin/{n}")
     captured: dict = {}
 
-    def fake_sandboxed(argv, mode, env=None):
+    async def fake_sandboxed(argv, *, mode, env=None):
         captured.setdefault("argvs", []).append(list(argv))
         return list(argv), dict(env or {}), None
 
-    monkeypatch.setattr(worktree_ops_mod, "sandboxed_spawn_argv", fake_sandboxed)
+    monkeypatch.setattr(worktree_ops_mod, "sandboxed_argv_async", fake_sandboxed)
 
     async def fake_run_cmd(cmd, **kw):
         return 0, "main", ""

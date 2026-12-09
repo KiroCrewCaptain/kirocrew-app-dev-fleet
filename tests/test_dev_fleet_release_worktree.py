@@ -499,6 +499,26 @@ async def test_no_sandbox_backend_is_a_503_shaped_refusal(repo, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_gateway_probe_without_a_sandbox_is_the_same_refusal(repo, monkeypatch):
+    """The filter probe is the backend SDK's ``checkout_filter_reason``, which turns the
+    gateway's ``SandboxUnavailable`` into the SDK's ``SandboxUnavailableError``. The
+    action answers that with the refusal the gateway's own class got, word for word,
+    before anything is fetched or checked out."""
+    fake = _FakeGit()
+    monkeypatch.setattr(runtime, "_run_cmd", fake.run_cmd)
+    monkeypatch.setattr(release_worktree, "_run_git", fake.run_git)
+
+    def _no_backend(*_a, **_kw):
+        raise dash_worktree.SandboxUnavailable("no OS sandbox backend")
+
+    monkeypatch.setattr(dash_worktree, "_run_git", _no_backend)
+    got = await release_worktree.create_release_worktree()
+    assert got == {"ok": False, "code": "sandbox_unavailable", "error": "no OS sandbox backend"}
+    assert fake.added_worktree_argv() is None
+    assert not any(c for c in fake.run_cmd_calls if fake._step(c) == "fetch")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("step", ["list", "confirm", "worktree-list", "fetch"])
 async def test_a_missing_sandbox_answers_sandbox_unavailable_on_every_step(repo, monkeypatch, step):
     """A host with no OS sandbox backend that does not permit unsandboxed execution answers

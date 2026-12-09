@@ -9,7 +9,6 @@ sync run in flight, which ``_sync_start_locked`` rebinds.
 from __future__ import annotations
 
 import asyncio
-import functools
 import hashlib
 import json
 import os
@@ -26,10 +25,10 @@ from ._host import (
     installed_package_origin,
     locked_console_scripts,
     pid_identity_alive,
+    sandboxed_argv_async,
     venv_not_mapped_to,
 )
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.sandbox import sandboxed_spawn_argv, shielded_prepare_off_loop
 
 
 def _sync_base_ref() -> str:
@@ -662,10 +661,7 @@ async def _sync_start_locked() -> dict:
                 except OSError:
                     pass
             return {"ok": False, "error": f"git hook config refused: {exc}"}
-        w_argv, w_env, cleanup = await shielded_prepare_off_loop(
-            functools.partial(sandboxed_spawn_argv, argv, mode, env=base_env),
-            executor=subprocess_executor(),
-        )
+        w_argv, w_env, cleanup = await sandboxed_argv_async(argv, mode=mode, env=base_env)
         if cleanup:
             cleanups.append(cleanup)
         wrapped_steps.append({"argv": w_argv, "env": w_env, "label": label})
