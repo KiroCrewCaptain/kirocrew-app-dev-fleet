@@ -21,8 +21,9 @@ built-in from Kiro Crew, not pinning this copy.
 ## What carried over unchanged
 
 - `app.json` `name` (`dev-fleet`), `version` (`1.0.0` at the port, `1.0.1` with the
-  fixes below, `1.0.2` with the changes after those, `1.0.3` with every change
-  merged here since, which needs Kiro Crew 0.16.0), `permissions`
+  fixes below, `1.0.2` with the changes after those, `1.0.3` with the changes
+  after that, which needs Kiro Crew 0.16.0, `1.0.4` with every change merged here
+  since), `permissions`
   (`api: ["/apps/dev-fleet/api", "/apps/dev-fleet/api/*"]` plus the host routes
   of gap 3, `network`, `terminal`),
   `platform`, `defaultEnabled` (`false`), `skills`, and every display field.
