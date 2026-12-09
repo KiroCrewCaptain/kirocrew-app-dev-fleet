@@ -298,14 +298,14 @@ class _Sink:
     def __init__(self) -> None:
         self.events: list[dict] = []
 
-    def log_tool_invocation(self, **kw: Any) -> None:
-        self.events.append(kw)
+    def record(self, operation: str, outcome: str, **kw: Any) -> None:
+        self.events.append({"operation": operation, "outcome": outcome, **kw})
 
 
 @pytest.mark.asyncio
 async def test_the_proxy_signature_covers_the_raw_request_target(monkeypatch):
     """The gateway signs the request-target as sent; the decoded form must not verify."""
-    monkeypatch.setattr(runtime, "_sel", _Sink)
+    monkeypatch.setattr(runtime, "_audit", _Sink)
     monkeypatch.setattr(http_api, "_load_app_secret", lambda: "s3cr3t")
     clock = ManualClock()
     clock.install(monkeypatch, http_api)

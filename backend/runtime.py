@@ -20,12 +20,15 @@ from typing import Any, Awaitable, Callable
 from kiro_crew import platform_compat
 from . import npm_preflight, sync_runner
 from ._host import (
+    APP_NAME,
     IS_POSIX,
     IS_WINDOWS,
     GitHookScanError,
+    audit_log,
     find_node_tool,
     kill_and_reap,
     node_bin_dirs,
+    scrub_outbound,
 )
 from ._vendored import env_key_allowed
 from kiro_crew.executors import subprocess_executor
@@ -45,11 +48,14 @@ logger = logging.getLogger(f"{__package__}.server")
 
 
 def _redact(text: str) -> str:
-    """Apply both credential and exfiltration-URL redaction to output text."""
-    from kiro_crew.security import redact
+    """*text* with credentials and exfiltration URLs removed, by the gateway's outbound pass.
 
-    text = redact(text)
-    return text
+    The backend SDK's ``scrub_outbound``, the pass an app's context runs: the two
+    baseline passes (credentials, exfiltration URLs), then the active policy's own
+    patterns, then each link the dashboard would hold back replaced whole. Only its text
+    is kept.
+    """
+    return scrub_outbound(text).text
 
 
 def _redact_pr(pr: dict | None) -> dict | None:
@@ -1437,12 +1443,15 @@ def _build_env(*, with_credentials: bool = False) -> dict:
     return out
 
 
-def _sel():
-    """Structured audit-log sink. In standalone backend context, imports
-    kiro_crew.sel directly (no _handlers_pkg indirection needed)."""
-    from kiro_crew.sel import sel as _sel_singleton
+def _audit():
+    """This app's writer to the gateway's security event log (the backend SDK's ``audit_log``).
 
-    return _sel_singleton()
+    ``record(operation, outcome, *, resources="", error="")`` appends one row attributed
+    ``app:dev-fleet``, with the operation prefixed ``dev-fleet.``, and never raises. The
+    name is passed rather than read from ``KIROCREW_APP_NAME`` because the hook routes and
+    agent tools also write rows, from inside the gateway, where that variable is unset.
+    """
+    return audit_log(APP_NAME)
 
 
 __all__ = (
@@ -1475,6 +1484,7 @@ __all__ = (
     "_TRUSTED_PATH",
     "_UNRESOLVED_TOOL_PREFIX",
     "_WINDOWS_SAFE_ENV_KEYS",
+    "_audit",
     "_bin_override_var",
     "_build_env",
     "_build_path",
@@ -1491,7 +1501,6 @@ __all__ = (
     "_run_uninterruptible",
     "_sanitize_helper_value",
     "_sanitized_npm_registry_env",
-    "_sel",
     "_start_run",
     "_toolchain_bin",
     "_trusted_bin",

@@ -79,9 +79,14 @@ import os
 import subprocess
 from pathlib import Path
 
-from kiro_crew import sandbox_tiers
 from . import repository, runtime
-from ._host import SandboxUnavailableError, checkout_filter_reason
+from ._host import (
+    SandboxUnavailableError,
+    checkout_filter_reason,
+    configured_sandbox_mode,
+    effective_sandbox_mode,
+    stricter_sandbox_mode,
+)
 from ._vendored import parse_version
 
 # The checkout-safety helpers are the dashboard follow-up card's, reused as-is
@@ -170,11 +175,10 @@ def _network_tier() -> str:
     The STRICTER of ``standard`` and this install's effective ``agent.sandbox`` tier,
     so a network git child is never LESS confined than an agent's own commands, within
     the scope the module docstring states. The result is always a canonical tier name:
-    the shipped default ``agent.sandbox = auto`` is mapped through the sandbox layer's
-    ``_SANDBOX_MODE_ALIASES`` to ``standard``, because ``_run_cmd`` and
-    :func:`_private_remote_hint` compare against the literal ``standard``. On that
-    default this is ``standard`` and nothing changes; on a ``cc``/``strict`` install it returns
-    that tier, clamping the network steps UP from the hardcoded ``standard`` they would
+    the shipped default ``agent.sandbox = auto`` reads as ``standard``, because
+    ``_run_cmd`` and :func:`_private_remote_hint` compare against the literal
+    ``standard``. On that default this is ``standard`` and nothing changes; on a
+    ``cc``/``strict`` install it returns that tier, clamping the network steps UP from the hardcoded ``standard`` they would
     otherwise run at. ``runtime._run_cmd`` then applies any governed
     ``sandbox.min_level`` floor on top, exactly as it does for the agent's own spawns,
     so the result is never below the agent's effective tier.
@@ -188,14 +192,13 @@ def _network_tier() -> str:
     (``await asyncio.to_thread(_network_tier)``) and threads the result into the
     network steps, rather than calling it on the loop.
 
-    The clamp to ``standard`` is the sandbox layer's own
-    ``_clamp_sandbox_mode_to_floor``, which reads the strictness order from
-    governance (``_ORDINAL_SCALES["sandbox"]``), so a tier added there is honoured
-    here without a private copy of the order.
+    The clamp to ``standard`` is the backend SDK's ``stricter_sandbox_mode``, the clamp
+    the gateway's own spawn paths apply: it only ever raises a tier, under the
+    strictness order governance owns, so a tier added there is honoured here without a
+    copy of the order.
     """
-    agent = sandbox_tiers.effective_sandbox_mode(sandbox_tiers.configured_sandbox_mode())
-    mode = sandbox_tiers._clamp_sandbox_mode_to_floor(agent, "standard")
-    return sandbox_tiers._SANDBOX_MODE_ALIASES.get(mode, mode)
+    agent = effective_sandbox_mode(configured_sandbox_mode())
+    return stricter_sandbox_mode(agent, "standard")
 
 
 def _private_remote_hint(mode: str) -> str:

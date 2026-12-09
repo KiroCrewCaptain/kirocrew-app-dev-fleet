@@ -206,7 +206,7 @@ async def test_pod_up_ok_when_active():
         ),
         patch.object(runtime_mod.rt, "pod_name_mutex", return_value=MagicMock()),
         patch.object(runtime_mod.rt, "derive_port", return_value=7999),
-        patch.object(runtime_mod, "_sel", return_value=MagicMock()),
+        patch.object(runtime_mod, "_audit", return_value=MagicMock()),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
         patch.object(runtime_mod.rt, "active_names", return_value={"kirocrew-wt-x"}),
         patch.object(runtime_mod.rt, "mint_token", return_value="tok-gw"),
@@ -225,7 +225,9 @@ async def test_auto_prune_reaper_audits_scan_failure():
     event — the reaper cannot silently skip auditing (Codex HIGH)."""
     events = []
     fake_sel = MagicMock()
-    fake_sel.log_tool_invocation = lambda **kw: events.append(kw)
+    fake_sel.record = lambda operation, outcome, **kw: events.append(
+        {"operation": operation, "outcome": outcome, **kw}
+    )
 
     # The reaper reads its config at the top of every cycle. The first cycle runs
     # with a zero interval; the second read ends the loop, so no timer is patched.
@@ -245,13 +247,13 @@ async def test_auto_prune_reaper_audits_scan_failure():
             new_callable=AsyncMock,
             return_value={"removed": [], "failed": [], "error": "gh down"},
         ),
-        patch.object(runtime_mod, "_sel", return_value=fake_sel),
+        patch.object(runtime_mod, "_audit", return_value=fake_sel),
     ):
         with pytest.raises(asyncio.CancelledError):
             await mod._auto_prune_reaper()
 
     assert len(events) == 1
-    assert events[0]["tool_name"] == "dev_fleet_auto_prune"
+    assert events[0]["operation"] == "dev_fleet_auto_prune"
     assert events[0]["outcome"] == "failure"
     assert "gh down" in events[0]["error"]
 

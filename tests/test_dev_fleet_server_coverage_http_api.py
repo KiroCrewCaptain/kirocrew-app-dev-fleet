@@ -673,7 +673,7 @@ async def test_hmac_denials(monkeypatch, headers, secret, reason):
     assert resp.status == 401
     assert reason in json.loads(resp.text)["error"]
     assert sink.events[0]["outcome"] == "denied"
-    assert sink.events[0]["tool_name"] == "dev-fleet:proxy-hmac"
+    assert sink.events[0]["operation"] == "dev-fleet:proxy-hmac"
 
 
 @pytest.mark.asyncio
@@ -699,7 +699,7 @@ async def test_hmac_non_ascii_signature_is_a_clean_denial(monkeypatch, codepoint
     assert resp.status == 401
     assert "invalid proxy signature" in json.loads(resp.text)["error"]
     assert sink.events[0]["outcome"] == "denied"
-    assert sink.events[0]["tool_name"] == "dev-fleet:proxy-hmac"
+    assert sink.events[0]["operation"] == "dev-fleet:proxy-hmac"
 
 
 @pytest.mark.asyncio
@@ -751,7 +751,7 @@ async def test_hmac_denial_survives_audit_sink_failure(monkeypatch, caplog):
     def _boom():
         raise RuntimeError("sel down")
 
-    monkeypatch.setattr(runtime, "_sel", _boom)
+    monkeypatch.setattr(runtime, "_audit", _boom)
     monkeypatch.setattr(http_api, "_load_app_secret", lambda: "s3cr3t")
 
     async def handler(request):  # pragma: no cover - must never run

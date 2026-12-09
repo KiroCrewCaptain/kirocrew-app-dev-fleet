@@ -855,7 +855,7 @@ class _FakeBackend:
 
 
 class _NullSel:
-    def log_tool_invocation(self, **kw) -> None:  # pragma: no cover - sink
+    def record(self, *a, **kw) -> None:  # pragma: no cover - sink
         pass
 
 
@@ -931,7 +931,7 @@ def test_load_cfg_none_when_pods_unavailable(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_worktree_remove_handler_rejects_unparseable_body(monkeypatch):
-    monkeypatch.setattr(runtime, "_sel", lambda: _NullSel())
+    monkeypatch.setattr(runtime, "_audit", lambda: _NullSel())
     monkeypatch.setattr(worktree_ops, "_worktree_remove", AsyncMock(side_effect=RuntimeError))
 
     resp = await http_api.api_dev_fleet_worktree_remove(_body_request(b"[1, 2]"))

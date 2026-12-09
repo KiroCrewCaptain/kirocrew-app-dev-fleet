@@ -640,18 +640,18 @@ async def test_hmac_no_secret_always_denies(monkeypatch):
     events: list = []
 
     class FakeSel:
-        def log_tool_invocation(self, **kw):
-            events.append(kw)
+        def record(self, operation, outcome, **kw):
+            events.append({"operation": operation, "outcome": outcome, **kw})
 
     monkeypatch.setattr(http_api_mod, "_load_app_secret", lambda: "")
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: FakeSel())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: FakeSel())
     monkeypatch.setenv("KIROCREW_DEVFLEET_INSECURE", "1")
     app = mod.create_app()
     async with TestClient(TestServer(app)) as client:
         resp = await client.get("/api/fleet")
         assert resp.status == 401
     denials = [e for e in events if e.get("outcome") == "denied"]
-    assert denials and denials[0]["tool_name"] == "dev-fleet:proxy-hmac"
+    assert denials and denials[0]["operation"] == "dev-fleet:proxy-hmac"
 
 
 @pytest.mark.asyncio
@@ -660,11 +660,11 @@ async def test_hmac_invalid_signature_denial_is_audited(monkeypatch):
     events: list = []
 
     class FakeSel:
-        def log_tool_invocation(self, **kw):
-            events.append(kw)
+        def record(self, operation, outcome, **kw):
+            events.append({"operation": operation, "outcome": outcome, **kw})
 
     monkeypatch.setattr(http_api_mod, "_load_app_secret", lambda: "sekrit")
-    monkeypatch.setattr(runtime_mod, "_sel", lambda: FakeSel())
+    monkeypatch.setattr(runtime_mod, "_audit", lambda: FakeSel())
     app = mod.create_app()
     async with TestClient(TestServer(app)) as client:
         r1 = await client.get("/api/fleet")  # missing header
