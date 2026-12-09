@@ -19,7 +19,7 @@ from typing import Any, TypeGuard
 from kiro_crew import hooks, platform_compat
 from . import fleet_state, live, pod_trust, repository, runtime
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.loop_lock import LoopBoundLock
+from .loop_lock import LoopBoundLock
 from kiro_crew.pod.config import SYSTEMCTL_STOP_WAIT_SECS
 from kiro_crew.sandbox import sandboxed_spawn_argv, shielded_prepare_off_loop
 

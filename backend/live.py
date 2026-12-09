@@ -77,7 +77,7 @@ from .live_service import (
     _staged_target,
 )
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.loop_lock import LoopBoundLock
+from .loop_lock import LoopBoundLock
 from kiro_crew.service import live_target
 
 

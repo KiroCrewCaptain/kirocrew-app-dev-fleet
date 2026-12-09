@@ -487,7 +487,11 @@ async def test_worktree_remove_serializes_git_mutations(reset_prune_state):
         await await_until(entered, what="first removal reached the git section")
         # Positive signal before the absence check: the second removal is parked behind
         # the first on the make-live lock that every removal takes before the git section.
-        await until_parked(live_mod._MAKE_LIVE_LOCK, count=1)
+        # The lock is the app's own LoopBoundLock, which Kiro Crew's until_parked does not
+        # know, so it waits on the running loop's lock inside it: the one the first
+        # removal holds and the second parks on.
+        make_live = live_mod._MAKE_LIVE_LOCK._locks[asyncio.get_running_loop()]
+        await until_parked(make_live, count=1)
         release.set()
         results = await finished(asyncio.gather(first, second), "both removals complete")
     assert all(r.get("ok") for r in results), results

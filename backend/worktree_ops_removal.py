@@ -15,7 +15,7 @@ from typing import Callable
 from . import fleet_state, live, repository, runtime
 from .worktree_ops_pods import _reclaim_pod_locked, _wt_lock
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.loop_lock import LoopBoundLock
+from .loop_lock import LoopBoundLock
 
 # Serializes the destructive git mutations (`git worktree remove` +
 # `update-ref -d`) across ALL removal paths — concurrent prune workers, the

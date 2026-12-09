@@ -15,7 +15,7 @@ from . import fleet_state, repository, runtime
 from .worktree_ops_pods import _wt_lock
 from .worktree_ops_removal import _worktree_remove
 from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
-from kiro_crew.loop_lock import LoopBoundLock
+from .loop_lock import LoopBoundLock
 
 # --- rebase ---
 

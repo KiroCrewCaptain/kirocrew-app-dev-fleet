@@ -26,7 +26,7 @@ from kiro_crew.git_config_hooks import (
     config_hook_disable_args,
     config_hook_disable_args_sandboxed_async,
 )
-from kiro_crew.loop_lock import LoopBoundLock
+from .loop_lock import LoopBoundLock
 from kiro_crew.sandbox import (
     RLIMIT_PROFILE_BUILD,
     create_subprocess_limited,

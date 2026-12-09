@@ -95,7 +95,7 @@ from kiro_crew.dashboard.handlers.worktree import (
     _checkout_filter,
     _run_git,
 )
-from kiro_crew.loop_lock import LoopBoundLock
+from .loop_lock import LoopBoundLock
 
 # The app's own copy: no released Kiro Crew ships ``kiro_crew.shell_quoting``.
 from .shell_quoting import shell_quoted
