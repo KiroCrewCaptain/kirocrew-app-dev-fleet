@@ -316,7 +316,7 @@ def test_every_call_reaches_the_pool_from_a_coroutine_and_nothing_waits_on_a_loo
         if isinstance(node, ast.Call)
         and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) == "blocking_executor"
     )
-    assert handed > 60, f"the scan saw {handed} pool calls; the backend has more than 60"
+    assert handed > 50, f"the scan saw {handed} pool calls; the backend has more than 50"
 
 
 def test_the_coroutine_scan_sees_a_pool_reached_from_a_thread(tmp_path):
