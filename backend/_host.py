@@ -39,21 +39,24 @@ from typing import Any, AsyncIterator
 SDK = "kiro_crew.apps.backend_sdk"
 
 #: The App Kit seam level that publishes every name in :data:`SDK_NAMES` and every
-#: keyword in :data:`SDK_KEYWORD_LEVELS`. The newest is the ``git=`` keyword of the git
-#: hook-name scans (level 70); below it the install's own sandbox tier
+#: keyword in :data:`SDK_KEYWORD_LEVELS`. The newest are the install's own package
+#: folder and frontend build argv (``running_package_dir``, ``frontend_build_argv``) and
+#: the ``refresh=`` keyword of ``node_bin_dirs`` (level 72); below them the ``git=``
+#: keyword of the git hook-name scans (70), the install's own sandbox tier
 #: (``INSTALL_SANDBOX_MODE``, 69), the app's own thread pool (``blocking_pool``, 68), the
 #: pull-and-build reads (``dep_sync_module_path``, ``edition_configured``,
 #: ``installed_package_origin``, ``locked_console_scripts``, ``venv_not_mapped_to``, 55),
 #: the sandbox tier clamp (``stricter_sandbox_mode``, 48), ``pid_identity_alive`` (27),
-#: the file, git, Node and sandbox tier lookups (22), the no-reparse open (21), the git
-#: hook-name scans and their refusal (17), and the rest of the SDK, the sandbox
-#: preparation among it (7).
-REQUIRED_SDK_LEVEL = 70
+#: the file, git, Node, Python child argv and sandbox tier lookups (22), the no-reparse
+#: open (21), the git hook-name scans and their refusal (17), and the rest of the SDK,
+#: the sandbox preparation among it (7).
+REQUIRED_SDK_LEVEL = 72
 
 #: Keywords this app passes that the SDK published after the name they belong to, with
-#: the level of each. The SDK's own ``_KEYWORD_LEVELS`` leaves ``git`` out (every tree
-#: that runs git names the word), so it is stated here.
-SDK_KEYWORD_LEVELS: dict[str, int] = {"git": 70}
+#: the level of each. The SDK's own ``_KEYWORD_LEVELS`` leaves out ``git`` (every tree
+#: that runs git names the word) and ``refresh`` (nearly every tree names it), so they
+#: are stated here.
+SDK_KEYWORD_LEVELS: dict[str, int] = {"git": 70, "refresh": 72}
 
 #: The name the gateway knows this app by, which its audit rows are attributed to.
 APP_NAME = "dev-fleet"
@@ -73,10 +76,12 @@ SDK_NAMES: tuple[str, ...] = (
     "edition_configured",
     "effective_sandbox_mode",
     "find_node_tool",
+    "frontend_build_argv",
     "git_hook_disable_args",
     "git_hook_disable_args_async",
     "installed_package_origin",
     "is_link_or_junction",
+    "isolated_python_argv",
     "kill_and_reap",
     "locked_console_scripts",
     "node_bin_dirs",
@@ -85,6 +90,7 @@ SDK_NAMES: tuple[str, ...] = (
     "read_bytes_nofollow",
     "read_json_or",
     "reap_stale_tmp_packs",
+    "running_package_dir",
     "sandboxed_argv_async",
     "scrub_outbound",
     "stricter_sandbox_mode",

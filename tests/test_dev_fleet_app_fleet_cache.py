@@ -554,17 +554,24 @@ async def test_sync_builds_and_stages_under_one_lock_holder(monkeypatch, tmp_pat
     # step's very existence contingent on the pulled revision already carrying
     # build_and_stage, turning an older target into an ImportError that fails the
     # whole Pull+Build. The repo to build is passed as an argument instead.
-    assert argvs[stage_i][0] == sys.executable
-    assert str(repo) in argvs[stage_i], "the target repo must be passed explicitly"
-    # The build+stage child reads its args positionally: sys.argv[1]=repo,
-    # sys.argv[2]=npm, sys.argv[3]=git. Both binaries are the trusted _trusted_bin
-    # paths (stubbed here to /usr/bin/<name>), passed through explicitly rather
-    # than re-resolved in the child. The git path is a later addition (the
-    # read-only build-source fingerprint), so npm is now the
+    stage = argvs[stage_i]
+    assert stage[0] == sys.executable
+    # The SDK's build argv runs that interpreter with -P, so the working directory
+    # never shadows the kiro_crew the child imports.
+    program_at = stage.index("-c") + 1
+    assert "-P" in stage[:program_at]
+    assert "build_and_stage" in stage[program_at]
+    # The build+stage child reads its args positionally after the program:
+    # sys.argv[1]=repo, sys.argv[2]=npm, sys.argv[3]=git. Both binaries are the
+    # trusted _trusted_bin paths (stubbed here to /usr/bin/<name>), passed through
+    # explicitly rather than re-resolved in the child. The git path is a later
+    # addition (the read-only build-source fingerprint), so npm is now the
     # second-to-last arg and git the last -- assert each trusted path reaches the
     # spawn at the position its child consumes, not merely that one is last.
-    assert argvs[stage_i][4].endswith("npm"), "the trusted npm path is passed through (argv[2])"
-    assert argvs[stage_i][5].endswith("git"), "the trusted git path is passed through (argv[3])"
+    assert stage[program_at + 1] == str(repo), "the target repo must be passed explicitly"
+    assert stage[program_at + 2].endswith("npm"), "the trusted npm path is passed through (argv[2])"
+    assert stage[program_at + 3].endswith("git"), "the trusted git path is passed through (argv[3])"
+    assert len(stage) == program_at + 4
     assert not any(
         a[1:] == ["run", "build", "--prefix", "website"] for a in argvs
     ), "a separate unlocked npm build step would reintroduce the race"

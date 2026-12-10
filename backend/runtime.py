@@ -29,6 +29,7 @@ from ._host import (
     find_node_tool,
     git_hook_disable_args,
     git_hook_disable_args_async,
+    isolated_python_argv,
     kill_and_reap,
     node_bin_dirs,
     sandboxed_argv_async,
@@ -171,8 +172,11 @@ def _find_cli() -> list[str]:
     keeps running, the confirmed "Stopped but still up" bug). The package
     ``__main__`` also performs the SSL-cert / UTF-8-console setup that must run
     before ``kiro_crew.cli`` is imported, so it is the only correct ``-m`` entry.
+
+    The argv is the backend SDK's ``isolated_python_argv``, the one the gateway gives its
+    own CLI children, so ``-s`` is added exactly where theirs get it.
     """
-    return platform_compat.isolated_python_argv("-P", "-m", "kiro_crew")
+    return isolated_python_argv("-P", "-m", "kiro_crew")
 
 
 # Git hardening injected as ENVIRONMENT (same precedence as `git -c`, which
@@ -338,6 +342,10 @@ else:
 _TRUSTED_PATH = os.pathsep.join(_TRUSTED_BIN_DIRS)
 _TRUSTED_BIN_CACHE: dict[str, str | None] = {}
 _BUILD_PATH_CACHE: str | None = None
+#: Set by :func:`_invalidate_toolchain_cache`: the next :func:`_build_path` has the Node
+#: search walk again (``node_bin_dirs(refresh=True)``) instead of answering from the
+#: result the process kept.
+_NODE_DIRS_STALE = False
 
 
 def _build_path() -> str:
@@ -353,9 +361,13 @@ def _build_path() -> str:
     resolver is ``lru_cache``d and this is a pure in-memory read, which is why
     :func:`_build_env` can stay synchronous.
     """
-    global _BUILD_PATH_CACHE
+    global _BUILD_PATH_CACHE, _NODE_DIRS_STALE
     if _BUILD_PATH_CACHE is None:
-        _BUILD_PATH_CACHE = os.pathsep.join([*node_bin_dirs(), _TRUSTED_PATH])
+        refresh = _NODE_DIRS_STALE
+        dirs = node_bin_dirs(refresh=True) if refresh else node_bin_dirs()
+        if refresh:
+            _NODE_DIRS_STALE = False
+        _BUILD_PATH_CACHE = os.pathsep.join([*dirs, _TRUSTED_PATH])
     return _BUILD_PATH_CACHE
 
 
@@ -384,14 +396,14 @@ def _invalidate_toolchain_cache() -> None:
     without dropping both caches a long-lived gateway would keep serving the same
     error after the user had already fixed the host. Called only from the
     not-found path, so a working resolution is never discarded.
-    """
-    global _BUILD_PATH_CACHE
-    _BUILD_PATH_CACHE = None
-    # The backend SDK's ``node_bin_dirs`` answers from the gateway's memoized resolver
-    # and offers no way to drop that memo, so this one clear still reaches it directly.
-    from kiro_crew.env import node_bin_dirs as memoized_node_bin_dirs
 
-    memoized_node_bin_dirs.cache_clear()
+    The walk itself waits for the next :func:`_build_path`, which the retry resolves
+    off the event loop: walking here would search before the user ran the remedy, keep
+    that answer, and fail the retry the banner promises.
+    """
+    global _BUILD_PATH_CACHE, _NODE_DIRS_STALE
+    _BUILD_PATH_CACHE = None
+    _NODE_DIRS_STALE = True
 
 
 # Upper bound on a propagated "sandbox unavailable" message. Wide enough to

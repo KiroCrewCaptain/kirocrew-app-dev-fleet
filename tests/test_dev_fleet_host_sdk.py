@@ -106,10 +106,59 @@ def test_the_hook_scans_take_the_git_keyword():
     """``git=`` (level 70) is the keyword both scans pass, the git the real call runs."""
     from kiro_crew.apps import backend_sdk
 
-    assert set(_host.SDK_KEYWORD_LEVELS) == {"git"}
+    assert set(_host.SDK_KEYWORD_LEVELS) == {"git", "refresh"}
     for name in ("git_hook_disable_args", "git_hook_disable_args_async"):
         param = inspect.signature(getattr(backend_sdk, name)).parameters["git"]
         assert param.kind is inspect.Parameter.KEYWORD_ONLY, name
+
+
+def test_the_node_search_takes_the_refresh_keyword():
+    """``refresh=`` (level 72) is the keyword the toolchain's invalidation passes. The
+    SDK's own table leaves it out, as it does ``git``, so it is stated here."""
+    from kiro_crew.apps import backend_sdk
+
+    param = inspect.signature(backend_sdk.node_bin_dirs).parameters["refresh"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert "refresh" not in backend_sdk._KEYWORD_LEVELS
+
+
+def test_the_install_reads_are_the_sdks():
+    """Which package runs, the frontend build argv and the CLI argv are the SDK's.
+
+    No backend module imports the ``kiro_crew`` package itself, its Node search or
+    its frontend module, or hands a child a program that imports the frontend.
+    """
+    from kiro_crew.apps import backend_sdk
+
+    from backend import fleet_state, live_service, repository, runtime, worktree_ops_sync
+
+    for module in (fleet_state, live_service, repository):
+        assert module.running_package_dir is backend_sdk.running_package_dir, module.__name__
+    assert worktree_ops_sync.frontend_build_argv is backend_sdk.frontend_build_argv
+    assert runtime.isolated_python_argv is backend_sdk.isolated_python_argv
+    assert runtime.node_bin_dirs is backend_sdk.node_bin_dirs
+    for path in sorted(BACKEND.glob("*.py")):
+        for node in ast.walk(_tree(path)):
+            if isinstance(node, ast.Import):
+                names = {alias.name for alias in node.names}
+                assert not names & {"kiro_crew", "kiro_crew.env", "kiro_crew.frontend"}, path
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert node.module not in ("kiro_crew.env", "kiro_crew.frontend"), path
+                if node.module == "kiro_crew":
+                    assert not {"env", "frontend"} & {a.name for a in node.names}, path
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert "kiro_crew.frontend" not in node.value, path
+
+
+def test_the_checkout_layout_is_the_running_packages():
+    """A managed checkout's package folder is named after the running package's own."""
+    from kiro_crew.apps import backend_sdk
+
+    from backend import repository
+
+    name = backend_sdk.running_package_dir().name
+    assert repository._package_dir_name() == name
+    assert repository._checkout_static_dist("/c") == Path("/c", "src", name, "static", "dist")
 
 
 def test_each_name_is_the_gateways_own_object():
