@@ -1,19 +1,18 @@
-"""Dev Fleet's reads of pod state through the ``kirocrew pod`` CLI.
+"""Dev Fleet's calls of the ``kirocrew pod`` CLI.
 
 Pods belong to Kiro Crew, and the CLI is their public interface. This module runs it
 as Dev Fleet's own child, through ``runtime._run_cmd`` (the backend SDK's sandboxed
-spawn, the path ``pod up`` and ``pod status`` already took), and parses the JSON it
-prints. Each call is one CLI process, so a reader that runs on every fleet refresh asks
-for everything it needs in one call.
+spawn), and parses what it prints. Each call is one CLI process, so a reader that runs
+on every fleet refresh asks for everything it needs in one call.
 
 A failed call raises :class:`PodCliError`: a non-zero exit, whose ``pod: <msg>``
 refusal is kept, redacted; output that is not JSON; or JSON of another shape. A caller
 never reads a failed call as "no pods".
 
-Nothing here runs ``pod status``. On Windows every ``pod status --json`` process
-creates and deletes one scheduled task, because its backend probe is remembered per
-process only, so a refresh that asked it once per worktree would create a task per
-worktree on every poll.
+:func:`status` runs ``pod status``, and only a user action may call it. On Windows
+every ``pod status --json`` process creates and deletes one scheduled task, because its
+backend probe is remembered per process only, so a refresh that asked it once per
+worktree would create a task per worktree on every poll.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from . import repository, runtime
+from . import _vendored, repository, runtime
 
 #: How long one listing may run: a health probe per running pod, and the CLI's start.
 _LIST_TIMEOUT_SECS = 30
@@ -61,8 +60,13 @@ def pod_env() -> dict:
     return {**runtime._build_env(), "KIROCREW_POD_REPO": repository._repo()}
 
 
-async def run_json(args: list[str], *, timeout: int) -> Any:
-    """``kirocrew pod <args>``'s parsed JSON output, or :class:`PodCliError`."""
+def is_pod_name(name: str) -> bool:
+    """Whether the pod CLI takes *name*: for any other name no pod exists, and it refuses."""
+    return _vendored.POD_NAME_RE.match(name) is not None
+
+
+async def run(args: list[str], *, timeout: int) -> str:
+    """``kirocrew pod <args>``'s standard output, or :class:`PodCliError`."""
     await runtime._warm_build_path()
     rc, stdout, stderr = await runtime._run_cmd(
         runtime._find_cli() + ["pod", *args],
@@ -74,10 +78,28 @@ async def run_json(args: list[str], *, timeout: int) -> Any:
         detail = runtime._redact((stderr or stdout or "").strip())
         # A spawn that never ran, or ran past its timeout, comes back as -1.
         raise PodCliError(detail or f"pod {args[0]} exited {rc}", refused=rc > 0)
+    return stdout
+
+
+async def run_json(args: list[str], *, timeout: int) -> Any:
+    """``kirocrew pod <args>``'s parsed JSON output, or :class:`PodCliError`."""
+    stdout = await run(args, timeout=timeout)
     try:
         return json.loads(stdout)
     except ValueError as exc:
         raise PodCliError(f"pod {args[0]} returned unparseable JSON") from exc
+
+
+async def status(name: str) -> dict[str, Any]:
+    """``pod status <name> --json``, for a user action only; a backend it cannot ask raises."""
+    doc = await run_json(["status", name, "--json"], timeout=_LIST_TIMEOUT_SECS)
+    if not (
+        isinstance(doc, dict)
+        and isinstance(doc.get("backend_present"), bool)
+        and doc.get("status") in ("up", "down")
+    ):
+        raise PodCliError("pod status returned an unexpected shape")
+    return doc
 
 
 def _named_rows(value: object, what: str) -> list[dict[str, Any]]:

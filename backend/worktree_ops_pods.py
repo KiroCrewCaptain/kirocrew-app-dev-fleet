@@ -13,10 +13,11 @@ import asyncio
 import base64
 import functools
 import json
+import os
 from pathlib import Path
 from typing import Any, TypeGuard
 
-from . import fleet_state, live, pod_trust, repository, runtime
+from . import fleet_state, live, pod_cli, pod_trust, repository, runtime
 from ._host import IS_WINDOWS, read_bytes_nofollow, sandboxed_argv_async
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
@@ -108,7 +109,7 @@ async def _pod_checkout_guard(name: str) -> str | None:
         # cannot attribute; acting on it would stop/expose another repo's
         # gateway. Fail closed on active or unverifiable.
         try:
-            active = await loop.run_in_executor(blocking_executor(), runtime.rt.active_names, cfg)
+            active = (await pod_cli.listing()).pods
         except Exception as exc:  # noqa: BLE001
             return f"cannot verify active pods: {runtime._redact(str(exc))}"
         if name in active:
@@ -390,7 +391,15 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
     # `pod up` runs the provision chain (npm ci + vite) when asked to.
     await runtime._warm_build_path()
     cfg = runtime._load_cfg()
+    target, ferr = await repository._find_worktree(name)
+    if target is None:
+        return {"ok": False, "error": ferr or f"unknown worktree: {name!r}"}
+    expected_checkout = target["path"]
+    # `pod up --checkout` pins and boots this path under the lock; the handle names it back.
+    checkout = await asyncio.to_thread(os.path.realpath, expected_checkout)
     cmd = runtime._find_cli() + ["pod", verb, name, "--json", *(extra or [])]
+    if verb == "up":
+        cmd += ["--checkout", checkout]
     # A sandboxed child has its own user namespace, which the pod refuses to
     # certify as the local owner. Let the gateway mint only when it has config;
     # otherwise the CLI owns the whole operation (including Windows pods).
@@ -399,45 +408,39 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
     # backend, boot with --no-token and leave the token to the gateway's
     # owner-only POST /api/apps/dev-fleet/pod-token (the Open button).
     mint_here = not live.running_in_backend()
-    expected_checkout = ""
-    if cfg is not None:
-        target, ferr = await repository._find_worktree(name)
-        if target is None:
-            return {"ok": False, "error": ferr or f"unknown worktree: {name!r}"}
-        expected_checkout = target["path"]
-        # Pin the checkout the trust gate just checked, so the CLI boots that one:
-        # with no pin it would resolve the name through `git worktree list`, where
-        # another worktree's branch can claim the same name.
-        pin_error = await pod_trust.pin_checked_checkout(cfg, name, expected_checkout)
-        if pin_error:
-            return {"ok": False, "error": runtime._redact(pin_error)}
-        # `pod restart` never mints, so it takes no --no-token.
-        if verb == "up":
-            cmd.append("--no-token")
+    # `pod restart` never mints, so it takes no --no-token.
+    if cfg is not None and verb == "up":
+        cmd.append("--no-token")
     rc, stdout, stderr = await runtime._run_cmd(
         cmd, cwd=repository._repo(), env=_pod_env(), timeout=180
     )
     if rc != 0:
         return {"ok": False, "error": runtime._redact(stderr or stdout)}
+    try:
+        handle = json.loads(stdout)
+    except ValueError:
+        handle = None
+    booted = handle.get("checkout") if isinstance(handle, dict) else None
+    # `pod restart` names the pin it booted, which an older pin may spell another way.
+    if not isinstance(booted, str) or not (
+        booted == checkout
+        or (verb != "up" and await asyncio.to_thread(_same_checkout_or_false, booted, checkout))
+    ):
+        return await _refuse_another_checkout(name, checkout, booted)
     # Post-start verification (symmetry with _pod_down): rc==0 is not proof the
     # pod is up. Confirm the unit is actually active, else fail closed rather
     # than flash a false "started" — the same false-success class as a false
     # "stopped", in the opposite direction.
-    if runtime._POD_AVAILABLE and cfg:
+    if runtime._POD_AVAILABLE:
         try:
-            loop = asyncio.get_running_loop()
-            active = await loop.run_in_executor(blocking_executor(), runtime.rt.active_names, cfg)
-            if name not in active:
-                return {"ok": False, "error": "pod not active after start"}
+            active = (await pod_cli.listing()).pods
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
                 "error": f"cannot verify pod start: {runtime._redact(str(exc))}",
             }
-    try:
-        handle = json.loads(stdout)
-    except ValueError:
-        handle = {"output": stdout}
+        if name not in active:
+            return {"ok": False, "error": "pod not active after start"}
     # Use the same config that selects --no-token, so boot and mint cannot
     # disagree about which process supplies the credential.
     if cfg is not None and mint_here:
@@ -453,6 +456,32 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
         handle.update(_token_windows(handle["token"]))
     handle["ok"] = True
     return handle
+
+
+def _same_checkout_or_false(pinned: str, path: str) -> bool:
+    """:func:`_same_checkout`, with a path that cannot be resolved read as another one."""
+    try:
+        return _same_checkout(pinned, path)
+    except OSError:
+        return False
+
+
+async def _refuse_another_checkout(name: str, checkout: str, booted: object) -> dict:
+    """Refuse a pod that did not boot *checkout*, stopping it only while its pin names it."""
+    try:
+        await pod_cli.run(
+            ["down", name, "--expect-checkout", checkout], timeout=_POD_DOWN_TIMEOUT_SECS
+        )
+        stopped = "it was stopped"
+    except pod_cli.PodCliError as exc:
+        stopped = f"it was not stopped: {exc}"
+    return {
+        "ok": False,
+        "error": runtime._redact(
+            f"refusing: pod {name!r} did not report booting {checkout!r} "
+            f"(it named {booted!r}); {stopped}"
+        ),
+    }
 
 
 async def _pod_down(name: str) -> dict:
@@ -473,20 +502,16 @@ async def _pod_down(name: str) -> dict:
         # can still fail or time out). Re-check the live unit state and fail CLOSED
         # if the pod is still active -- mirrors the post-shutdown recheck in
         # _worktree_remove so "Stopped" is never reported for a pod still running.
-        cfg = runtime._load_cfg()
-        if runtime._POD_AVAILABLE and cfg:
+        if runtime._POD_AVAILABLE:
             try:
-                loop = asyncio.get_running_loop()
-                active = await loop.run_in_executor(
-                    blocking_executor(), runtime.rt.active_names, cfg
-                )
-                if name in active:
-                    return {"ok": False, "error": "pod still active after shutdown"}
+                active = (await pod_cli.listing()).pods
             except Exception as exc:  # noqa: BLE001
                 return {
                     "ok": False,
                     "error": f"cannot verify pod shutdown: {runtime._redact(str(exc))}",
                 }
+            if name in active:
+                return {"ok": False, "error": "pod still active after shutdown"}
         return {"ok": True, "error": None}
 
     recorded, rerr = await repository._find_retained_worktree_path(name)
@@ -637,12 +662,15 @@ async def _pod_logs(name: str, n: int = 120) -> dict:
     guard = await _pod_checkout_guard(name)
     if guard:
         return {"ok": False, "error": guard}
-    cfg = runtime._load_cfg()
-    if cfg is None:
-        return {"ok": False, "error": "PodConfig unavailable"}
-    loop = asyncio.get_running_loop()
-    raw = await loop.run_in_executor(blocking_executor(), runtime.rt.recent_journal, cfg, name, n)
-    return {"ok": True, "logs": runtime._redact(raw)}
+    if not pod_cli.is_pod_name(name):
+        return {"ok": True, "logs": ""}  # no pod can have logged under it
+    try:
+        doc = await pod_cli.run_json(["logs", name, "--json", "-n", str(n)], timeout=30)
+    except pod_cli.PodCliError as exc:
+        return {"ok": False, "error": str(exc)}
+    if not isinstance(doc, dict) or not isinstance(doc.get("log"), str):
+        return {"ok": False, "error": "pod logs returned an unexpected shape"}
+    return {"ok": True, "logs": runtime._redact(doc["log"])}
 
 
 async def _pod_status(name: str) -> dict:
@@ -657,19 +685,10 @@ async def _pod_status(name: str) -> dict:
     guard = await _pod_checkout_guard(name)
     if guard:
         return {"ok": False, "error": guard}
-    await runtime._warm_build_path()
-    rc, stdout, stderr = await runtime._run_cmd(
-        runtime._find_cli() + ["pod", "status", name, "--json"],
-        cwd=repository._repo(),
-        env=_pod_env(),
-        timeout=30,
-    )
-    if rc != 0:
-        return {"ok": False, "error": runtime._redact(stderr or stdout)}
     try:
-        parsed = json.loads(stdout)
-    except ValueError:
-        return {"ok": False, "error": "pod status returned unparseable JSON"}
+        parsed = await pod_cli.run_json(["status", name, "--json"], timeout=30)
+    except pod_cli.PodCliError as exc:
+        return {"ok": False, "error": str(exc)}
     if not isinstance(parsed, dict):
         return {"ok": False, "error": "pod status returned an unexpected shape"}
     return {"ok": True, **parsed}
@@ -688,19 +707,10 @@ async def _pod_ls() -> dict:
     and inside ``_pod_checkout_guard``'s discovery chain), so the agent surface
     catches it once at the handler instead of each helper catching its own branch.
     """
-    await runtime._warm_build_path()
-    rc, stdout, stderr = await runtime._run_cmd(
-        runtime._find_cli() + ["pod", "ls", "--json"],
-        cwd=repository._repo(),
-        env=_pod_env(),
-        timeout=30,
-    )
-    if rc != 0:
-        return {"ok": False, "error": runtime._redact(stderr or stdout)}
     try:
-        parsed = json.loads(stdout)
-    except ValueError:
-        return {"ok": False, "error": "pod ls returned unparseable JSON"}
+        parsed = await pod_cli.run_json(["ls", "--json"], timeout=30)
+    except pod_cli.PodCliError as exc:
+        return {"ok": False, "error": str(exc)}
     if not isinstance(parsed, list):
         return {"ok": False, "error": "pod ls returned an unexpected shape"}
     return {"ok": True, "pods": parsed}

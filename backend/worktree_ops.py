@@ -816,7 +816,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _pod_up_locked,
         _read_pin_strict,
         _reclaim_pod_locked,
+        _refuse_another_checkout,
         _same_checkout,
+        _same_checkout_or_false,
         _token_windows,
     )
     from .worktree_ops_removal import (  # noqa: F401

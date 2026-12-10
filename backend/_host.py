@@ -40,8 +40,8 @@ SDK = "kiro_crew.apps.backend_sdk"
 
 #: The App Kit seam level that publishes every name in :data:`SDK_NAMES`, every
 #: keyword in :data:`SDK_KEYWORD_LEVELS` and every pod CLI form in :data:`CLI_LEVELS`.
-#: The newest is ``pod ls --json --orphans`` (level 73); below it the install's own
-#: package folder and frontend build argv (``running_package_dir``,
+#: The newest are ``pod ls --json --orphans`` and ``pod up --checkout`` (73); below them the
+#: install's own package folder and frontend build argv (``running_package_dir``,
 #: ``frontend_build_argv``) and the ``refresh=`` keyword of ``node_bin_dirs`` (72), the ``git=``
 #: keyword of the git hook-name scans (70), the install's own sandbox tier
 #: (``INSTALL_SANDBOX_MODE``, 69), the app's own thread pool (``blocking_pool``, 68), the
@@ -64,7 +64,8 @@ SDK_KEYWORD_LEVELS: dict[str, int] = {"git": 70, "refresh": 72}
 #: level of each. A gateway older than that answers argparse's exit 2, so the level is
 #: how this app says it needs them; the SDK's tables name no CLI flag, so they are
 #: stated here, as the keywords above are.
-CLI_LEVELS: dict[str, int] = {"pod ls --json --orphans": 73}
+#: ``backend_present`` in ``pod status --json``, which removal reads, is level 73 too.
+CLI_LEVELS: dict[str, int] = {"pod ls --json --orphans": 73, "pod up --checkout": 73}
 
 #: The name the gateway knows this app by, which its audit rows are attributed to.
 APP_NAME = "dev-fleet"

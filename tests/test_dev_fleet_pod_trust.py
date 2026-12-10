@@ -9,6 +9,7 @@ new, so it runs red on a base without the gate.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from pathlib import Path
@@ -51,9 +52,10 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "_find_cli", lambda: ["kirocrew"])
     monkeypatch.setattr(runtime, "_load_cfg", lambda: None)
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", False)
-    cli = AsyncMock(return_value=(0, '{"port": 9999}', ""))
+    real = os.path.realpath(wt)
+    cli = AsyncMock(return_value=(0, json.dumps({"port": 9999, "checkout": real}), ""))
     monkeypatch.setattr(runtime, "_run_cmd", cli)
-    return {"home": home, "main": main, "wt": wt, "cli": cli}
+    return {"home": home, "main": main, "wt": wt, "real": real, "cli": cli}
 
 
 def _grant(home: Path) -> None:
@@ -82,7 +84,8 @@ async def test_a_checkout_the_owner_set_still_starts(fleet, monkeypatch):
     # dev_fleet.repo_path or KIROCREW_DEVFLEET_REPO named it.
     monkeypatch.setattr(repository, "MAIN_REPO_INFERRED", False)
 
-    assert await worktree_ops._pod_up("wt") == {"ok": True, "port": 9999}
+    started = await worktree_ops._pod_up("wt")
+    assert started == {"ok": True, "port": 9999, "checkout": fleet["real"]}
     fleet["cli"].assert_awaited_once()
 
 
@@ -141,19 +144,18 @@ def test_the_record_directory_is_created_owner_only(fleet):
 @pytest.mark.asyncio
 async def test_the_start_pins_the_checkout_it_checked(fleet, monkeypatch):
     """With no pin the CLI resolves the name through git, where another worktree's
-    branch can answer to it, so the start pins the checked path first."""
+    branch can answer to it, so the start hands the CLI the checked path, resolved,
+    to pin and boot under the pod's lock. Nothing pins it in process."""
     from backend import live
 
-    pinned: list[tuple[str, str]] = []
     monkeypatch.setattr(repository, "MAIN_REPO_INFERRED", False)
     monkeypatch.setattr(runtime, "_load_cfg", lambda: object())
     monkeypatch.setattr(live, "running_in_backend", lambda: True)
-    monkeypatch.setattr(
-        runtime.rt, "pin_checkout", lambda cfg, name, path: pinned.append((name, str(path)))
-    )
+    monkeypatch.setattr(runtime.rt, "pin_checkout", lambda *_a: pytest.fail("pinned here"))
 
     assert (await worktree_ops._pod_up("wt"))["ok"] is True
-    assert pinned == [("wt", str(fleet["wt"]))]
+    argv = fleet["cli"].await_args.args[0]
+    assert argv[argv.index("--checkout") + 1] == fleet["real"]
     fleet["cli"].assert_awaited_once()
 
 

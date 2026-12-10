@@ -8,11 +8,14 @@ refusals for the live and the running checkout.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from dev_fleet_pod_cli_helpers import _pod_cli_reads_the_runtime  # noqa: F401 - fixture
 from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
@@ -157,6 +160,11 @@ def test_auto_prune_cfg_truthy_nonbool_stays_disabled():
         assert enabled is False, f"{bad!r} must not enable auto-prune"
 
 
+#: What ``pod up --checkout`` names back for the stub worktree: the path it pinned.
+_CHECKOUT = os.path.realpath("/repo/kirocrew-wt-x")
+_UP = json.dumps({"checkout": _CHECKOUT})
+
+
 @pytest.mark.asyncio
 async def test_pod_up_fails_closed_when_not_active():
     """rc==0 but the unit is not active -> fail closed (no false 'started')."""
@@ -164,7 +172,7 @@ async def test_pod_up_fails_closed_when_not_active():
         patch.object(
             worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
         ),
-        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "{}", "")),
+        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, _UP, "")),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(
             repository_mod,
@@ -188,7 +196,8 @@ async def test_pod_up_ok_when_active():
     child, whose foreign namespace the pod refuses to certify), so the child is
     launched with --no-token and the handle's token is the gateway's mint.
     """
-    run_cmd = AsyncMock(return_value=(0, '{"port": 7999, "token": ""}', ""))
+    handle = {"checkout": _CHECKOUT, "port": 7999, "token": ""}
+    run_cmd = AsyncMock(return_value=(0, json.dumps(handle), ""))
     with (
         patch.object(
             worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
