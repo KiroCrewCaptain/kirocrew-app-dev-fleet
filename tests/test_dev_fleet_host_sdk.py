@@ -116,9 +116,31 @@ def test_every_sdk_name_is_published_at_the_required_level():
     for keyword, level in _host.SDK_KEYWORD_LEVELS.items():
         assert level <= _host.REQUIRED_SDK_LEVEL, keyword
         assert backend_sdk._KEYWORD_LEVELS.get(keyword, level) == level, keyword
+    for form, level in _host.CLI_LEVELS.items():
+        assert level <= _host.REQUIRED_SDK_LEVEL, form
     published = [levels.get(n, default) for n in _host.SDK_NAMES]
-    assert max(published + list(_host.SDK_KEYWORD_LEVELS.values())) == _host.REQUIRED_SDK_LEVEL
+    stated = [*_host.SDK_KEYWORD_LEVELS.values(), *_host.CLI_LEVELS.values()]
+    assert max(published + stated) == _host.REQUIRED_SDK_LEVEL
     assert backend_sdk.SDK_LEVEL >= _host.REQUIRED_SDK_LEVEL
+
+
+def test_each_pod_cli_form_parses_at_the_pin():
+    """Each ``kirocrew pod`` form the app runs is one the pinned CLI accepts.
+
+    The level says when a form was published; this says the pin really has it, so a
+    flag renamed or dropped in Kiro Crew fails here instead of as argparse's exit 2
+    on every fleet refresh.
+    """
+    import argparse
+
+    from kiro_crew import cli_parser_admin
+
+    parser = argparse.ArgumentParser()
+    cli_parser_admin.register_pod_parser(parser.add_subparsers(dest="command"))
+    for form in _host.CLI_LEVELS:
+        args = parser.parse_args(form.split())
+        assert args.command == "pod", form
+        assert all(getattr(args, flag[2:]) is True for flag in form.split() if flag.startswith("--"))
 
 
 def test_the_hook_scans_take_the_git_keyword():

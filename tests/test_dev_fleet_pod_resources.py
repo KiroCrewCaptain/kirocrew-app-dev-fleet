@@ -1,9 +1,11 @@
 """Unit tests for the Dev Fleet per-pod system-resource probe.
 
 Everything is injected: no real ``systemctl``, no real ``du``, no network, and
-no writes. ``rt`` (the pod runtime) is replaced with a ``SimpleNamespace`` and
-``subprocess.run`` is stubbed, so these run identically on any platform and
-exercise the parse / CPU-delta / TTL-cache / absent-off-Linux contracts.
+no writes. ``rt`` (the pod runtime, still the probe's ``systemctl``) is replaced with
+a ``SimpleNamespace`` and ``subprocess.run`` is stubbed, so these run identically on
+any platform and exercise the parse / CPU-delta / TTL-cache / absent-off-Linux
+contracts. Unit names and pod homes come from the ``pod ls --json`` rows the fleet
+build hands in, so they are given here as plain values.
 """
 
 from __future__ import annotations
@@ -16,12 +18,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from backend import fleet_state, runtime
+from backend import fleet_state, pod_cli, runtime
 
-# Pod HOME values are opaque (``rt.pod_home`` is stubbed), but built from the
-# temp dir so no path in this file is impossible on Windows.
+# Pod HOME values are opaque (the listing's ``home``), but built from the temp dir
+# so no path in this file is impossible on Windows.
 _TMP = tempfile.gettempdir()
-_HOME_MISSING = os.path.join(_TMP, "kc-nonexistent-pod-home")
 _HOME_ALPHA = os.path.join(_TMP, "kc-pods", "alpha")
 
 # Canned ``systemctl --user show`` dump; the probe matches blocks to units by
@@ -47,10 +48,9 @@ CPUAccounting=no
 """
 
 
-@pytest.fixture
-def _cfg():
-    """A stand-in PodConfig: only pod_unit/pod_home reach it via ``rt``."""
-    return SimpleNamespace(unit_prefix="kirocrew-pod")
+def _units(*names: str) -> dict[str, str]:
+    """Running pod name -> its unit, as the ``pod ls --json`` rows name it."""
+    return {name: f"kirocrew-pod@{name}.service" for name in names}
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +63,7 @@ def _reset_module_state():
     fleet_state._POD_HOME_SIZE_CACHE.clear()
 
 
-def _stub_rt(monkeypatch, *, show_stdout="", show_exc=None, home=_HOME_MISSING):
+def _stub_rt(monkeypatch, *, show_stdout="", show_exc=None):
     """Install an ``rt`` whose systemctl returns *show_stdout* (or raises)."""
 
     def _systemctl(*args, **kw):
@@ -71,12 +71,7 @@ def _stub_rt(monkeypatch, *, show_stdout="", show_exc=None, home=_HOME_MISSING):
             raise show_exc
         return SimpleNamespace(returncode=0, stdout=show_stdout, stderr="")
 
-    ns = SimpleNamespace(
-        pod_unit=lambda cfg, name: f"{cfg.unit_prefix}@{name}.service",
-        pod_home=lambda cfg, name: home,
-        systemctl=_systemctl,
-        orphan_homes=lambda cfg: [],
-    )
+    ns = SimpleNamespace(systemctl=_systemctl)
     monkeypatch.setattr(runtime, "rt", ns, raising=False)
     return ns
 
@@ -108,7 +103,7 @@ def test_coerce_uint_rejects_sentinels():
     assert fleet_state._coerce_uint("652242944") == 652242944
 
 
-def test_a_short_record_list_never_misattributes(monkeypatch, _cfg):
+def test_a_short_record_list_never_misattributes(monkeypatch):
     """Records are matched by unit Id, never by position.
 
     A unit systemd does not know emits no block, so positional pairing would
@@ -122,7 +117,7 @@ def test_a_short_record_list_never_misattributes(monkeypatch, _cfg):
         "MemoryAccounting=yes\nCPUAccounting=no\n"
     )
     _stub_rt(monkeypatch, show_stdout=dump)
-    out = fleet_state._pod_resources_sync(_cfg, ["alpha", "beta", "gamma"])
+    out = fleet_state._pod_resources_sync(_units("alpha", "beta", "gamma"))
     # beta was unknown to systemd -> absent, not filled with gamma's block.
     assert "beta" not in out
     assert out["alpha"]["mem_current"] == 100
@@ -130,7 +125,7 @@ def test_a_short_record_list_never_misattributes(monkeypatch, _cfg):
     assert out["gamma"]["tasks"] == 3
 
 
-def test_home_size_cache_drops_pods_that_stopped(monkeypatch, _cfg):
+def test_home_size_cache_drops_pods_that_stopped(monkeypatch):
     """A worktree evicted mid-TTL must stop contributing its cached size.
 
     The cache is pruned against the same liveness signal as the CPU samples, so
@@ -139,14 +134,14 @@ def test_home_size_cache_drops_pods_that_stopped(monkeypatch, _cfg):
     _stub_rt(monkeypatch, show_stdout=_CANNED_TWO_PODS)
     fleet_state._POD_HOME_SIZE_CACHE[_UNIT_A] = (1.0, 111)
     fleet_state._POD_HOME_SIZE_CACHE["kirocrew-pod@evicted.service"] = (1.0, 999)
-    fleet_state._pod_resources_sync(_cfg, ["alpha", "beta"])
+    fleet_state._pod_resources_sync(_units("alpha", "beta"))
     assert _UNIT_A in fleet_state._POD_HOME_SIZE_CACHE
     assert "kirocrew-pod@evicted.service" not in fleet_state._POD_HOME_SIZE_CACHE
     assert fleet_state._coerce_uint("0") == 0
 
 
 # _pod_resources_sync: parse canned output, accounting-off, missing prop
-def test_resources_parse_two_pods(monkeypatch, _cfg):
+def test_resources_parse_two_pods(monkeypatch):
     _stub_rt(monkeypatch, show_stdout=_CANNED_TWO_PODS)
     # Avoid the du path: home size is None for a nonexistent tree.
     monkeypatch.setattr(
@@ -154,7 +149,7 @@ def test_resources_parse_two_pods(monkeypatch, _cfg):
         "run",
         MagicMock(return_value=SimpleNamespace(returncode=1, stdout="", stderr="")),
     )
-    out = fleet_state._pod_resources_sync(_cfg, ["alpha", "beta"])
+    out = fleet_state._pod_resources_sync(_units("alpha", "beta"))
 
     a = out["alpha"]
     assert a["mem_current"] == 652242944
@@ -172,7 +167,7 @@ def test_resources_parse_two_pods(monkeypatch, _cfg):
     assert b["tasks"] == 3
 
 
-def test_resources_empty_running_set_short_circuits(monkeypatch, _cfg):
+def test_resources_empty_running_set_short_circuits(monkeypatch):
     ns = _stub_rt(monkeypatch, show_stdout="SHOULD-NOT-BE-CALLED")
     called = {"n": 0}
 
@@ -181,7 +176,7 @@ def test_resources_empty_running_set_short_circuits(monkeypatch, _cfg):
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     ns.systemctl = _tracking
-    assert fleet_state._pod_resources_sync(_cfg, []) == {}
+    assert fleet_state._pod_resources_sync({}) == {}
     assert called["n"] == 0  # no subprocess spawned when nothing is running
 
 
@@ -234,7 +229,7 @@ def test_cpu_percent_null_across_a_fast_restart():
     assert fleet_state._cpu_percent(unit, same, 104.0) == 50.0
 
 
-def test_empty_running_set_clears_stale_caches(monkeypatch, _cfg):
+def test_empty_running_set_clears_stale_caches(monkeypatch):
     """No pods running is liveness information, not a reason to skip pruning.
 
     Otherwise a stale home size keeps feeding the fleet total and a stale CPU
@@ -243,22 +238,21 @@ def test_empty_running_set_clears_stale_caches(monkeypatch, _cfg):
     _stub_rt(monkeypatch, show_stdout="")
     fleet_state._POD_CPU_SAMPLES["kirocrew-pod@gone.service"] = (1.0, 5, "aaa")
     fleet_state._POD_HOME_SIZE_CACHE["kirocrew-pod@gone.service"] = (1.0, 999)
-    assert fleet_state._pod_resources_sync(_cfg, []) == {}
+    assert fleet_state._pod_resources_sync({}) == {}
     assert fleet_state._POD_CPU_SAMPLES == {}
     assert fleet_state._POD_HOME_SIZE_CACHE == {}
 
 
 # Non-Linux / failed probe -> absent fields, never zeros
-def test_probe_failure_yields_empty(monkeypatch, _cfg):
+def test_probe_failure_yields_empty(monkeypatch):
     # rt.systemctl raising (require_systemd off Linux, or any error) -> {}.
     _stub_rt(monkeypatch, show_exc=RuntimeError("systemctl unavailable off Linux"))
-    assert fleet_state._pod_resources_sync(_cfg, ["alpha"]) == {}
+    assert fleet_state._pod_resources_sync(_units("alpha")) == {}
 
 
 # Home-size cache is not recomputed within its TTL
 @pytest.mark.asyncio
-async def test_home_size_cached_within_ttl(monkeypatch, _cfg):
-    _stub_rt(monkeypatch, home=_HOME_ALPHA)
+async def test_home_size_cached_within_ttl(monkeypatch):
     calls = {"n": 0, "argv": None}
 
     async def _fake_run_cmd(argv, **kw):
@@ -271,25 +265,24 @@ async def test_home_size_cached_within_ttl(monkeypatch, _cfg):
     unit = "kirocrew-pod@alpha.service"
     # t=1000: first call runs du.
     monkeypatch.setattr(runtime, "_trusted_bin", lambda name: "/usr/bin/du")
-    assert await fleet_state._pod_home_size(_cfg, "alpha", unit, 1000.0) == 123456
+    assert await fleet_state._pod_home_size(_HOME_ALPHA, unit, 1000.0) == 123456
     assert calls["n"] == 1
     # t=1000+30 (< TTL 60): served from cache, du NOT re-run.
-    assert await fleet_state._pod_home_size(_cfg, "alpha", unit, 1030.0) == 123456
+    assert await fleet_state._pod_home_size(_HOME_ALPHA, unit, 1030.0) == 123456
     assert calls["n"] == 1
     # t=1000+61 (> TTL): recomputed.
-    assert await fleet_state._pod_home_size(_cfg, "alpha", unit, 1061.0) == 123456
+    assert await fleet_state._pod_home_size(_HOME_ALPHA, unit, 1061.0) == 123456
     assert calls["n"] == 2
 
 
 @pytest.mark.asyncio
-async def test_home_size_goes_through_the_routed_chokepoint(monkeypatch, _cfg):
+async def test_home_size_goes_through_the_routed_chokepoint(monkeypatch):
     """The `du` must be issued via `_run_cmd`, not a bare subprocess.
 
     `_run_cmd` vets the binary instead of trusting the service PATH (which leads
     with agent-writable directories), pins the child's PATH and encoding, and
     keeps the spawn inside the sandbox chokepoint the spawn audit requires.
     """
-    _stub_rt(monkeypatch, home=_HOME_ALPHA)
     seen = {}
 
     async def _fake_run_cmd(argv, **kw):
@@ -300,7 +293,7 @@ async def test_home_size_goes_through_the_routed_chokepoint(monkeypatch, _cfg):
     monkeypatch.setattr(runtime, "_trusted_bin", lambda name: "/usr/bin/du")
     raw = MagicMock()
     monkeypatch.setattr(subprocess, "run", raw)
-    await fleet_state._pod_home_size(_cfg, "alpha", "kirocrew-pod@alpha.service", 1.0)
+    await fleet_state._pod_home_size(_HOME_ALPHA, "kirocrew-pod@alpha.service", 1.0)
     # Routed by NAME -- `_run_cmd` resolves and vets it; the caller never picks
     # the binary path itself.
     assert seen["argv"][0] == "du"
@@ -309,28 +302,35 @@ async def test_home_size_goes_through_the_routed_chokepoint(monkeypatch, _cfg):
 
 
 @pytest.mark.asyncio
-async def test_home_size_failure_is_none(monkeypatch, _cfg):
-    _stub_rt(monkeypatch, home=_HOME_ALPHA)
+async def test_home_size_failure_is_none(monkeypatch):
 
     async def _fail(argv, **kw):
         return 1, "", "err"
 
     monkeypatch.setattr(runtime, "_run_cmd", _fail)
     assert (
-        await fleet_state._pod_home_size(_cfg, "alpha", "kirocrew-pod@alpha.service", 1.0) is None
+        await fleet_state._pod_home_size(_HOME_ALPHA, "kirocrew-pod@alpha.service", 1.0) is None
     )
 
 
-def test_orphan_count(monkeypatch, _cfg):
-    monkeypatch.setattr(
-        runtime, "rt", SimpleNamespace(orphan_homes=lambda cfg: ["dead1", "dead2"]), raising=False
+def test_orphan_count():
+    """The header counts the homes nothing uses, the ones ``pod prune`` reclaims."""
+    rows = (
+        {"name": "dead1", "home": "/p/dead1", "age": 9, "unused": True},
+        {"name": "dead2", "home": "/p/dead2", "age": None, "unused": True},
+        {"name": "busy", "home": "/p/busy", "age": 1, "unused": False},
     )
-    assert fleet_state._orphan_count_sync(_cfg) == 2
+    assert fleet_state._orphan_count(pod_cli.PodListing({}, rows)) == 2
 
-    monkeypatch.setattr(
-        runtime,
-        "rt",
-        SimpleNamespace(orphan_homes=MagicMock(side_effect=OSError("boom"))),
-        raising=False,
-    )
-    assert fleet_state._orphan_count_sync(_cfg) is None
+    # Homes that could not be listed, or no listing at all, are unknown, never 0.
+    assert fleet_state._orphan_count(pod_cli.PodListing({}, None)) is None
+    assert fleet_state._orphan_count(None) is None
+
+
+@pytest.mark.asyncio
+async def test_home_size_with_no_home_named_is_none(monkeypatch):
+    """A row that names no home measures nothing, and runs no ``du``."""
+    run = MagicMock()
+    monkeypatch.setattr(runtime, "_run_cmd", run)
+    assert await fleet_state._pod_home_size("", "kirocrew-pod@alpha.service", 1.0) is None
+    run.assert_not_called()

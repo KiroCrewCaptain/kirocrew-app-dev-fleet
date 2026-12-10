@@ -23,6 +23,7 @@ import backend.server as mod
 from kiro_crew import platform_compat
 from backend import fleet_state as fleet_state_mod
 from backend import live as live_mod
+from backend import pod_cli as pod_cli_mod
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
 from backend import worktree_ops as worktree_ops_mod
@@ -291,6 +292,8 @@ async def _fleet_with(worktrees, **patches):
         "_git_ahead": AsyncMock(return_value=0),
         "_context_cached": AsyncMock(return_value={"issues": [], "tickets": [], "summary": None}),
         "_gateway_service_active": AsyncMock(return_value=False),
+        # No test here starts a real pod CLI: a listing must be given to be read.
+        "listing": AsyncMock(side_effect=pod_cli_mod.PodCliError("no pod CLI in this test")),
     }
     owners = {
         "_live_worktree_path": live_mod,
@@ -304,6 +307,7 @@ async def _fleet_with(worktrees, **patches):
         "_POD_IMPORTED": runtime_mod,
         "_POD_ERROR": runtime_mod,
         "_load_cfg": runtime_mod,
+        "listing": pod_cli_mod,
     }
     with ExitStack() as stack:
         for attr, repl in defaults.items():
@@ -313,46 +317,73 @@ async def _fleet_with(worktrees, **patches):
         return await mod._build_fleet()
 
 
+def _pod_row(name: str, port: int, health: int) -> dict:
+    """One ``pod ls --json`` row, as the pinned CLI prints it."""
+    return {"name": name, "port": port, "health": health, "unit": f"u-{name}", "home": f"/h/{name}"}
+
+
 @pytest.mark.asyncio
 async def test_fleet_pod_health_is_identity_gated_not_a_bare_port_probe():
     """A squatter's 200 must not paint this worktree's row healthy.
 
     A pod's port (derived across 199 slots, or pinned by hand) is often held by
     another pod or the live gateway, so the row reads health from the identity-gated
-    probe, which needs the pod NAME as well as the port.
+    probe, which needs the pod NAME as well as the port: the ``pod ls --json`` row of
+    that name (``test_the_pod_listing_health_is_the_identity_gated_probe`` pins the
+    CLI's side). The app never probes the port itself.
     """
-    seen: list[tuple] = []
-
-    def _health(cfg, name, port, timeout=3):
-        seen.append((name, port, timeout))
-        return runtime_mod.rt.HEALTH_FOREIGN
-
-    fake_cfg = SimpleNamespace()
-    with (
-        patch.object(runtime_mod.rt, "health", _health),
-        patch.object(runtime_mod.rt, "active_names", lambda cfg: {"repo-wt-x"}),
-        patch.object(runtime_mod.rt, "derive_port", lambda cfg, name: 7811),
-    ):
+    foreign = runtime_mod.rt.HEALTH_FOREIGN
+    rows = {"repo-wt-x": _pod_row("repo-wt-x", 7811, foreign)}
+    listing = AsyncMock(return_value=pod_cli_mod.PodListing(rows, ()))
+    bare_probe = MagicMock()
+    with patch.object(runtime_mod.rt, "health", bare_probe):
         fleet = await _fleet_with(
             [{"path": "/repo-wt-x", "branch": "feat/x", "is_main": False}],
             _POD_AVAILABLE=True,
             _POD_IMPORTED=True,
-            _load_cfg=lambda: fake_cfg,
+            listing=listing,
         )
 
     row = {w["name"]: w for w in fleet["worktrees"]}["repo-wt-x"]
-    assert seen == [("repo-wt-x", 7811, 2)]
+    bare_probe.assert_not_called()
+    assert (row["running"], row["port"]) == (True, 7811)
     # Not a 2xx/401/403, so the frontend's `health >= 200` test renders this row
     # as unhealthy rather than as an open pod.
-    assert row["health"] == runtime_mod.rt.HEALTH_FOREIGN
+    assert row["health"] == foreign
     assert row["health"] < 200
+
+
+def test_the_pod_listing_health_is_the_identity_gated_probe(monkeypatch, capsys):
+    """The pinned CLI's ``pod ls --json`` health is ``rt.health`` given the pod's NAME."""
+    import argparse
+
+    from kiro_crew.pod import cli as pod_cli_host
+
+    seen: list[tuple] = []
+
+    def _health(cfg, name, port, timeout=3):
+        seen.append((name, port))
+        return pod_cli_host.rt.HEALTH_FOREIGN
+
+    monkeypatch.setattr(pod_cli_host.rt, "active_names", lambda cfg: {"repo-wt-x"})
+    monkeypatch.setattr(pod_cli_host.rt, "derive_port", lambda cfg, name: 7811)
+    monkeypatch.setattr(pod_cli_host.rt, "health", _health)
+    monkeypatch.setattr(
+        pod_cli_host, "_limits_of", lambda cfg, name: SimpleNamespace(as_json=lambda: {})
+    )
+    monkeypatch.setattr(pod_cli_host.read_json, "identity", lambda cfg, name: {})
+    pod_cli_host._ls(SimpleNamespace(), argparse.Namespace(json=True, orphans=False))
+
+    assert seen == [("repo-wt-x", 7811)]
+    [row] = json.loads(capsys.readouterr().out)
+    assert (row["name"], row["port"]) == ("repo-wt-x", 7811)
+    assert row["health"] == pod_cli_host.rt.HEALTH_FOREIGN
 
 
 @pytest.mark.asyncio
 async def test_fleet_enumerates_active_pods_once_for_all_worktrees():
     """Fleet polling must not run one full service-manager query per row."""
-    active_names = MagicMock(return_value=set())
-    fake_cfg = SimpleNamespace()
+    listing = AsyncMock(return_value=pod_cli_mod.PodListing({}, ()))
     worktrees = [
         {"path": "/repo", "branch": "main", "is_main": True},
         *[
@@ -360,15 +391,14 @@ async def test_fleet_enumerates_active_pods_once_for_all_worktrees():
             for idx in range(4)
         ],
     ]
-    with patch.object(runtime_mod.rt, "active_names", active_names):
-        fleet = await _fleet_with(
-            worktrees,
-            _POD_AVAILABLE=True,
-            _POD_IMPORTED=True,
-            _load_cfg=lambda: fake_cfg,
-        )
+    fleet = await _fleet_with(
+        worktrees,
+        _POD_AVAILABLE=True,
+        _POD_IMPORTED=True,
+        listing=listing,
+    )
 
-    active_names.assert_called_once_with(fake_cfg)
+    listing.assert_awaited_once_with(orphans=True)
     assert all(not row["running"] for row in fleet["worktrees"])
 
 
