@@ -314,9 +314,9 @@ def _gateway_unit_name() -> str:
     :func:`_live_gateway_unit`.
     """
     try:
-        from kiro_crew.config.loader import config_dir
+        from ._host import data_home
 
-        home = config_dir()
+        home = data_home()
         if home.parent.name == ".kirocrew-pods":
             return f"kirocrew-pod@{home.name}.service"
     except Exception:  # noqa: BLE001 — fall through to the live unit
@@ -334,11 +334,12 @@ def _gateway_label() -> str:
     plane carries its ``unit_prefix`` segment, including the default one.
     """
     try:
-        from kiro_crew.config.loader import config_dir
         from kiro_crew.pod.config import DEFAULT_UNIT_PREFIX
         from kiro_crew.pod.launchd import LABEL_PREFIX
 
-        home = config_dir()
+        from ._host import data_home
+
+        home = data_home()
         if home.parent.name == ".kirocrew-pods":
             prefix = os.environ.get("KIROCREW_POD_UNIT_PREFIX", DEFAULT_UNIT_PREFIX)
             return f"{LABEL_PREFIX}.{prefix}.{home.name}"
@@ -556,9 +557,9 @@ def _in_pod() -> bool | None:
     pod's own unit, never the operator's live one. The ambiguous ``None`` case
     is never treated as "not a pod"."""
     try:
-        from kiro_crew.config.loader import config_dir
+        from ._host import data_home
 
-        return config_dir().parent.name == ".kirocrew-pods"
+        return data_home().parent.name == ".kirocrew-pods"
     except Exception:  # noqa: BLE001
         return None
 

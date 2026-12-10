@@ -5,7 +5,7 @@ Targets uncovered helper branches and pod-guard refusals of
 
 Everything is injected: no real git, no real subprocess, no network, and no
 writes outside ``tmp_path``. Where the module reads its config home the
-loader's ``config_dir`` is patched, so nothing touches the real one.
+app's ``_host.data_home`` is patched, so nothing touches the real one.
 
 This module keeps the config loader, launchd checkout resolution, fallback-repo
 discovery, git info, the PR-status cache and HTML repo base, the pod pin and
@@ -69,7 +69,7 @@ def test_load_dev_fleet_cfg_overlay_wins(monkeypatch, tmp_path):
     (tmp_path / "config.local.json").write_text(
         json.dumps({"dev_fleet": {"a": 2, "b": 3}}), encoding="utf-8", newline="\n"
     )
-    monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
+    monkeypatch.setattr("backend._host.data_home", lambda: tmp_path)
 
     assert repository._load_dev_fleet_cfg() == {"a": 2, "keep": "yes", "b": 3}
 
@@ -80,7 +80,7 @@ def test_load_dev_fleet_cfg_ignores_unusable_files(monkeypatch, tmp_path):
     (tmp_path / "config.local.json").write_text(
         json.dumps({"dev_fleet": "nope"}), encoding="utf-8", newline="\n"
     )
-    monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
+    monkeypatch.setattr("backend._host.data_home", lambda: tmp_path)
 
     assert repository._load_dev_fleet_cfg() == {}
 
@@ -91,7 +91,7 @@ def test_load_dev_fleet_cfg_config_dir_failure_is_empty(monkeypatch):
     def _boom():
         raise RuntimeError("no home")
 
-    monkeypatch.setattr("kiro_crew.config.loader.config_dir", _boom)
+    monkeypatch.setattr("backend._host.data_home", _boom)
     assert repository._load_dev_fleet_cfg() == {}
 
 
