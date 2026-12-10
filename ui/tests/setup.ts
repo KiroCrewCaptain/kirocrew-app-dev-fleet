@@ -1,8 +1,9 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
-import { afterEach } from 'vitest'
+import { afterEach, beforeEach } from 'vitest'
 import { resetStubSdk, stubApi } from './stubs/app-sdk'
 import { bindAppApi } from '../src/devFleetApi'
+import { runModuleStateResets } from '../src/host/moduleStateReset'
 
 // The page binds the host's scoped client on render; a test that calls the API
 // module directly gets the same stand-in.
@@ -37,6 +38,10 @@ if (typeof window !== 'undefined' && !HTMLElement.prototype.hasPointerCapture) {
   HTMLElement.prototype.setPointerCapture = function () {}
   HTMLElement.prototype.releasePointerCapture = function () {}
 }
+
+// Module state the page keeps (its latest action failure, the toast counter) is reset
+// before each test by the modules that hold it (`host/moduleStateReset`).
+beforeEach(() => { runModuleStateResets() })
 
 afterEach(() => {
   cleanup()
