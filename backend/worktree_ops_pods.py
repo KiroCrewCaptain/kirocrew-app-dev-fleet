@@ -21,16 +21,12 @@ from ._host import IS_WINDOWS, read_bytes_nofollow, sandboxed_argv_async
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
 from ._vendored import RECLAIMED_MARKER, SYSTEMCTL_STOP_WAIT_SECS
+from .pod_cli import pod_env as _pod_env
 
 #: How long ``kirocrew pod down`` may run: the ``systemctl stop`` wait, plus the
 #: unit refresh and state queries before it, the cgroup drain after it, and the
 #: CLI's own start. Shorter than that, a pod still stopping is reported as failed.
 _POD_DOWN_TIMEOUT_SECS = SYSTEMCTL_STOP_WAIT_SECS + 45
-
-
-def _pod_env() -> dict:
-    """Environment for pod CLI subprocesses (allowlisted base + pod repo)."""
-    return {**runtime._build_env(), "KIROCREW_POD_REPO": repository._repo()}
 
 
 def _read_pin_strict(cfg: Any, name: str) -> tuple[bool, str | None]:

@@ -588,7 +588,7 @@ async def test_fleet_build_does_not_bake_run_pointers():
                 fleet_state_mod, "_pr_status_cached", new_callable=AsyncMock, return_value=None
             ),
             patch.object(repository_mod, "_git_ahead", new_callable=AsyncMock, return_value=0),
-            patch.object(runtime_mod, "_load_cfg", return_value=None),
+            patch.object(runtime_mod, "_POD_AVAILABLE", False),
             patch.object(fleet_state_mod, "_build_pending", return_value=False),
         ):
             data = await mod._build_fleet()
@@ -629,7 +629,7 @@ async def test_fleet_includes_build_pending():
             fleet_state_mod, "_pr_status_cached", new_callable=AsyncMock, return_value=None
         ),
         patch.object(repository_mod, "_git_ahead", new_callable=AsyncMock, return_value=0),
-        patch.object(runtime_mod, "_load_cfg", return_value=None),
+        patch.object(runtime_mod, "_POD_AVAILABLE", False),
         patch.object(fleet_state_mod, "_build_pending", return_value=True),
     ):
         data = await mod._build_fleet()
