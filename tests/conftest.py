@@ -195,6 +195,36 @@ def gateway_ctx(
     return ctx
 
 
+@pytest.fixture(autouse=True)
+def _backend_lease_client(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lease client ``server.main`` installs, answered by Kiro Crew's own registry.
+
+    In the running backend each call goes to Kiro Crew's lease route, whose handler
+    takes, renews and releases the lease in the gateway's registry
+    (``gateway_cutover.cutover.acquire_removal_lease``, ``leases.renew_removal_lease``,
+    ``leases.release_removal_lease``). A removal under test takes its lease through
+    those same calls in this process, against empty tables. A test that plays the
+    gateway, which runs no removal, sets the client to ``None``.
+    """
+    from kiro_crew.gateway_cutover import cutover, leases
+
+    from backend import live
+
+    _floor_monkeypatch.setattr(leases, "_REMOVAL_LEASES", {})
+    _floor_monkeypatch.setattr(leases, "_POD_STARTS", {})
+
+    async def acquire(path: str) -> str | None:
+        return cutover.acquire_removal_lease(path)
+
+    async def renew(token: str) -> bool:
+        return leases.renew_removal_lease(token)
+
+    async def release(token: str) -> None:
+        leases.release_removal_lease(token)
+
+    _floor_monkeypatch.setattr(live, "_REMOVAL_LEASE_CLIENT", (acquire, renew, release))
+
+
 @pytest.fixture
 def audit_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     """Every row the app's audit writer (``ctx.audit`` or ``audit_log``) records."""

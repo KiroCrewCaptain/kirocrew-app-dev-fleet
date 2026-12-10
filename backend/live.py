@@ -4,7 +4,8 @@ Dev Fleet does not repoint or restart the gateway itself. Make live, its staged
 cancel and Switch back are Kiro Crew's ``POST /api/gateway/live-target/cutover``, and
 Restart is Kiro Crew's ``POST /api/restart``, both called by the page with the owner's
 own session. This module answers what the page shows around them, and holds the
-removal leases that keep a cutover off a worktree being removed.
+backend's removal leases on Kiro Crew's lease route, which keep a cutover off a
+worktree being removed.
 
 Two processes share this module, and the split between them is the security
 boundary this module exists to respect:
@@ -29,31 +30,20 @@ import asyncio
 import contextlib
 import importlib as _importlib
 import re
-import secrets
 import shutil
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Iterator
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable
 
-from . import _facade_mirror, gateway_service, repository, runtime
+from . import _facade_mirror, _host, gateway_service, repository, runtime
 from .live_leases import (
     _LEASE_CONFIRMS,
     _LEASE_LOSS_EVENTS,
-    _POD_STARTS,
-    _REMOVAL_LEASE_MAX_OUTSTANDING,
     _REMOVAL_LEASE_RENEW_SECS,
     _REMOVAL_LEASE_TTL_SECS,
-    _REMOVAL_LEASES,
     LeaseOutcome,
-    _lease_names,
-    _RemovalLease,
-    _sweep_removal_leases,
-    _worktree_key,
-    release_removal_lease,
-    removal_in_progress,
-    renew_removal_lease,
 )
 from .live_plan import (
     _make_live_status_error,
@@ -177,36 +167,10 @@ async def pointer_state(*, fresh: bool = False) -> PointerState:
     )
 
 
-def acquire_removal_lease(path: str, *, check_cutover: bool = True) -> str | None:
-    """Gateway-local: lease *path* for a removal; returns the capability, or ``None``.
-
-    Refused while ``_MAKE_LIVE_LOCK`` is held. ``check_cutover=False`` is for a caller
-    that HOLDS ``_MAKE_LIVE_LOCK`` itself (an in-process removal), so re-checking it
-    would refuse the very holder.
-
-    Also refused while a pod start on *path* is running in this process
-    (:func:`pod_start_reservation`): the pod would run from the checkout the removal
-    deletes. The removal refuses itself and is retried later, as for a cutover.
-    """
-    if check_cutover and _MAKE_LIVE_LOCK.locked():
-        return None
-    if _POD_STARTS.get(_worktree_key(path)):
-        return None
-    now = _sweep_removal_leases()
-    if len(_REMOVAL_LEASES) >= _REMOVAL_LEASE_MAX_OUTSTANDING:
-        # Refused, not errored: the holder retries later exactly as for a cutover.
-        return None
-    token = secrets.token_urlsafe(24)
-    _REMOVAL_LEASES[token] = _RemovalLease(
-        path=path, token=token, expires_at=now + _REMOVAL_LEASE_TTL_SECS
-    )
-    return token
-
-
-#: The backend's end of the lease — three awaitables installed by ``server.main``
+#: The backend's end of the lease: three awaitables installed by ``server.main``
 #: alongside the pointer provider: ``acquire(path) -> token | None``,
-#: ``renew(token) -> bool``, ``release(token) -> None``. ``None`` in the gateway, where
-#: the ``live_leases`` registry is called directly.
+#: ``renew(token) -> bool``, ``release(token) -> None``, each a call of Kiro Crew's lease
+#: route. ``None`` in the gateway, which runs no removal.
 RemovalLeaseClient = tuple[
     Callable[[str], Awaitable[str | None]],
     Callable[[str], Awaitable[bool]],
@@ -220,31 +184,17 @@ def install_removal_lease_client(client: RemovalLeaseClient | None) -> None:
     _REMOVAL_LEASE_CLIENT = client
 
 
-async def _local_acquire(path: str) -> str | None:
-    # Same process as the cutover: the caller holds ``_MAKE_LIVE_LOCK`` (see
-    # ``worktree_ops``), which is itself the exclusion — the lease is recorded so
-    # ``removal_in_progress`` answers, not to re-arbitrate against that lock.
-    return acquire_removal_lease(path, check_cutover=False)
-
-
-async def _local_renew(token: str) -> bool:
-    return renew_removal_lease(token)
-
-
-async def _local_release(token: str) -> None:
-    release_removal_lease(token)
-
-
-@contextlib.contextmanager
-def pod_start_reservation(path: str) -> Iterator[bool]:
+@contextlib.asynccontextmanager
+async def pod_start_reservation(path: str) -> AsyncIterator[bool]:
     """Hold the checkout at *path* against removal leases while a pod start runs.
 
     Yields whether the start may go ahead. In the gateway (no lease client installed)
-    it yields ``False`` while a removal lease names *path*, live or lapsed inside its
-    grace barrier; otherwise it records the start in ``_POD_STARTS`` until the block
-    exits, and :func:`acquire_removal_lease` refuses a removal of that worktree in the
-    meantime. The check and the record are adjacent with no await between them, on the
-    loop that also serves the lease routes.
+    an agent's pod start is held through the App Kit context
+    (``ctx.checkout_start_reservation``, ``_host``): ``False`` while a removal lease
+    names *path*, live or lapsed inside its grace barrier, or without this app's
+    approved lease route entry; otherwise the start is recorded in the gateway's lease
+    registry until the block exits, and a removal lease on that worktree is refused in
+    the meantime.
 
     In the backend (a lease client is installed) the pod start and every removal already
     take ``worktree_ops._wt_lock``, so this yields ``True`` and records nothing.
@@ -252,31 +202,20 @@ def pod_start_reservation(path: str) -> Iterator[bool]:
     if _REMOVAL_LEASE_CLIENT is not None:
         yield True
         return
-    if _lease_names(path):
-        yield False
-        return
-    key = _worktree_key(path)
-    _POD_STARTS[key] = _POD_STARTS.get(key, 0) + 1
-    try:
-        yield True
-    finally:
-        remaining = _POD_STARTS.get(key, 0) - 1
-        if remaining > 0:
-            _POD_STARTS[key] = remaining
-        else:
-            _POD_STARTS.pop(key, None)
+    async with _host.checkout_start_reservation(path) as reserved:
+        yield reserved
 
 
 @contextlib.asynccontextmanager
 async def removal_lease(path: str) -> AsyncIterator[LeaseOutcome]:
     """Hold a renewed removal lease on *path* for the block; yields the outcome.
 
-    In the backend the lease is taken, heartbeated and released through the gateway
-    broker; a broker outage at acquisition yields a refusal with cause
-    ``"unavailable"`` and a declined acquisition one with cause ``"busy"`` (the removal
-    then refuses — it cannot prove no cutover is in flight). In the gateway it is the
-    local registry. Callers that cannot wrap a long block in ``try`` test the outcome
-    and return their own refusal.
+    The lease is taken, heartbeated and released through the gateway broker; a broker
+    outage at acquisition yields a refusal with cause ``"unavailable"`` and a declined
+    acquisition one with cause ``"busy"`` (the removal then refuses — it cannot prove no
+    cutover is in flight). A process with no lease client (the gateway, which runs no
+    removal) is refused ``"unavailable"`` too. Callers that cannot wrap a long block in
+    ``try`` test the outcome and return their own refusal.
 
     While the block runs, a heartbeat task renews the lease every
     :data:`_REMOVAL_LEASE_RENEW_SECS`, so it cannot lapse during a long removal
@@ -288,11 +227,10 @@ async def removal_lease(path: str) -> AsyncIterator[LeaseOutcome]:
     exists to prevent. Callers that must not START a mutation after a loss check
     :func:`removal_lease_lost` at their mutation boundary.
     """
-    acquire, renew, release = (
-        _REMOVAL_LEASE_CLIENT
-        if _REMOVAL_LEASE_CLIENT is not None
-        else (_local_acquire, _local_renew, _local_release)
-    )
+    if _REMOVAL_LEASE_CLIENT is None:
+        yield LeaseOutcome(False, "unavailable")
+        return
+    acquire, renew, release = _REMOVAL_LEASE_CLIENT
     try:
         token = await acquire(path)
     except PointerUnavailable:
@@ -516,8 +454,7 @@ async def _service_live_worktree() -> str | None:
 # --- gateway service detection ---
 
 # Serialises this process's worktree removals: ``worktree_ops_removal`` holds it from
-# the protection re-check through ``git worktree remove``, and a local lease is
-# refused while it is held (:func:`acquire_removal_lease`).
+# the protection re-check through ``git worktree remove``.
 _MAKE_LIVE_LOCK = LoopBoundLock()
 
 
@@ -609,14 +546,10 @@ __all__ = (
     "_staged_cancel_available_local",
     "_staged_target",
     "_staged_target_resolved",
-    "acquire_removal_lease",
     "confirm_removal_lease",
     "install_removal_lease_client",
     "pod_start_reservation",
-    "release_removal_lease",
     "removal_lease_lost",
-    "renew_removal_lease",
-    "removal_in_progress",
     "removal_lease",
     "install_pointer_provider",
     "pointer_state",
@@ -628,9 +561,10 @@ __all__ = (
 # served by the owner that binds the name, and a write -- ``monkeypatch.setattr``,
 # ``mock.patch`` -- reaches every owner holding it (:mod:`._facade_mirror`). Owners
 # never import this module. The shared state stays here: the pointer provider, the
-# live-worktree cache, the removal lock, lease acquisition and the backend's lease client.
-# New work goes to the owner of its responsibility:
-#   ``live_leases`` -- the removal-lease and pod-start registries
+# live-worktree cache, the removal lock, the pod start's hold and the backend's lease
+# client. New work goes to the owner of its responsibility:
+#   ``live_leases`` -- the holder's side of a removal lease: its outcome, loss events,
+#     confirmations and timings
 #   ``live_service`` -- the checkout probes discovery uses (own package, launchd program,
 #     running checkout, staged target, the local staged-cancel check) and the live gateway
 #     as a service: unit, backend, probes
@@ -653,7 +587,6 @@ sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from .live_leases import (  # noqa: F401
         _REMOVAL_LEASE_GRACE_SECS,
-        _renewable_removal_lease,
         confirm_removal_lease,
         removal_lease_lost,
     )

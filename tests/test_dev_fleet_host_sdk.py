@@ -343,6 +343,8 @@ async def test_with_no_context_every_gate_refuses(monkeypatch):
         "error": "owner authorization required",
         "code": "owner_only",
     }
+    async with _host.checkout_start_reservation("/wt/a") as reserved:
+        assert reserved is False
 
 
 def test_a_gate_whose_seam_raises_refuses(monkeypatch, gateway_ctx):
@@ -385,6 +387,41 @@ def test_the_local_caller_gate_is_the_contexts(monkeypatch, gateway_ctx):
     assert seen == [request]
     monkeypatch.setattr(gateway_ctx, "is_local_internal_caller", lambda req: 1)
     assert _host.is_local_internal_caller(request) is False, "only a True answer admits"
+
+
+@pytest.mark.asyncio
+async def test_the_checkout_start_reservation_is_the_contexts(monkeypatch, tmp_path):
+    """An agent's pod start is held in Kiro Crew's own lease registry, through the
+    context, and only with this app's approved exact entry for the lease route."""
+    from kiro_crew.apps import core_route_grants
+    from kiro_crew.gateway_cutover import cutover, leases
+
+    path = str(tmp_path / "wt")
+    asked: list[tuple[str, str]] = []
+
+    def _holds(name, route):
+        asked.append((name, route))
+        return granted
+
+    monkeypatch.setattr(core_route_grants, "app_holds_exact_entry", _holds)
+    granted = False
+    async with _host.checkout_start_reservation(path) as reserved:
+        assert reserved is False, "without the approved entry nothing is held"
+        assert not leases._POD_STARTS
+    assert asked == [("dev-fleet", "/api/gateway/live-target/removal-lease")]
+
+    granted = True
+    async with _host.checkout_start_reservation(path) as reserved:
+        assert reserved is True
+        assert leases._POD_STARTS, "the start is recorded in the gateway's registry"
+        assert cutover.acquire_removal_lease(path) is None, "a removal lease is refused"
+    assert not leases._POD_STARTS, "the record goes with the block"
+
+    token = cutover.acquire_removal_lease(path)
+    assert token is not None
+    async with _host.checkout_start_reservation(path) as reserved:
+        assert reserved is False, "a start is refused while a removal lease names the checkout"
+    leases.release_removal_lease(token)
 
 
 def test_redaction_keeps_the_text_of_the_sdks_outbound_pass(monkeypatch):

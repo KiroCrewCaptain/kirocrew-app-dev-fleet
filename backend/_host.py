@@ -22,15 +22,17 @@ a public surface comes through this module, from two of them:
    hands every hook call (``ctx``), read with ``getattr`` by :func:`seam`.
    ``gateway_hooks`` binds it (:func:`bind`) at the routes hook, the startup hook
    and each route call, so the app's gateway-side code reads its owner gate, its
-   local-caller gate, its enable state, its audit writer and its scrubber from it
-   (the functions after :func:`seam`, each at its level in :data:`SEAM_LEVELS`).
+   local-caller gate, its enable state, its audit writer, its scrubber and its hold
+   of a checkout against removal leases from it (the functions after :func:`seam`,
+   each at its level in :data:`SEAM_LEVELS`).
    Nothing in the spawned backend binds one, and a gate with no context refuses.
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib
-from typing import Any
+from typing import Any, AsyncIterator
 
 #: The public backend SDK package, the one host module this app names.
 SDK = "kiro_crew.apps.backend_sdk"
@@ -153,6 +155,7 @@ SEAM_LEVELS: dict[str, int] = {
     "lifecycle": 2,
     "lifecycle.host_exec_granted": 26,
     "is_local_internal_caller": 31,
+    "checkout_start_reservation": 57,
 }
 
 _ctx: Any = None
@@ -282,3 +285,22 @@ def scrub(text: str) -> str:
     if not callable(outbound):
         outbound = require_sdk("scrub_outbound")
     return outbound(text).text
+
+
+@contextlib.asynccontextmanager
+async def checkout_start_reservation(path: str) -> AsyncIterator[bool]:
+    """``ctx.checkout_start_reservation(path)``: hold *path* against removal leases.
+
+    Yields whether a start from the checkout may go ahead. The gateway reads this app's
+    approved exact entry ``=/api/gateway/live-target/removal-lease`` on each call,
+    refuses while a removal lease names *path*, and otherwise records the start in its
+    lease registry until the block exits, so a removal lease on the checkout is refused
+    meanwhile; it writes one Security Event Log row per call. Yields ``False`` with no
+    context bound.
+    """
+    hold = seam("checkout_start_reservation", level=SEAM_LEVELS["checkout_start_reservation"])
+    if not callable(hold):
+        yield False
+        return
+    async with hold(path) as reserved:
+        yield reserved is True

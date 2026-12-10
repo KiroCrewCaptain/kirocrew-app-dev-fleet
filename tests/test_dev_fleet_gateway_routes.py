@@ -80,16 +80,19 @@ class TestRegistration:
         assert await gateway_hooks.on_startup(None) is None
         assert calls == [True]
 
-    def test_the_gateways_lease_registry_is_kiro_crews(self) -> None:
+    def test_the_app_keeps_no_lease_registry_of_its_own(self) -> None:
         """An agent's pod start runs in the gateway and must see the leases the backend
-        takes on Kiro Crew's lease route, so the registry is that route's own."""
+        takes on Kiro Crew's lease route, so the registry is that route's own and the
+        app holds none: the start reserves through the App Kit context instead."""
         from kiro_crew.gateway_cutover import leases as gateway_leases
 
         from backend import live_leases
 
-        assert live_leases is gateway_leases
-        assert live._REMOVAL_LEASES is gateway_leases._REMOVAL_LEASES
-        assert live._POD_STARTS is gateway_leases._POD_STARTS
+        assert live_leases is not gateway_leases
+        for name in ("_REMOVAL_LEASES", "_POD_STARTS", "acquire_removal_lease"):
+            assert not hasattr(live, name), name
+            assert not hasattr(live_leases, name), name
+        assert "kiro_crew" not in Path(live_leases.__file__).read_text(encoding="utf-8")
 
     def test_the_backend_no_longer_serves_the_pointer_routes(self) -> None:
         """The sandboxed backend must not carry a route that touches the pointer."""
@@ -441,48 +444,61 @@ def test_pointer_state_payload_is_json_shaped() -> None:
 
 
 @pytest.fixture
-def clean_leases(monkeypatch):
-    live._REMOVAL_LEASES.clear()
+def clean_leases():
+    """The gateway's lease registry, Kiro Crew's (the conftest empties its tables), with
+    no loss event left in this process's holder state."""
+    from kiro_crew.gateway_cutover import leases as gateway_leases
+
     live._LEASE_LOSS_EVENTS.clear()
-    yield
-    live._REMOVAL_LEASES.clear()
+    yield gateway_leases
     live._LEASE_LOSS_EVENTS.clear()
 
 
 class TestRemovalLeasesInTheGateway:
     """Gateway-held CAPABILITIES replace a shared lock file: nothing a sandboxed child
     can unlink, recreate, or name by path decides whether a cutover and a removal
-    exclude each other."""
+    exclude each other. The registry is Kiro Crew's (``gateway_cutover``), the one the
+    backend's lease client reaches through the lease route; these tests pin the
+    properties the app's removals rely on."""
+
+    @staticmethod
+    def _acquire(path: str) -> str | None:
+        from kiro_crew.gateway_cutover import cutover
+
+        return cutover.acquire_removal_lease(path)
 
     def test_a_lease_is_a_token_and_is_released_by_it(self, clean_leases) -> None:
-        token = live.acquire_removal_lease("/wt/a")
+        leases = clean_leases
+        token = self._acquire("/wt/a")
         assert isinstance(token, str) and len(token) >= 24
-        assert live.removal_in_progress() is True
-        assert live.removal_in_progress() is True
-        live.release_removal_lease(token)
-        assert live.removal_in_progress() is False
-        live.release_removal_lease(token)  # idempotent
+        assert leases.removal_in_progress() is True
+        assert leases.removal_in_progress() is True
+        leases.release_removal_lease(token)
+        assert leases.removal_in_progress() is False
+        leases.release_removal_lease(token)  # idempotent
 
     def test_a_forged_release_is_a_no_op(self, clean_leases) -> None:
         """Knowing the PATH (or holding the shared app credential) is not enough: only
         the capability returned at acquisition releases the lease."""
-        token = live.acquire_removal_lease("/wt/a")
-        live.release_removal_lease("/wt/a")
-        live.release_removal_lease("not-the-token")
-        assert live.removal_in_progress() is True
-        live.release_removal_lease(token)
-        assert live.removal_in_progress() is False
+        leases = clean_leases
+        token = self._acquire("/wt/a")
+        leases.release_removal_lease("/wt/a")
+        leases.release_removal_lease("not-the-token")
+        assert leases.removal_in_progress() is True
+        leases.release_removal_lease(token)
+        assert leases.removal_in_progress() is False
 
     def test_renewal_extends_and_a_lapsed_lease_refuses_renewal(
         self, clean_leases, monkeypatch
     ) -> None:
-        token = live.acquire_removal_lease("/wt/a")
+        leases = clean_leases
+        token = self._acquire("/wt/a")
         assert token is not None
-        live._REMOVAL_LEASES[token].expires_at = time.monotonic() + 0.5
-        assert live.renew_removal_lease(token) is True
-        assert live._REMOVAL_LEASES[token].expires_at > time.monotonic() + 1
-        live._REMOVAL_LEASES[token].expires_at = time.monotonic() - 1  # TTL passed
-        assert live.renew_removal_lease(token) is False, (
+        leases._REMOVAL_LEASES[token].expires_at = time.monotonic() + 0.5
+        assert leases.renew_removal_lease(token) is True
+        assert leases._REMOVAL_LEASES[token].expires_at > time.monotonic() + 1
+        leases._REMOVAL_LEASES[token].expires_at = time.monotonic() - 1  # TTL passed
+        assert leases.renew_removal_lease(token) is False, (
             "a holder that fell behind must learn the lease is lost, even while the "
             "grace barrier still blocks cutovers"
         )
@@ -493,24 +509,26 @@ class TestRemovalLeasesInTheGateway:
         """A lease that expired WITHOUT release means its holder may be inside the
         uninterruptible git mutation with no way to be told; cutovers and restarts
         stay excluded for the mutation timeout plus margin, then the barrier lifts."""
-        token = live.acquire_removal_lease("/wt/a")
+        leases = clean_leases
+        token = self._acquire("/wt/a")
         assert token is not None
-        live._REMOVAL_LEASES[token].expires_at = time.monotonic() - 1
-        assert live.removal_in_progress() is True
-        assert live.removal_in_progress() is True
-        live._REMOVAL_LEASES[token].expires_at = (
+        leases._REMOVAL_LEASES[token].expires_at = time.monotonic() - 1
+        assert leases.removal_in_progress() is True
+        assert leases.removal_in_progress() is True
+        leases._REMOVAL_LEASES[token].expires_at = (
             time.monotonic() - live._REMOVAL_LEASE_GRACE_SECS - 1
         )
-        assert live.removal_in_progress() is False
-        assert token not in live._REMOVAL_LEASES
+        assert leases.removal_in_progress() is False
+        assert token not in leases._REMOVAL_LEASES
 
     def test_release_ends_the_barrier_early(self, clean_leases) -> None:
-        token = live.acquire_removal_lease("/wt/a")
+        leases = clean_leases
+        token = self._acquire("/wt/a")
         assert token is not None
-        live._REMOVAL_LEASES[token].expires_at = time.monotonic() - 1
-        assert live.removal_in_progress()
-        live.release_removal_lease(token)
-        assert not live.removal_in_progress()
+        leases._REMOVAL_LEASES[token].expires_at = time.monotonic() - 1
+        assert leases.removal_in_progress()
+        leases.release_removal_lease(token)
+        assert not leases.removal_in_progress()
 
     def test_grace_covers_the_git_mutation_timeout(self) -> None:
         """The barrier shields a mutation only while the mutation cannot outlive it:
@@ -525,9 +543,11 @@ class TestRemovalLeasesInTheGateway:
 
     @pytest.mark.asyncio
     async def test_no_lease_while_a_cutover_holds_the_lock(self, clean_leases) -> None:
-        async with live._MAKE_LIVE_LOCK:
-            assert live.acquire_removal_lease("/wt/a") is None
-        assert live.acquire_removal_lease("/wt/a") is not None
+        from kiro_crew.gateway_cutover import cutover
+
+        async with cutover._MAKE_LIVE_LOCK:
+            assert self._acquire("/wt/a") is None
+        assert self._acquire("/wt/a") is not None
 
     def test_outstanding_leases_are_capped_and_the_cap_is_a_refusal(
         self, clean_leases, monkeypatch
@@ -537,32 +557,38 @@ class TestRemovalLeasesInTheGateway:
         without bound (each entry outlives its TTL by the grace barrier). At the cap the
         acquisition is refused — the ordinary ``busy`` answer — and recovers once a lease
         is released or its barrier passes."""
-        cap = live._REMOVAL_LEASE_MAX_OUTSTANDING
-        tokens = [live.acquire_removal_lease(f"/wt/{i}") for i in range(cap)]
+        leases = clean_leases
+        cap = leases._REMOVAL_LEASE_MAX_OUTSTANDING
+        tokens = [self._acquire(f"/wt/{i}") for i in range(cap)]
         assert all(tokens)
-        assert live.acquire_removal_lease("/wt/overflow") is None
-        assert len(live._REMOVAL_LEASES) == cap, "the refusal must not mint a token"
-        live.release_removal_lease(tokens[0])
-        assert live.acquire_removal_lease("/wt/again") is not None
-        assert live.acquire_removal_lease("/wt/overflow") is None
+        assert self._acquire("/wt/overflow") is None
+        assert len(leases._REMOVAL_LEASES) == cap, "the refusal must not mint a token"
+        leases.release_removal_lease(tokens[0])
+        assert self._acquire("/wt/again") is not None
+        assert self._acquire("/wt/overflow") is None
         # Expiry past the grace barrier frees the slots too.
         far = time.monotonic() + live._REMOVAL_LEASE_TTL_SECS + live._REMOVAL_LEASE_GRACE_SECS + 1
-        monkeypatch.setattr(live.time, "monotonic", lambda: far)
-        assert live.acquire_removal_lease("/wt/late") is not None
+        monkeypatch.setattr(leases.time, "monotonic", lambda: far)
+        assert self._acquire("/wt/late") is not None
 
-    def test_the_cap_exceeds_the_parallel_prune_width(self) -> None:
+    def test_the_cap_exceeds_the_parallel_prune_width(self, clean_leases) -> None:
         from backend import worktree_ops
 
-        assert live._REMOVAL_LEASE_MAX_OUTSTANDING >= 4 * worktree_ops._PRUNE_CONCURRENCY
+        assert clean_leases._REMOVAL_LEASE_MAX_OUTSTANDING >= 4 * worktree_ops._PRUNE_CONCURRENCY
 
     @pytest.mark.asyncio
-    async def test_gateway_local_removal_lease_context(self, clean_leases) -> None:
-        async with live.removal_lease("/wt/a") as granted:
-            assert granted.granted is True and granted.refusal is None
-            assert live.removal_in_progress()
-            assert live.removal_lease_lost("/wt/a") is False
-        assert not live.removal_in_progress()
-        assert "/wt/a" not in live._LEASE_LOSS_EVENTS
+    async def test_a_process_with_no_lease_client_is_refused_a_removal_lease(
+        self, clean_leases, monkeypatch
+    ) -> None:
+        """The gateway runs no removal, so with no lease client there is nothing to
+        lease from: the removal is refused as unavailable, and no lease is minted."""
+        monkeypatch.setattr(live, "_REMOVAL_LEASE_CLIENT", None)
+        async with live.removal_lease("/wt/a") as outcome:
+            assert outcome.granted is False and outcome.refusal == "unavailable"
+            assert not outcome
+            assert not clean_leases.removal_in_progress()
+            assert "/wt/a" not in live._LEASE_LOSS_EVENTS
+        assert not clean_leases._REMOVAL_LEASES
 
 
 class TestRemovalLeasesFromTheBackend:
@@ -593,7 +619,7 @@ class TestRemovalLeasesFromTheBackend:
         try:
             async with live.removal_lease("/wt/a") as granted:
                 assert granted.granted is True and granted.refusal is None
-                assert not live._REMOVAL_LEASES, "the backend must not touch gateway state"
+                assert not clean_leases._REMOVAL_LEASES, "the backend must not touch gateway state"
         finally:
             live.install_removal_lease_client(None)
         assert calls == [("acquire", "/wt/a"), ("release", "cap-1")]
