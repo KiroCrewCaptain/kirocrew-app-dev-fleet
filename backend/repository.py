@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import functools
 import locale
 import logging
 import os
@@ -13,7 +14,7 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 from . import runtime, scratch_worktrees
-from ._host import read_json_or
+from ._host import read_json_or, running_package_dir
 from .thread_pool import blocking_executor
 
 logger = logging.getLogger(__name__)
@@ -125,18 +126,33 @@ def _repo() -> str:
     return MAIN_REPO
 
 
+@functools.cache
+def _package_dir_name() -> str:
+    """The folder a Kiro Crew checkout keeps its package in, under ``src/``.
+
+    The running package's own folder name (``running_package_dir().name``): every
+    checkout this app manages is a checkout of the Kiro Crew it runs under, so its
+    layout is the running one's. Kept for the process, as the loaded package does
+    not move.
+    """
+    return running_package_dir().name
+
+
+def _checkout_static_dist(root: str | os.PathLike[str]) -> Path:
+    """Where the checkout at *root* stages the dashboard bundle it serves."""
+    return Path(root) / "src" / _package_dir_name() / "static" / "dist"
+
+
 def _own_source_checkout() -> str | None:
     """The source checkout whose code this process is EXECUTING, or None.
 
-    Derived from the location of the loaded module, so it needs no configuration
+    Derived from the location of the loaded package, so it needs no configuration
     and cannot go stale. None for a packaged or site-packages install, which is
     not a checkout at all.
     """
-    import kiro_crew
-
-    here = Path(kiro_crew.__file__).resolve()
-    for parent in here.parents:
-        if parent.name == "src" and (parent / "kiro_crew").is_dir():
+    package = running_package_dir()
+    for parent in (package, *package.parents):
+        if parent.name == "src" and (parent / _package_dir_name()).is_dir():
             return str(parent.parent)
     return None
 
@@ -155,7 +171,7 @@ def _is_kirocrew_checkout(path: str) -> bool:
         p = Path(path)
         return (
             (p / ".git").exists()
-            and (p / "src" / "kiro_crew").is_dir()
+            and (p / "src" / _package_dir_name()).is_dir()
             and (p / "pyproject.toml").is_file()
         )
     except (OSError, RuntimeError, ValueError):
@@ -545,7 +561,7 @@ async def ensure_main_repo_discovered() -> None:
                 if valid
                 else (
                     f"not a Kiro Crew checkout: {discovered} exists but does not carry the "
-                    f"markers (.git, src/kiro_crew/, pyproject.toml). {hint}"
+                    f"markers (.git, src/{_package_dir_name()}/, pyproject.toml). {hint}"
                 )
             )
         MAIN_REPO = discovered

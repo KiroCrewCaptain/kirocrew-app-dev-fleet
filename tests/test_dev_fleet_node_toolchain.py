@@ -195,24 +195,27 @@ def test_startup_warms_the_build_path():
 
 
 # --- the advertised remedy must actually work on retry ---
-def test_invalidate_drops_both_cache_layers(node_dir):
+def test_invalidate_drops_both_cache_layers(node_dir, tmp_path):
     """The banner says "run ensure-node.sh and press Pull + build again".
 
     That is only true if BOTH memo layers are dropped: `_BUILD_PATH_CACHE` and
     `node_bin_dirs`'s lru_cache. Leaving either one makes the remedy inert for
     the long-lived gateway that printed it. The memo is the gateway's own
-    resolver's, which the backend SDK's `node_bin_dirs` answers from, so the
+    resolver's, which the backend SDK's `node_bin_dirs(refresh=True)` drops, so the
     stand-in replaces that resolver and the build path reaches it through the SDK.
+    The walk waits for the retry's build path: walking at the failure would search
+    before the user ran the remedy and keep that answer.
     """
     from kiro_crew import env as host_env
 
     from backend import _host
 
     cleared: list[str] = []
+    found = [str(node_dir)]
 
     class _Resolver:
         def __call__(self):
-            return (str(node_dir),)
+            return tuple(found)
 
         def cache_clear(self):
             cleared.append("lru")
@@ -221,13 +224,22 @@ def test_invalidate_drops_both_cache_layers(node_dir):
         # The node_dir fixture stubs the module's binding; this test needs the real one.
         patch.object(runtime, "node_bin_dirs", _host.node_bin_dirs),
         patch.object(host_env, "node_bin_dirs", _Resolver()),
+        patch.object(runtime, "_NODE_DIRS_STALE", False),
     ):
         runtime._BUILD_PATH_CACHE = None
         assert runtime._build_path().split(os.pathsep)[0] == str(node_dir)
         assert runtime._BUILD_PATH_CACHE is not None
+        assert cleared == [], "a first build path answers from the kept walk"
         runtime._invalidate_toolchain_cache()
         assert runtime._BUILD_PATH_CACHE is None, "_BUILD_PATH_CACHE not dropped"
-    assert cleared == ["lru"], "node_bin_dirs.cache_clear() was not called"
+        assert cleared == [], "the walk ran at the failure, before the remedy"
+        # The user runs ensure-node.sh, which records a Node the first walk missed.
+        found.insert(0, str(tmp_path / "ensured-node" / "bin"))
+        assert runtime._build_path().split(os.pathsep)[0] == found[0]
+        assert cleared == ["lru"], "node_bin_dirs.cache_clear() was not called"
+        runtime._BUILD_PATH_CACHE = None
+        runtime._build_path()
+        assert cleared == ["lru"], "one invalidation refreshes one build path, not every one"
 
 
 def test_npm_not_found_path_invalidates_so_a_retry_rescans():

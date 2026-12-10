@@ -71,6 +71,19 @@ async def test_sync_preflight_probes_the_incoming_ref_not_the_working_tree(monke
 
 
 @pytest.mark.asyncio
+async def test_sync_names_the_checkouts_static_dist_to_the_preflight(monkeypatch):
+    """The snapshot imports nothing that knows the checkout's layout, so the sync names
+    the folder its build fingerprint is in, under the running package's own name."""
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
+    _, _cmd, steps = await _run_sync(mod, [])
+    probe = next(s["argv"] for s in steps if s["label"] == mod._PREFLIGHT_LABEL)
+    package = Path(kiro_crew.__file__).resolve().parent.name
+    expected = Path(_SYNC_REPO, "src", package, "static", "dist")
+    assert probe[probe.index("--static-dist") + 1] == str(expected), probe
+    assert "--emit-frontend-skip" in probe, probe
+
+
+@pytest.mark.asyncio
 async def test_sync_skips_the_preflight_on_an_edition_checkout(monkeypatch):
     """The edition path runs no npm, so a probe could only produce a false refusal."""
     monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: True)
@@ -786,6 +799,33 @@ async def test_an_early_refusal_removes_what_was_staged(monkeypatch, tmp_path, r
     assert staged_before == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
     assert _staged_in(tmp_path) == [], "the refusal left the staged snapshots behind"
     assert not [p for p in spawn_temporaries if p.exists()], "a step's spawn temporary leaked"
+
+
+@pytest.mark.asyncio
+async def test_a_build_path_the_sdk_refuses_removes_what_was_staged(monkeypatch, tmp_path):
+    """The SDK's build argv refuses a path that names no single place (here a bare
+    ``npm``) before any list is built. The sync answers with that refusal, starts no
+    run, and removes the preflight and dependency-sync snapshots staged before it."""
+    from backend import worktree_ops_sync as sync_mod
+
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
+    monkeypatch.setattr(runtime_mod, "_toolchain_bin", lambda name: name)
+    _stage_under(monkeypatch, tmp_path)
+    staged_at_refusal: list[str] = []
+    real_argv = sync_mod.frontend_build_argv
+
+    def _build_argv(*args, **kwargs):
+        staged_at_refusal[:] = _staged_in(tmp_path)
+        return real_argv(*args, **kwargs)
+
+    monkeypatch.setattr(sync_mod, "frontend_build_argv", _build_argv)
+    result, cmd, _steps = await _run_sync(mod, ["/fake/.venv/bin/kirocrew"])
+
+    assert result.get("ok") is False, result
+    assert result["error"].startswith("refusing to sync: npm "), result
+    assert cmd is None, "the sync started a run despite the refusal"
+    assert staged_at_refusal == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
+    assert _staged_in(tmp_path) == [], "the refusal left the staged snapshots behind"
 
 
 @pytest.mark.asyncio

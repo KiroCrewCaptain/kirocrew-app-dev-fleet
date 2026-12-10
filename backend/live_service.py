@@ -22,6 +22,7 @@ from typing import Any
 
 from kiro_crew import platform_compat
 from . import gateway_service, repository, runtime
+from ._host import running_package_dir
 from kiro_crew.instances import run_marker
 from kiro_crew.service import live_target
 
@@ -36,10 +37,8 @@ def _own_checkout_path() -> str | None:
     ``<checkout>/src/kiro_crew/__init__.py``.
     """
     try:
-        import kiro_crew as _pkg
-
-        p = Path(_pkg.__file__).resolve()
-        for parent in p.parents:
+        package = running_package_dir()
+        for parent in (package, *package.parents):
             if (parent / ".git").exists() or (parent / "pyproject.toml").is_file():
                 return str(parent)
     except Exception:  # noqa: BLE001 -- identity probe must never crash callers

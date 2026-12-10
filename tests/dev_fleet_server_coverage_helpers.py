@@ -71,6 +71,7 @@ def _pin_module_state(_floor_monkeypatch):
     _floor_monkeypatch.setattr(fleet_state, "_PROVISION_INFLIGHT", {})
     _floor_monkeypatch.setattr(runtime, "_RUNS", {})
     _floor_monkeypatch.setattr(runtime, "_BUILD_PATH_CACHE", "/usr/bin")
+    _floor_monkeypatch.setattr(runtime, "_NODE_DIRS_STALE", False)
     _floor_monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock())
     _floor_monkeypatch.setattr(worktree_ops, "_pod_env", lambda: {})
     # Shutdown admission state: each test starts with a clean (non-shutdown) process.

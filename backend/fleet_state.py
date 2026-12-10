@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import git_facts, live, repository, runtime
-from ._host import is_link_or_junction
+from ._host import is_link_or_junction, running_package_dir
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
 
@@ -36,7 +36,7 @@ def _build_pending() -> bool:
     try:
         # Path("") is Path("."), which would stat this process's own tree —
         # no checkout means nothing can be pending.
-        dist = Path(repository._repo()) / "src" / "kiro_crew" / "static" / "dist"
+        dist = repository._checkout_static_dist(repository._repo())
         if not dist.exists():
             return False
         # stat() follows a symlink on purpose: a source-tree install points
@@ -811,10 +811,8 @@ def _serving_install_reason_sync(main_repo: str, managed: "tuple[str, ...]") -> 
     # install is RUNNING: it is the very code this process executes, so it cannot
     # disagree with the process the way a PATH-resolved binary can. (The built-in
     # read its own ``__file__``, which sat inside that package; this app's files
-    # live in the app's own directory, so the package is asked directly.)
-    import kiro_crew
-
-    pkg = Path(kiro_crew.__file__).resolve().parent
+    # live in the app's own directory, so the SDK is asked for the package's.)
+    pkg = running_package_dir()
     for candidate in (main_repo, *managed):
         if not candidate:
             continue

@@ -22,6 +22,7 @@ from ._host import (
     GitHookScanError,
     dep_sync_module_path,
     edition_configured,
+    frontend_build_argv,
     installed_package_origin,
     locked_console_scripts,
     pid_identity_alive,
@@ -193,6 +194,10 @@ def _frontend_build_steps(
     ``git_bin`` is the sync's trusted-bin absolute git path; it is threaded into
     ``build_and_stage`` so the read-only build-source fingerprint's git calls use
     a trusted binary rather than a PATH search.
+
+    The build step's argv is the backend SDK's ``frontend_build_argv``, which raises
+    ``TypeError`` or ``ValueError`` for a path that does not name one place on its own
+    (absolute, with a drive on Windows, no NUL) before any list is built.
     """
     return [
         ([npm_bin, "ci", "--prefix", "website"], "strict", runtime._build_env(), "npm ci"),
@@ -210,18 +215,11 @@ def _frontend_build_steps(
         # carrying build_and_stage, turning an older target into an ImportError
         # that fails the whole Pull+Build. The repo to build, npm's resolved
         # trusted path, and git's trusted path are passed in rather than
-        # re-resolved.
+        # re-resolved. The SDK's argv is that interpreter (with ``-P``, so the
+        # working directory never shadows the import) running the gateway's own
+        # build_and_stage; it is prepared and run strict like every build step.
         (
-            [
-                sys.executable,
-                "-c",
-                "import sys;from kiro_crew.frontend import build_and_stage;"
-                "sys.exit(0 if build_and_stage(sys.argv[1], npm=sys.argv[2], "
-                "git=sys.argv[3]) else 1)",
-                repo,
-                npm_bin,
-                git_bin,
-            ],
+            frontend_build_argv(repo, npm=npm_bin, git=git_bin),
             "strict",
             runtime._build_env(),
             "npm build + stage",
@@ -570,6 +568,11 @@ async def _sync_start_locked() -> dict:
                     str(repo),
                     "--ref",
                     sync_base_ref,
+                    # Where the checkout stages its bundle, beside the build
+                    # fingerprint the frontend-skip verdict compares. The snapshot
+                    # imports nothing that knows the layout, so it is named here.
+                    "--static-dist",
+                    str(repository._checkout_static_dist(repo)),
                     # Asks this step to exit EXIT_FRONTEND_SKIP (a reserved code
                     # trusted only from this step) when the incoming ref proves
                     # the frontend install/build is already present, so the
@@ -630,6 +633,16 @@ async def _sync_start_locked() -> dict:
             ),
         ]
     raw_steps: list[tuple[list[str], str, dict, str]] = steps
+    cleanups: list[str] = []
+    # The preflight's snapshot is removed with the run's other temporaries. It is
+    # registered here rather than left behind: a leaked mkdtemp per sync is how
+    # the dependency-only path already accumulates one, and repeating that would
+    # litter the operator's temp directory on every Pull + Build.
+    cleanups.extend(preflight_cleanup)
+    if dep_sync_snapshot is not None:
+        # File first, then its directory: the cleanup loop removes entries in
+        # order, and a directory cannot go until it is empty.
+        cleanups += [str(dep_sync_snapshot), str(dep_sync_snapshot.parent)]
     # The whole FRONTEND half of the sync is skipped on an edition checkout.
     #
     # The build runs under _build_env(), whose allowlist (_SAFE_ENV_KEYS) drops
@@ -667,17 +680,13 @@ async def _sync_start_locked() -> dict:
         # that reproduces a byte-identical bundle. The decision is made
         # post-fetch, carried by the preflight's trusted exit code rather than
         # in-process here where the ref is not yet fetched.
-        raw_steps += _frontend_build_steps(npm_bin=npm_bin, git_bin=git_bin, repo=str(repo))
-    cleanups: list[str] = []
-    # The preflight's snapshot is removed with the run's other temporaries. It is
-    # registered here rather than left behind: a leaked mkdtemp per sync is how
-    # the dependency-only path already accumulates one, and repeating that would
-    # litter the operator's temp directory on every Pull + Build.
-    cleanups.extend(preflight_cleanup)
-    if dep_sync_snapshot is not None:
-        # File first, then its directory: the cleanup loop removes entries in
-        # order, and a directory cannot go until it is empty.
-        cleanups += [str(dep_sync_snapshot), str(dep_sync_snapshot.parent)]
+        try:
+            raw_steps += _frontend_build_steps(npm_bin=npm_bin, git_bin=git_bin, repo=str(repo))
+        except (TypeError, ValueError) as exc:
+            # A checkout, npm or git path that does not name one place on its own;
+            # nothing has run, so the snapshots staged above go with the refusal.
+            _remove_staged(cleanups)
+            return {"ok": False, "error": f"refusing to sync: {exc}"}
     wrapped_steps: list[dict] = []
     for argv, mode, base_env, label in raw_steps:
         # A step that cannot be scanned or prepared refuses the sync in _run_cmd's two
