@@ -106,10 +106,16 @@ class TestRegistration:
 # --- a gateway stand-in: the token middleware's contract, not its implementation ---
 
 
+#: The one Security Event Log row mounting the routes leaves on a fresh data home: the
+#: empty pod-trust baseline, written through the app's sealed record.
+_BASELINE_WRITE = ("app:dev-fleet", "dev-fleet.sealed_record.write", "allowed")
+
+
 def _make_app(*, principal_app: str | None, user: str = "owner", owner_id: str = "owner"):
     """An aiohttp app with the routes mounted and ``request['app']`` / ``request['user']``
     pre-stamped the way ``token_auth_middleware`` does: ``""`` for a dashboard user,
-    the app name for an app token, ABSENT when unauthenticated."""
+    the app name for an app token, ABSENT when unauthenticated. Mounting them writes the
+    pod-trust baseline (:data:`_BASELINE_WRITE`)."""
 
     @web.middleware
     async def _stamp(request: web.Request, handler):
@@ -173,6 +179,7 @@ class TestADisabledApp:
         finally:
             await client.close()
         assert [(r["operation"], r["outcome"], r["resources"]) for r in rows] == [
+            (*_BASELINE_WRITE[1:], "dev-fleet.record.json bytes=2"),
             (
                 "dev-fleet.dev_fleet_gateway_route_disabled",
                 "denied",
@@ -265,7 +272,8 @@ class TestThePodTokenRoute:
         finally:
             await client.close()
         assert [(r["caller"], r["operation"], r["outcome"]) for r in rows] == [
-            ("app:dev-fleet", "dev-fleet.dev_fleet_pod_token", "success")
+            _BASELINE_WRITE,
+            ("app:dev-fleet", "dev-fleet.dev_fleet_pod_token", "success"),
         ]
         assert "SECRET" not in json.dumps(rows)
 
