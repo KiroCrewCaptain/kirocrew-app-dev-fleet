@@ -34,7 +34,8 @@ from pathlib import Path
 from typing import Any
 
 from . import repository
-from kiro_crew.apps.host_exec_grants import GRANTS_LEAF, host_exec_granted
+from ._host import host_exec_granted
+from kiro_crew.apps.host_exec_grants import GRANTS_LEAF
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from .thread_pool import blocking_executor
@@ -162,7 +163,7 @@ def mark_fresh_baseline() -> None:
     """
     global _BASELINE_PENDING
     try:
-        if _store_path().exists() or host_exec_granted(APP_NAME):
+        if _store_path().exists() or host_exec_granted():
             return
         with _WRITE_LOCK:
             if _read_store() is None:
@@ -197,7 +198,7 @@ async def adopt_existing() -> None:
         store_exists = await loop.run_in_executor(
             blocking_executor(), lambda: _store_path().exists()
         )
-        if store_exists or not await asyncio.to_thread(host_exec_granted, APP_NAME):
+        if store_exists or not await asyncio.to_thread(host_exec_granted):
             return
         await repository.ensure_main_repo_discovered()
         await loop.run_in_executor(blocking_executor(), _adopt_sync, repository._repo())

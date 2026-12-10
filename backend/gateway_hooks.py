@@ -13,12 +13,18 @@ is handed to the registry with its path made relative to the app's namespace. So
 paths, methods and handlers are the built-in's one for one, and each handler still
 runs its own gates (enabled state, owner-only, Dev Fleet's own app token, loopback
 plus internal auth).
+
+The gateway hands each hook and route call the context it built for this app from the
+app's own record. Each hook binds it (``_host.bind``) before any of the app's code
+runs, so the gates read their seams from that context and from nothing a caller built.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
+
+from . import _host
 
 #: The namespace the gateway serves an app's hook routes under.
 _PREFIX = "/api/apps/dev-fleet"
@@ -74,7 +80,8 @@ def _relative(path: str) -> str:
 
 
 def _adapt(handler: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-    async def _handler(request: Any, _ctx: Any) -> Any:
+    async def _handler(request: Any, ctx: Any) -> Any:
+        _host.bind(ctx)
         return await handler(request)
 
     _handler.__name__ = getattr(handler, "__name__", "_handler")
@@ -99,7 +106,11 @@ def collect_routes() -> list[tuple[str, str, Callable[..., Awaitable[Any]]]]:
 
 
 def register_routes(ctx: Any) -> list[Route]:
-    """``backend.hooks.routes``: the built-in's in-gateway routes, made relative."""
+    """``backend.hooks.routes``: the built-in's in-gateway routes, made relative.
+
+    Binds *ctx* first: ``gateway_routes.register_routes`` reads the owner's grant.
+    """
+    _host.bind(ctx)
     return [Route(method, _relative(path), _adapt(handler)) for method, path, handler in collect_routes()]
 
 
@@ -119,6 +130,7 @@ async def on_startup(ctx: Any) -> None:
     """
     from . import pod_trust, thread_pool
 
+    _host.bind(ctx)
     thread_pool.start_blocking_executor()
     await pod_trust.adopt_existing()
 

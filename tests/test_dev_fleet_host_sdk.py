@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -170,6 +171,7 @@ def test_a_false_constant_is_provided_not_missing(monkeypatch):
 
 
 class _Raising:
+    name = _host.APP_NAME
     sdk_level = _host.REQUIRED_SDK_LEVEL
 
     @property
@@ -177,21 +179,212 @@ class _Raising:
         raise RuntimeError("seam failed")
 
 
+class _Nameless:
+    sdk_level = _host.REQUIRED_SDK_LEVEL
+    data_home = "/home/crew"
+
+    @property
+    def name(self):
+        raise RuntimeError("no name")
+
+
+def _own(**fields):
+    return SimpleNamespace(name=_host.APP_NAME, **fields)
+
+
 def test_seam_reads_the_bound_context_at_its_level(monkeypatch):
     monkeypatch.setattr(_host, "_ctx", None)
     assert _host.seam("data_home") is None, "no context is bound until the hooks bind one"
 
-    ctx = SimpleNamespace(sdk_level=_host.REQUIRED_SDK_LEVEL, data_home="/home/crew")
+    ctx = _own(sdk_level=_host.REQUIRED_SDK_LEVEL, data_home="/home/crew")
     _host.bind(ctx)
     assert _host.seam("data_home") == "/home/crew"
     assert _host.seam("data_home", level=_host.REQUIRED_SDK_LEVEL + 1) is None
     assert _host.seam("absent") is None
 
-    _host.bind(SimpleNamespace(sdk_level=True, data_home="/home/crew"))
+    _host.bind(_own(sdk_level=True, data_home="/home/crew"))
     assert _host.seam("data_home", level=1) is None, "a bool is not a level"
 
     _host.bind(_Raising())
     assert _host.seam("broken") is None
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        None,
+        SimpleNamespace(sdk_level=_host.REQUIRED_SDK_LEVEL, data_home="/home/crew"),
+        SimpleNamespace(name="md-notebook", sdk_level=_host.REQUIRED_SDK_LEVEL, data_home="/x"),
+        _Nameless(),
+    ],
+    ids=["none", "unnamed", "another-app", "unreadable-name"],
+)
+def test_bind_takes_only_this_apps_own_context(monkeypatch, gateway_ctx, ctx):
+    """A context the gateway built for another app, or none, binds nothing."""
+    monkeypatch.setattr(_host, "_ctx", gateway_ctx)
+    _host.bind(ctx)
+    assert _host._ctx is None
+    assert _host.seam("data_home", level=0) is None
+
+
+@pytest.mark.asyncio
+async def test_each_hook_binds_the_context_the_gateway_hands_it(monkeypatch, tmp_path):
+    """The routes hook, the startup hook and each route call bind the gateway's context
+    before any app code runs; the route adapter no longer drops it."""
+    from kiro_crew.apps.context import build_app_context
+
+    from backend import gateway_hooks, pod_trust, thread_pool
+
+    handed = build_app_context(_host.APP_NAME, tmp_path / "handed")
+    monkeypatch.setattr(_host, "_ctx", None)
+    gateway_hooks.register_routes(handed)
+    assert _host._ctx is handed
+
+    async def _adopt() -> None:
+        assert _host._ctx is handed, "bound before the startup work reads it"
+
+    monkeypatch.setattr(pod_trust, "adopt_existing", _adopt)
+    monkeypatch.setattr(thread_pool, "start_blocking_executor", lambda: None)
+    monkeypatch.setattr(_host, "_ctx", None)
+    await gateway_hooks.on_startup(handed)
+    assert _host._ctx is handed
+
+    seen: list[object] = []
+
+    async def _route(request):
+        seen.append(_host._ctx)
+        return "answered"
+
+    adapted = gateway_hooks._adapt(_route)
+    monkeypatch.setattr(_host, "_ctx", None)
+    assert await adapted(object(), handed) == "answered"
+    assert await adapted(object(), build_app_context("md-notebook", tmp_path / "other")) == "answered"
+    assert seen == [handed, None]
+
+
+def _pinned_context_seam_levels() -> dict[str, int]:
+    """``_CONTEXT_SEAMS`` of the pinned Kiro Crew's ``scripts/adoption_pin.py``."""
+    import kiro_crew
+
+    script = Path(kiro_crew.__file__).resolve().parents[2] / "scripts" / "adoption_pin.py"
+    if not script.is_file():
+        pytest.skip("the pinned Kiro Crew is not a source checkout")
+    for node in _tree(script).body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "_CONTEXT_SEAMS" for t in node.targets)
+        ):
+            return ast.literal_eval(node.value)
+    raise AssertionError("adoption_pin.py has no _CONTEXT_SEAMS table")
+
+
+def test_each_context_seam_is_published_at_its_level(gateway_ctx):
+    """Every seam the gateway side reads is on a real context, at the level the pin's
+    adoption tool lists, and at or below the app's required level."""
+    pinned = _pinned_context_seam_levels()
+    for name, level in _host.SEAM_LEVELS.items():
+        assert level <= _host.REQUIRED_SDK_LEVEL, name
+        owner, _, method = name.partition(".")
+        seam = getattr(gateway_ctx, owner)
+        assert seam is not None, name
+        if method:
+            assert callable(getattr(seam, method)), name
+        elif owner in pinned:
+            assert pinned[owner] == level, name
+        else:
+            assert level <= 1, f"{name} is not in the pin's table, so it predates level 2"
+    assert gateway_ctx.sdk_level >= max(_host.SEAM_LEVELS.values())
+
+
+def test_the_lifecycle_reads_answer_for_this_apps_own_name(monkeypatch):
+    from kiro_crew.apps import host_exec_grants, manager
+
+    asked: list[tuple[str, str]] = []
+
+    def _granted(name):
+        asked.append(("granted", name))
+        return True
+
+    def _enabled(name):
+        asked.append(("enabled", name))
+        return True
+
+    monkeypatch.setattr(host_exec_grants, "host_exec_granted", _granted)
+    monkeypatch.setattr(manager, "is_app_enabled", _enabled)
+    assert _host.host_exec_granted() is True
+    assert _host.is_enabled() is True
+    assert asked == [("granted", "dev-fleet"), ("enabled", "dev-fleet")]
+
+    monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda name: 1)
+    assert _host.host_exec_granted() is False, "only a True answer is a grant"
+
+
+@pytest.mark.asyncio
+async def test_with_no_context_every_gate_refuses(monkeypatch):
+    """The spawned backend binds none, and a gateway that handed none binds none."""
+    from aiohttp.test_utils import make_mocked_request
+    from kiro_crew.apps import host_exec_grants, manager
+
+    monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda name: True)
+    monkeypatch.setattr(manager, "is_app_enabled", lambda name: True)
+    monkeypatch.setattr(_host, "_ctx", None)
+    request = make_mocked_request("POST", "/api/apps/dev-fleet/pod/up")
+    request["internal_auth"] = True
+    request["app"] = ""
+    request["user"] = "owner"
+
+    assert _host.host_exec_granted() is False
+    assert _host.is_enabled() is False
+    assert _host.is_local_internal_caller(request) is False
+
+    refused = await _host.require_owner(request, "dev_fleet_pod_token")
+    assert refused is not None and refused.status == 403
+    assert json.loads(refused.body) == {
+        "error": "owner authorization required",
+        "code": "owner_only",
+    }
+
+
+def test_a_gate_whose_seam_raises_refuses(monkeypatch, gateway_ctx):
+    def _boom(*_a, **_k):
+        raise RuntimeError("seam failed")
+
+    monkeypatch.setattr(gateway_ctx, "is_local_internal_caller", _boom)
+    monkeypatch.setattr(gateway_ctx.lifecycle, "is_enabled", _boom)
+    monkeypatch.setattr(gateway_ctx.lifecycle, "host_exec_granted", _boom)
+    assert _host.is_local_internal_caller(object()) is False
+    assert _host.is_enabled() is False
+    assert _host.host_exec_granted() is False
+
+
+@pytest.mark.asyncio
+async def test_the_owner_gate_is_the_contexts(monkeypatch, gateway_ctx):
+    """``require_owner`` is the context's own, with the operation the app names."""
+    seen: list[str] = []
+    refusal = object()
+
+    async def _gate(request, operation):
+        seen.append(operation)
+        return refusal
+
+    monkeypatch.setattr(gateway_ctx, "require_owner", _gate)
+    assert await _host.require_owner(object(), "dev_fleet_pod_token") is refusal
+    assert seen == ["dev_fleet_pod_token"]
+
+
+def test_the_local_caller_gate_is_the_contexts(monkeypatch, gateway_ctx):
+    seen: list[object] = []
+    request = object()
+
+    def _check(req):
+        seen.append(req)
+        return True
+
+    monkeypatch.setattr(gateway_ctx, "is_local_internal_caller", _check)
+    assert _host.is_local_internal_caller(request) is True
+    assert seen == [request]
+    monkeypatch.setattr(gateway_ctx, "is_local_internal_caller", lambda req: 1)
+    assert _host.is_local_internal_caller(request) is False, "only a True answer admits"
 
 
 def test_redaction_keeps_the_text_of_the_sdks_outbound_pass(monkeypatch):

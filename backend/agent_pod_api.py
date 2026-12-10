@@ -70,12 +70,9 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.apps.host_exec_grants import host_exec_granted
 from kiro_crew.sel import sel
 
-from ._host import IS_WINDOWS
-
-APP_NAME = "dev-fleet"
+from ._host import IS_WINDOWS, host_exec_granted, is_local_internal_caller
 
 # Bound on a pod name accepted from a caller. `rt.validate_name` is the real
 # authority (and runs inside the CLI), but a name also reaches `git worktree
@@ -94,41 +91,36 @@ def _machine_only(
     cookie auth, and a ``local_only=False`` deployment reclassifies every strict path
     as "mixed" -- either way a caller holding only a dashboard cookie or an
     app-scoped token would arrive here. These routes start and stop local services
-    and delete a data directory, so both halves are re-checked at the handler, the
-    way ``/api/computer-use/frame`` does.
+    and delete a data directory, so the caller is re-checked at the handler, the way
+    ``/api/computer-use/frame`` does.
 
-    LOCAL ORIGIN IS A UNION, NOT A LOOPBACK ADDRESS. ``mcp_core`` prefers the
-    gateway's AF_UNIX socket whenever the file exists, which is the normal case on
-    POSIX -- the only platform where ``systemd --user`` pods exist at all -- and over
-    AF_UNIX ``request.remote`` is EMPTY, so ``is_loopback("")`` is False. Testing the
-    loopback half alone would 403 every pod tool on the platform the feature is for.
-    This mirrors the middleware's own condition (``_unix_sock is not None or
-    is_loopback(...)``, token_auth.py) rather than half of it.
+    The check is the context's ``is_local_internal_caller`` (``_host``): the
+    middleware's own verification of the secret or an agent-socket capability, on the
+    gateway's unix socket or a loopback peer, and never a request the SSM listener
+    admitted. Local origin is a union because ``mcp_core`` prefers the AF_UNIX socket,
+    where ``request.remote`` is empty. The seam writes the denial row; the claim the
+    middleware recorded only picks the refusal's wording.
     """
 
     @wraps(handler)
     async def _wrapped(request: web.Request) -> web.Response:
-        from kiro_crew.dashboard.origin import is_loopback, request_is_unix_socket
-
-        if not (request_is_unix_socket(request) or is_loopback(request.remote or "")):
-            _audit("machine_guard", request.path, "denied", error="non-local caller")
+        if is_local_internal_caller(request):
+            return await handler(request)
+        if request.get("internal_auth") is True:
             return web.json_response(
                 {"ok": False, "code": "loopback_only", "error": "local callers only"}, status=403
             )
-        if request.get("internal_auth") is not True:
-            _audit("machine_guard", request.path, "denied", error="internal secret required")
-            return web.json_response(
-                {
-                    "ok": False,
-                    "code": "internal_secret_required",
-                    "error": (
-                        "pod lifecycle is reachable only by a local Kiro Crew process "
-                        "holding the internal secret"
-                    ),
-                },
-                status=403,
-            )
-        return await handler(request)
+        return web.json_response(
+            {
+                "ok": False,
+                "code": "internal_secret_required",
+                "error": (
+                    "pod lifecycle is reachable only by a local Kiro Crew process "
+                    "holding the internal secret"
+                ),
+            },
+            status=403,
+        )
 
     return _wrapped
 
@@ -138,16 +130,16 @@ def _require_enabled(
 ) -> Callable[[web.Request], Awaitable[web.Response]]:
     """Deny unless Dev Fleet holds a gateway-written host-exec grant (deny-by-default).
 
-    The gate reads ``host_exec_granted`` -- a marker the gateway writes under the
-    sealed, un-rename-around-able ``host-exec-grants/`` crew-home directory on an
-    owner-authenticated enable -- NOT ``is_app_enabled``. ``is_app_enabled`` reads
-    ``apps/dev-fleet/installed.json``, which sits under the agent-writable, renamable
-    ``apps/dev-fleet`` directory: a sandboxed shell can rename that directory aside
-    and plant a forged ``enabled: true`` at the original path, and starting a pod on
-    that would run its code outside the sandbox. The grant cannot be forged (the
-    directory is sealed read-only and only the gateway's enable path writes it), so a
-    pod starts only on a real owner enable. A ``to_thread`` for the blocking stat,
-    matching the former check.
+    The gate reads ``host_exec_granted`` (the context's ``lifecycle``, for this app's
+    own name) -- a marker the gateway writes under the sealed, un-rename-around-able
+    ``host-exec-grants/`` crew-home directory on an owner-authenticated enable -- NOT
+    ``is_enabled``, the read of ``apps/dev-fleet/installed.json``. That file sits under
+    the agent-writable, renamable ``apps/dev-fleet`` directory: a sandboxed shell can
+    rename that directory aside and plant a forged ``enabled: true`` at the original
+    path, and starting a pod on that would run its code outside the sandbox. The
+    grant cannot be forged (the directory is sealed read-only and only the gateway's
+    enable path writes it), so a pod starts only on a real owner enable. A
+    ``to_thread`` for the blocking stat, matching the former check.
     """
 
     @wraps(handler)
@@ -162,7 +154,7 @@ def _require_enabled(
 
 async def enabled_refusal() -> web.Response | None:
     """The 403 :func:`_require_enabled` answers without a host-exec grant, or None."""
-    if await asyncio.to_thread(host_exec_granted, APP_NAME):
+    if await asyncio.to_thread(host_exec_granted):
         return None
     return web.json_response(
         {
