@@ -70,9 +70,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.sel import sel
-
-from ._host import IS_WINDOWS, host_exec_granted, is_local_internal_caller
+from ._host import IS_WINDOWS, audit, host_exec_granted, is_local_internal_caller
 
 # Bound on a pod name accepted from a caller. `rt.validate_name` is the real
 # authority (and runs inside the CLI), but a name also reaches `git worktree
@@ -176,16 +174,11 @@ def _audit(op: str, target: str, outcome: str, *, error: str = "") -> None:
     Pod boot and teardown start and stop a long-lived local service and delete an
     isolated HOME, and the caller here is an agent rather than a person clicking a
     button -- so the trail is what makes an unattended run reviewable afterwards.
-    Fire-and-forget: the HTTP response is decided by the caller either way.
+    Fire-and-forget: the HTTP response is decided by the caller either way. The row
+    is the context's (``_host.audit``): caller ``app:dev-fleet``, operation
+    ``dev-fleet.dev_fleet.agent.<op>``.
     """
-    sel().log_api_access(
-        caller="agent:dev-fleet",
-        operation=f"dev_fleet.agent.{op}",
-        outcome=outcome,
-        source="builtin-app",
-        resources=target,
-        error=error[:200] if error else "",
-    )
+    audit(f"dev_fleet.agent.{op}", outcome, resources=target, error=error[:200] if error else "")
 
 
 def _clean_name(raw: Any) -> tuple[str, web.Response | None]:

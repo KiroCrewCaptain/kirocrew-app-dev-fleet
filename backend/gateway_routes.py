@@ -29,7 +29,7 @@ routes with its app token (``pointer_broker.py``).
 
 Served through ``backend.hooks.routes`` (``gateway_hooks.py``), so every handler
 checks the app's enabled state itself, like every other built-in did. The enabled
-state and the owner gate are the app context's (``_host``).
+state, the owner gate and the audit rows are the app context's (``_host``).
 """
 
 from __future__ import annotations
@@ -41,9 +41,8 @@ from typing import Any, Awaitable, Callable
 from aiohttp import web
 
 from . import pod_trust, repository, runtime
-from ._host import is_enabled, require_owner
+from ._host import audit, is_enabled, require_owner
 from .request_body import read_bounded_json
-from kiro_crew.sel import sel
 
 logger = logging.getLogger("kirocrew.app.dev-fleet.gateway")
 
@@ -56,21 +55,10 @@ _Handler = Callable[[web.Request], Awaitable[web.Response]]
 _APP_TOKEN_REFUSAL = "this is a dashboard-owner action; an app token cannot perform it"
 
 
-def _caller(request: web.Request) -> str:
-    return str(request.get("app") or request.get("user") or request.remote or "unknown")
-
-
 def _deny(
     request: web.Request, operation: str, error: str, *, status: int, code: str = "forbidden"
 ) -> web.Response:
-    sel().log_api_access(
-        caller=_caller(request),
-        operation=operation,
-        outcome="denied",
-        source="dev_fleet_gateway",
-        resources=request.path,
-        error=error,
-    )
+    audit(operation, "denied", resources=request.path, error=error)
     return web.json_response({"ok": False, "code": code, "error": error}, status=status)
 
 
@@ -205,7 +193,7 @@ async def handle_pod_token(request: web.Request) -> web.Response:
             status=409,
         )
     # ``_audit`` records the outcome and the redacted error only, never the token.
-    _audit(request, "dev_fleet_pod_token", result, target=name)
+    _audit("dev_fleet_pod_token", result, target=name)
     return web.json_response(result)
 
 
@@ -260,14 +248,13 @@ async def handle_create_release_worktree(request: web.Request) -> web.Response:
         # before the cancellation lands (`_run_uninterruptible`), so the tree can exist
         # with no reply sent. The request is recorded before the cancellation propagates.
         _audit(
-            request,
             "dev_fleet_create_release_worktree",
             {"error": "cancelled before a result was returned; the worktree may exist"},
             target=release_worktree.WORKTREE_NAME,
             outcome="cancelled",
         )
         raise
-    _audit(request, "dev_fleet_create_release_worktree", result, target=str(result.get("ref", "")))
+    _audit("dev_fleet_create_release_worktree", result, target=str(result.get("ref", "")))
     if result.get("ok"):
         return web.json_response(result)
     status = 503 if result.get("code") in _CREATE_WORKTREE_503_CODES else 409
@@ -277,7 +264,6 @@ async def handle_create_release_worktree(request: web.Request) -> web.Response:
 
 
 def _audit(
-    request: web.Request,
     operation: str,
     result: dict[str, Any],
     *,
@@ -287,20 +273,16 @@ def _audit(
     """One SEL record per mutation, mirroring the backend's ``_audited`` decorator.
 
     ``outcome`` replaces the success/denied reading of ``result`` for a request that
-    ended without one (``cancelled``).
+    ended without one (``cancelled``). The row is the context's (``_host.audit``),
+    attributed ``app:dev-fleet``; it never raises.
     """
     ok = bool(result.get("ok"))
-    try:
-        sel().log_api_access(
-            caller=_caller(request),
-            operation=operation,
-            outcome=outcome or ("success" if ok else "denied"),
-            source="dev_fleet_gateway",
-            resources=runtime._redact(target) if target else "",
-            error="" if ok else runtime._redact(str(result.get("error") or "")),
-        )
-    except Exception:  # pragma: no cover - audit must never change the outcome
-        logger.debug("SEL audit for %s failed", operation, exc_info=True)
+    audit(
+        operation,
+        outcome or ("success" if ok else "denied"),
+        resources=runtime._redact(target) if target else "",
+        error="" if ok else runtime._redact(str(result.get("error") or "")),
+    )
 
 
 def register_routes(app: web.Application) -> None:

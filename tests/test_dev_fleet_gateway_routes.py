@@ -136,21 +136,15 @@ def enabled(monkeypatch):
 
 
 @pytest.fixture
-def recorded(monkeypatch):
-    """Record the repository discovery and silence the audit sink."""
+def recorded(monkeypatch, audit_rows):
+    """Record the repository discovery and keep the audit rows off the real log."""
     calls: dict[str, Any] = {}
 
     async def _ensure():
         calls["discovered"] = True
 
     monkeypatch.setattr(gateway_routes.repository, "ensure_main_repo_discovered", _ensure)
-    monkeypatch.setattr(gateway_routes, "sel", lambda: _NullSel())
     return calls
-
-
-class _NullSel:
-    def log_api_access(self, **kwargs):
-        pass
 
 
 async def _client(app) -> TestClient:
@@ -161,18 +155,12 @@ async def _client(app) -> TestClient:
 
 class TestADisabledApp:
     @pytest.mark.asyncio
-    async def test_disabled_app_has_no_routes(self, recorded, monkeypatch) -> None:
+    async def test_disabled_app_has_no_routes(self, recorded, audit_rows, monkeypatch) -> None:
         """A disabled app answers 404 on every gateway route — and each such answer is a
         refused access, so it leaves the same SEL record every other denial here does
         (an authenticated caller probing a disabled app is exactly what an audit reads)."""
         monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: False)
-        rows: list[dict] = []
-
-        class _Sel:
-            def log_api_access(self, **kw):
-                rows.append(kw)
-
-        monkeypatch.setattr(gateway_routes, "sel", lambda: _Sel())
+        rows = audit_rows
         client = await _client(_make_app(principal_app=""))
         try:
             r = await client.post("/api/apps/dev-fleet/pod-token", json={"name": "feat"})
@@ -182,13 +170,18 @@ class TestADisabledApp:
         finally:
             await client.close()
         assert [(r["operation"], r["outcome"], r["resources"]) for r in rows] == [
-            ("dev_fleet_gateway_route_disabled", "denied", "/api/apps/dev-fleet/pod-token"),
             (
-                "dev_fleet_gateway_route_disabled",
+                "dev-fleet.dev_fleet_gateway_route_disabled",
+                "denied",
+                "/api/apps/dev-fleet/pod-token",
+            ),
+            (
+                "dev-fleet.dev_fleet_gateway_route_disabled",
                 "denied",
                 "/api/apps/dev-fleet/create-release-worktree",
             ),
         ]
+        assert {(r["caller"], r["source"]) for r in rows} == {("app:dev-fleet", "app")}
         assert "discovered" not in recorded
 
 
@@ -260,22 +253,16 @@ class TestThePodTokenRoute:
             await client.close()
 
     @pytest.mark.asyncio
-    async def test_the_audit_row_never_carries_the_token(self, minted, monkeypatch) -> None:
-        rows: list[dict] = []
-
-        class _Sel:
-            def log_api_access(self, **kw):
-                rows.append(kw)
-
-        monkeypatch.setattr(gateway_routes, "sel", lambda: _Sel())
+    async def test_the_audit_row_never_carries_the_token(self, minted, audit_rows) -> None:
+        rows = audit_rows
         client = await _client(_make_app(principal_app=""))
         try:
             resp = await client.post("/api/apps/dev-fleet/pod-token", json={"name": "feat"})
             assert resp.status == 200
         finally:
             await client.close()
-        assert [(r["operation"], r["outcome"]) for r in rows] == [
-            ("dev_fleet_pod_token", "success")
+        assert [(r["caller"], r["operation"], r["outcome"]) for r in rows] == [
+            ("app:dev-fleet", "dev-fleet.dev_fleet_pod_token", "success")
         ]
         assert "SECRET" not in json.dumps(rows)
 
@@ -1019,7 +1006,7 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
     """
 
     @pytest.fixture
-    def _action(self, monkeypatch):
+    def _action(self, monkeypatch, audit_rows):
         import backend.release_worktree as release_worktree
 
         calls: dict[str, Any] = {}
@@ -1040,7 +1027,6 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
 
         monkeypatch.setattr(release_worktree, "create_release_worktree", _create)
         monkeypatch.setattr(gateway_routes.repository, "ensure_main_repo_discovered", _ensure)
-        monkeypatch.setattr(gateway_routes, "sel", lambda: _NullSel())
         return calls
 
     @pytest.mark.asyncio
@@ -1100,7 +1086,7 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
 
     @pytest.mark.asyncio
     async def test_a_request_cancelled_mid_checkout_still_leaves_its_audit_record(
-        self, enabled, _action, monkeypatch
+        self, enabled, _action, audit_rows, monkeypatch
     ) -> None:
         """A gateway restart or shutdown cancels this handler. The checkout settles before
         the cancellation lands (``_run_uninterruptible``), so the tree can exist with no
@@ -1111,11 +1097,7 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
         import backend.release_worktree as release_worktree
         from backend import runtime
 
-        records: list[dict[str, Any]] = []
-
-        class _Sel:
-            def log_api_access(self, **kw):
-                records.append(kw)
+        records = audit_rows
 
         async def _owner(_request, _operation):
             return None
@@ -1133,7 +1115,6 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
             await runtime._run_uninterruptible(_checkout())
             return {"ok": True, "ref": "refs/tags/v0.12.0"}
 
-        monkeypatch.setattr(gateway_routes, "sel", lambda: _Sel())
         monkeypatch.setattr(gateway_routes, "require_owner", _owner)
         monkeypatch.setattr(release_worktree, "create_release_worktree", _create)
         request = make_mocked_request("POST", "/api/apps/dev-fleet/create-release-worktree")
@@ -1148,10 +1129,12 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
             await await_until(handler, what="the cancelled handler to settle")
 
         assert settled == ["checked out"], "the checkout settles before the cancellation lands"
-        audited = [r for r in records if r["operation"] == "dev_fleet_create_release_worktree"]
+        audited = [
+            r for r in records if r["operation"] == "dev-fleet.dev_fleet_create_release_worktree"
+        ]
         assert len(audited) == 1, records
         assert audited[0]["outcome"] == "cancelled"
-        assert audited[0]["caller"] == "owner"
+        assert audited[0]["caller"] == "app:dev-fleet"
 
     @pytest.mark.asyncio
     async def test_a_disabled_app_has_no_create_route(self, _action, monkeypatch) -> None:
