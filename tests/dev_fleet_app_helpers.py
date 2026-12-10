@@ -318,9 +318,26 @@ def _mk_make_live_wt(tmp_path, *, venv: bool = False, dist: bool = False, venv_e
     return wt
 
 
+def _pass_hook_scan_through(monkeypatch) -> None:
+    """Run the backend SDK's git hook-name scan unwrapped, as on a host with no sandbox.
+
+    The scan is real (its git check, its listing, its refusals); only the OS sandbox
+    around each listing git is left out, at the chokepoint the SDK reads at call time,
+    so a test that stubs the step preparation can still reach its steps on a runner
+    with no sandbox backend. The steps' own preparation is NOT reached by this.
+    """
+    from kiro_crew import sandbox
+
+    def _unwrapped(argv, mode="standard", *, env=None, **_kw):
+        return list(argv), dict(env if env is not None else os.environ), None
+
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _unwrapped)
+
+
 async def _sync_step_argvs(monkeypatch) -> list:
     """Run _sync with every spawn stubbed; return each step's argv, in order."""
     captured: list = []
+    _pass_hook_scan_through(monkeypatch)
 
     async def fake_sandbox(argv, *, mode, env=None, **kw):
         captured.append(list(argv))

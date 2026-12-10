@@ -646,8 +646,14 @@ async def _sync_start_locked() -> dict:
     wrapped_steps: list[dict] = []
     for argv, mode, base_env, label in raw_steps:
         try:
+            # The hook-name scan is sandboxed at the step's own tier, as the step is.
             argv = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), runtime._with_config_hooks_off, argv, str(repo), base_env
+                subprocess_executor(),
+                runtime._with_config_hooks_off,
+                argv,
+                str(repo),
+                base_env,
+                mode,
             )
         except GitHookScanError as exc:
             for _p in cleanups:

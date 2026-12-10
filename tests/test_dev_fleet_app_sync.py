@@ -18,6 +18,7 @@ from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _cleanup_sync_tempdirs, _install_step, _run_sync
+from dev_fleet_app_helpers import _pass_hook_scan_through
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 import backend.server as mod
@@ -30,7 +31,7 @@ from kiro_crew.testing.wait import async_wait_until
 
 # --- sync runner emits ::step:: markers ---
 @pytest.mark.asyncio
-async def test_sync_script_emits_step_markers():
+async def test_sync_script_emits_step_markers(monkeypatch):
     """The sync runner emits ::step::<idx>::<label> before each step.
 
     The runner is a snapshotted module (sync_runner.py) run by path, so the
@@ -41,6 +42,7 @@ async def test_sync_script_emits_step_markers():
     import backend.server as mod
     from backend import sync_runner
 
+    _pass_hook_scan_through(monkeypatch)
     repository_mod._UPSTREAM_REMOTE = "origin"
     worktree_ops_mod._SYNC_RID = None
     with (

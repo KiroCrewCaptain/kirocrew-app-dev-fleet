@@ -18,7 +18,7 @@ import pytest
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _POSIX_ONLY
+from dev_fleet_app_helpers import _POSIX_ONLY, _pass_hook_scan_through
 
 import backend.server as mod
 from kiro_crew import platform_compat
@@ -766,11 +766,11 @@ async def test_run_cmd_pins_git_protocols(monkeypatch):
 
     captured = {}
 
-    def fake_sandbox(cmd, mode, *, env=None, **kw):
+    async def fake_sandbox(cmd, *, mode, env=None):
         captured["env"] = env
         raise RuntimeError("stop here")  # short-circuit before spawning
 
-    monkeypatch.setattr(runtime_mod, "sandboxed_spawn_argv", fake_sandbox)
+    monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", fake_sandbox)
     rc, _, err = await mod._run_cmd(["git", "-C", "/x", "fetch"])
     assert rc == -1 and "sandbox unavailable" in err
     _assert_git_neutralizers(captured["env"])
@@ -815,11 +815,10 @@ async def test_run_cmd_cancel_with_reaped_child_propagates_cancellation(monkeypa
     async def fake_spawn(*args, **kwargs):
         return FakeProc()
 
-    monkeypatch.setattr(
-        runtime_mod,
-        "sandboxed_spawn_argv",
-        lambda cmd, mode, *, env=None, **kw: (cmd, env, None),
-    )
+    async def fake_prepare(cmd, *, mode, env=None):
+        return cmd, env, None
+
+    monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", fake_prepare)
     monkeypatch.setattr(runtime_mod, "create_subprocess_limited", fake_spawn)
     monkeypatch.setattr(runtime_mod, "_kill_tree", AsyncMock())
     # The shared reap helper also signals the tree; intercept it so the fake
@@ -916,6 +915,7 @@ async def test_sync_fetch_standard_merge_strict(monkeypatch):
     import backend.server as mod
 
     captured: list[tuple[list, str]] = []
+    _pass_hook_scan_through(monkeypatch)
 
     async def fake_sandbox(argv, *, mode, env=None, **kw):
         captured.append((list(argv), mode))

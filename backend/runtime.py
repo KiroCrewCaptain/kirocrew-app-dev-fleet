@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import os
 import re
@@ -21,28 +20,24 @@ from kiro_crew import platform_compat
 from . import npm_preflight, sync_runner
 from ._host import (
     APP_NAME,
+    INSTALL_SANDBOX_MODE,
     IS_POSIX,
     IS_WINDOWS,
     GitHookScanError,
+    SandboxUnavailableError,
     audit_log,
     find_node_tool,
+    git_hook_disable_args,
+    git_hook_disable_args_async,
     kill_and_reap,
     node_bin_dirs,
+    sandboxed_argv_async,
     scrub_outbound,
 )
 from ._vendored import env_key_allowed
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.git_config_hooks import (
-    config_hook_disable_args,
-    config_hook_disable_args_sandboxed_async,
-)
 from .loop_lock import LoopBoundLock
-from kiro_crew.sandbox import (
-    RLIMIT_PROFILE_BUILD,
-    create_subprocess_limited,
-    sandboxed_spawn_argv,
-    shielded_prepare_off_loop,
-)
+from kiro_crew.sandbox import RLIMIT_PROFILE_BUILD, create_subprocess_limited
 
 logger = logging.getLogger(f"{__package__}.server")
 
@@ -536,48 +531,55 @@ def _toolchain_bin(name: str) -> str | None:
     return find_node_tool(name, _TRUSTED_PATH) or _trusted_bin(name)
 
 
-def _with_config_hooks_off(cmd: list[str], cwd: str | None, env: dict | None = None) -> list[str]:
+def _hook_scan_target(cmd: list[str], cwd: str | None) -> str | None:
+    """The repository a git ``cmd`` reads (its ``-C`` path, else *cwd*), or ``None``
+    when ``cmd`` does not run git."""
+    if not cmd or os.path.splitext(os.path.basename(cmd[0]))[0].lower() != "git":
+        return None
+    base = cwd if cwd is not None else os.getcwd()
+    target = cmd[2] if len(cmd) > 2 and cmd[1] == "-C" else base
+    return os.path.join(base, target)
+
+
+def _with_config_hooks_off(
+    cmd: list[str], cwd: str | None, env: dict | None = None, mode: str = "standard"
+) -> list[str]:
     """``cmd`` with every config-defined git hook disabled, when ``cmd`` runs git.
 
     A hook defined in config (``hook.<name>.command``, git 2.54+) is not reached by the
     ``core.hooksPath`` pin in :data:`_GIT_ENV_NEUTRALIZERS`, and its name is the
-    repository's choice, so each one git can see is disabled by name. See
-    :mod:`kiro_crew.git_config_hooks`. Any other command is returned unchanged. Raises
-    :class:`~kiro_crew.git_config_hooks.ConfigHookScanError` when the names cannot be
-    listed safely.
+    repository's choice, so each one git can see is disabled by name. The names come
+    from the backend SDK's ``git_hook_disable_args``, which lists them with the git the
+    call runs, ``cmd[0]``, inside the OS sandbox at *mode* with *env*: pass the mode and
+    env the real call runs with. Any other command is returned unchanged. BLOCKING: call
+    it on a worker thread. Raises :class:`GitHookScanError` when the names cannot be
+    listed safely, :class:`SandboxUnavailableError` when the host cannot sandbox the
+    listing, and ``ValueError`` when ``cmd[0]`` is not the absolute path of an
+    executable file.
     """
-    if not cmd or os.path.splitext(os.path.basename(cmd[0]))[0].lower() != "git":
+    target = _hook_scan_target(cmd, cwd)
+    if target is None:
         return cmd
-    base = cwd if cwd is not None else os.getcwd()
-    target = cmd[2] if len(cmd) > 2 and cmd[1] == "-C" else base
-    target = os.path.join(base, target)
-    return [cmd[0], *config_hook_disable_args(target, git=cmd[0], env=env), *cmd[1:]]
+    return [cmd[0], *git_hook_disable_args(target, mode=mode, env=env, git=cmd[0]), *cmd[1:]]
 
 
 async def _with_config_hooks_off_sandboxed(
     cmd: list[str], cwd: str | None, env: dict, mode: str
 ) -> list[str]:
-    """``cmd`` with config-defined git hooks disabled, the hook-name scan run SANDBOXED.
+    """:func:`_with_config_hooks_off` for a caller on the event loop.
 
-    The sandboxed twin of :func:`_with_config_hooks_off`, for a caller whose real git
-    call reaches an agent-selected remote from the gateway process. The hook-name scan
-    git is wrapped by ``sandboxed_spawn_argv`` at this call's ``mode``/``env`` (via
-    :func:`~kiro_crew.git_config_hooks.config_hook_disable_args_sandboxed_async`), matching
-    ``dashboard/handlers/worktree.py``'s ``_run_git``: the scan is confined exactly like
-    the call it protects, so listing a repo-controlled config's hook names never runs a
-    git less confined than that call. Non-git ``cmd`` is returned unchanged. Raises
-    :class:`~kiro_crew.git_config_hooks.ConfigHookScanError` when the names cannot be
-    listed, and ``RuntimeError`` when no OS sandbox backend exists and unsandboxed
-    execution is not permitted.
+    The backend SDK's ``git_hook_disable_args_async``: the same listing with the same
+    git, sandboxed at *mode* with *env*, run on a worker pool, for a caller whose real
+    git call reaches an agent-selected remote from the gateway process. *mode* may be
+    ``INSTALL_SANDBOX_MODE``, which the gateway resolves to the install's own tier for
+    the listing as it does for the real call, so the scan is confined like the call it
+    protects (``dashboard/handlers/worktree.py``'s ``_run_git`` does the same). Non-git
+    ``cmd`` is returned unchanged. Raises as :func:`_with_config_hooks_off` does.
     """
-    if not cmd or os.path.splitext(os.path.basename(cmd[0]))[0].lower() != "git":
+    target = _hook_scan_target(cmd, cwd)
+    if target is None:
         return cmd
-    base = cwd if cwd is not None else os.getcwd()
-    target = cmd[2] if len(cmd) > 2 and cmd[1] == "-C" else base
-    target = os.path.join(base, target)
-    disable = await config_hook_disable_args_sandboxed_async(
-        target, spawn_argv=sandboxed_spawn_argv, mode=mode, env=env
-    )
+    disable = await git_hook_disable_args_async(target, mode=mode, env=env, git=cmd[0])
     return [cmd[0], *disable, *cmd[1:]]
 
 
@@ -673,19 +675,28 @@ async def _run_cmd(
     pre_spawn: Callable[[], Awaitable[str | None]] | None = None,
     sandboxed_hook_scan: bool = False,
     max_output_bytes: int | None = None,
+    at_install_tier: bool = False,
 ) -> tuple[int, str, str]:
     """Run a subprocess asynchronously, return (returncode, stdout, stderr).
 
-    ``sandboxed_hook_scan`` and ``max_output_bytes`` are opt-in and BOTH default to the
-    behavior every existing caller already gets, so this signature is additive and the
-    shared path is unchanged for them. They exist for the one caller that reaches an
-    agent-selected REMOTE from the gateway process (``release_worktree``'s network steps,
-    through ``_run_network_git``): ``sandboxed_hook_scan=True`` runs the hook-name scan
-    inside the sandbox (``_with_config_hooks_off_sandboxed``) rather than as an unsandboxed
-    gateway git, and ``max_output_bytes`` caps and incrementally drains stdout/stderr,
-    killing the child and refusing past the cap (``_communicate_capped``) so a hostile
-    advertisement cannot fill the gateway. With the defaults the scan is the unsandboxed
-    ``_with_config_hooks_off`` and the read is ``proc.communicate()``, exactly as before.
+    *mode* is ``standard`` or ``strict``: the tier the hook-name scan and the child are
+    prepared at, and the one the credential helpers follow (added at ``standard`` only).
+
+    ``sandboxed_hook_scan``, ``max_output_bytes`` and ``at_install_tier`` are opt-in and
+    each defaults to the behavior every other caller gets, so the shared path is
+    unchanged for them. They exist for the one caller that reaches an agent-selected
+    REMOTE from the gateway process (``release_worktree``'s network steps, through
+    ``_run_network_git``): ``sandboxed_hook_scan=True`` runs the hook-name scan through
+    the SDK's async form (``_with_config_hooks_off_sandboxed``) and refuses on any
+    error it raises; ``max_output_bytes`` caps and incrementally drains stdout/stderr, killing
+    the child and refusing past the cap (``_communicate_capped``) so a hostile
+    advertisement cannot fill the gateway; and ``at_install_tier=True`` prepares the
+    scan and the child at ``INSTALL_SANDBOX_MODE``, the install's own tier, which the
+    gateway resolves and floor-clamps itself and which can be ``cc``. *mode* is then
+    the tier the caller read from the same install (``release_worktree._network_tier``),
+    and it decides only the credential helpers. With the defaults the scan is
+    ``_with_config_hooks_off`` on the subprocess pool and the read is
+    ``proc.communicate()``. Both scans list the names through the SDK's sandbox.
 
     ``pre_spawn`` is a last gate evaluated AFTER sandbox preparation and IMMEDIATELY
     before the child is spawned — the spawn is the only await that follows it. It
@@ -694,8 +705,8 @@ async def _run_cmd(
     a cutover from this worktree" is proven with nothing of unbounded duration —
     the preparation hop included — left between the proof and the mutation.
 
-    Every spawn routes through ``sandboxed_spawn_argv`` (OS isolation +
-    credential-scrubbed env): these commands run against agent-influenced
+    Every spawn is prepared by the backend SDK's ``sandboxed_argv_async`` (OS
+    isolation + credential-scrubbed env): these commands run against agent-influenced
     repositories whose config can execute code, so the gateway's
     credential-bearing environment must never reach them.
 
@@ -720,20 +731,25 @@ async def _run_cmd(
         cmd = [trusted, *cmd[1:]]
     base_env["PATH"] = _TRUSTED_PATH
     base_env.update(_GIT_ENV_NEUTRALIZERS)
+    spawn_mode = INSTALL_SANDBOX_MODE if at_install_tier else mode
     try:
         if sandboxed_hook_scan:
-            cmd = await _with_config_hooks_off_sandboxed(cmd, cwd, dict(base_env), mode)
+            cmd = await _with_config_hooks_off_sandboxed(cmd, cwd, dict(base_env), spawn_mode)
         else:
             cmd = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), _with_config_hooks_off, cmd, cwd, dict(base_env)
+                subprocess_executor(), _with_config_hooks_off, cmd, cwd, dict(base_env), spawn_mode
             )
     except GitHookScanError as exc:
         return -1, "", f"git hook config refused: {exc}"
+    except ValueError as exc:
+        # The SDK checks the git it lists with before it starts one; a git it cannot
+        # vouch for is one the call does not run.
+        return -1, "", f"git hook config refused: {exc}"
+    except SandboxUnavailableError as exc:
+        # Either scan fails closed where the real call's preparation below would.
+        return -1, "", f"sandbox unavailable: {exc}"
     except RuntimeError as exc:
-        # A sandboxed scan fails closed where no OS sandbox backend exists and unsandboxed
-        # execution is not permitted, exactly as the real call's sandboxed_spawn_argv
-        # below does. The unsandboxed scan does not raise RuntimeError, so re-raising
-        # there leaves every other caller unchanged.
+        # Scoped to the opt-in scan, so any other error on the default path stays loud.
         if not sandboxed_hook_scan:
             raise
         return -1, "", f"sandbox unavailable: {exc}"
@@ -744,12 +760,9 @@ async def _run_cmd(
         base_env.update(_GIT_TRUSTED_HELPERS)
     cleanup: str | None = None
     try:
-        # sandboxed_spawn_argv can cold-probe the sandbox backend with a
-        # synchronous subprocess (blocking base rule) — run it on the executor.
-        cmd, env, cleanup = await shielded_prepare_off_loop(
-            functools.partial(sandboxed_spawn_argv, cmd, mode, env=base_env),
-            executor=subprocess_executor(),
-        )
+        # Off the loop and shielded from cancellation: the preparation can cold-probe
+        # the sandbox backend with a blocking subprocess.
+        cmd, env, cleanup = await sandboxed_argv_async(cmd, mode=spawn_mode, env=base_env)
     except RuntimeError as exc:
         # Fail closed: no sandbox backend and unsandboxed exec not opted in.
         return -1, "", f"sandbox unavailable: {exc}"
@@ -1010,7 +1023,7 @@ async def _start_run(
     """Start a background subprocess with output streaming and watchdog.
 
     ``cleanup_paths``: sandbox launcher/profile temp files from
-    ``sandboxed_spawn_argv`` — deleted when the run finishes.
+    ``sandboxed_argv_async`` — deleted when the run finishes.
 
     ``on_finish``: invoked once when the run reaches ANY terminal state
     (done, timeout, spawn failure, shutdown abort, cancellation) — a killed

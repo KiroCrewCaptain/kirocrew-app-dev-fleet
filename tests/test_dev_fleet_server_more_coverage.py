@@ -8,8 +8,8 @@ restart-gateway backends.
 
 No real subprocess, no git, no gh, no network, no sleeps beyond a single 10 ms
 ``wait_for`` deadline, and no writes outside ``tmp_path``. Every spawn is
-intercepted at BOTH chokepoints the product uses -- ``sandboxed_spawn_argv``
-(which raises on a runner with no sandbox backend) and
+intercepted at EACH chokepoint the product uses -- the SDK's git hook-name scan and
+``sandboxed_argv_async`` (which raise on a runner with no sandbox backend) and
 ``create_subprocess_limited`` -- so nothing here depends on the host having a
 sandbox, a service manager, or POSIX process groups.
 """
@@ -109,12 +109,13 @@ def _spawn_raises(monkeypatch, exc: BaseException) -> None:
 
 
 def _passthrough_sandbox(monkeypatch, cleanup: str | None = None) -> None:
-    """``sandboxed_spawn_argv`` double: identity argv, no OS isolation."""
-    monkeypatch.setattr(
-        runtime,
-        "sandboxed_spawn_argv",
-        lambda argv, tier, env=None: (list(argv), dict(env or {}), cleanup),
-    )
+    """Spawn-preparation double: identity argv, no OS isolation, and no hook names."""
+
+    async def _prepare(argv, *, mode, env=None):
+        return list(argv), dict(env or {}), cleanup
+
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
+    monkeypatch.setattr(runtime, "git_hook_disable_args", lambda *_a, **_kw: [])
 
 
 def _run_cmd_queue(monkeypatch, results: list[tuple[int, str, str]]) -> list[list[str]]:

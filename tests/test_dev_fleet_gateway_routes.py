@@ -802,7 +802,7 @@ class TestThePreSpawnGate:
         launcher.write_text("#!/bin/sh\n", encoding="utf-8")
         order: list[str] = []
 
-        async def _prep(prepare, *, executor=None):
+        async def _prep(cmd, *, mode, env=None):
             order.append("prepare")
             return (["/bin/true"], {}, str(launcher))
 
@@ -814,7 +814,7 @@ class TestThePreSpawnGate:
             order.append("gate")
             return "refusing: the gateway could not confirm that no cutover overlaps this removal"
 
-        monkeypatch.setattr(runtime, "shielded_prepare_off_loop", _prep)
+        monkeypatch.setattr(runtime, "sandboxed_argv_async", _prep)
         monkeypatch.setattr(runtime, "create_subprocess_limited", _spawn)
         monkeypatch.setattr(runtime, "_trusted_bin", lambda name: "/bin/true")
         rc, out, err = await runtime._run_cmd(["true"], pre_spawn=_gate)
@@ -832,7 +832,7 @@ class TestThePreSpawnGate:
         # has /usr/bin/true, Windows has neither).
         argv = [sys.executable, "-c", "pass"]
 
-        async def _prep(prepare, *, executor=None):
+        async def _prep(cmd, *, mode, env=None):
             order.append("prepare")
             return (list(argv), {}, None)
 
@@ -840,7 +840,7 @@ class TestThePreSpawnGate:
             order.append("gate")
             return None
 
-        monkeypatch.setattr(runtime, "shielded_prepare_off_loop", _prep)
+        monkeypatch.setattr(runtime, "sandboxed_argv_async", _prep)
         monkeypatch.setattr(runtime, "_trusted_bin", lambda name: sys.executable)
         rc, _out, _err = await runtime._run_cmd(list(argv), pre_spawn=_gate)
         assert rc == 0

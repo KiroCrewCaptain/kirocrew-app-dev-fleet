@@ -47,8 +47,6 @@ from . import (
     runtime,
     worktree_ops,
 )
-from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.platform import boot_platform
 
 _COMPONENTS = (
     runtime,
@@ -247,19 +245,13 @@ def create_app() -> web.Application:
 def main() -> int:
     """Entry point when run as a module by the app backend system.
 
-    Install the platform context FIRST. This runs as its own subprocess
-    (``python -m ...`` spawned by the app backend launcher), so unlike an
-    in-gateway import it inherits no installed context. Without this, the first
-    code path that reads the context -- e.g. the sandbox floor resolved while
-    wrapping this app's own ``git worktree`` scan -- calls ``current_context()``
-    cold. On a non-standalone edition that raises ``PlatformCompositionError``
-    ("no installed context but profile resolved to ..."), whose message then
-    surfaces verbatim in the UI as an opaque sandbox error. ``boot_platform`` is
-    idempotent and, like the CLI entry point, fails CLOSED: a non-standalone
-    profile that cannot compose its companion aborts here rather than serving a
-    backend with no security overlay or credential redaction.
+    This runs as its own subprocess (``python -m ...`` spawned by the app backend
+    launcher), so it inherits no installed platform context, and it boots none: every
+    backend SDK name that reads one (the sandbox preparation, the git hook-name scan,
+    the redaction, the audit row) resolves it itself on first use. A profile whose
+    context cannot compose therefore fails CLOSED per call, refusing that spawn or
+    scan, rather than at startup.
     """
-    boot_platform(KiroCrewConfig.load())
     # This process is the SANDBOXED backend: the live-target pointer is masked from
     # it, so every pointer-derived read goes to Kiro Crew's pointer route
     # (``GET /api/gateway/live-target``), and every removal lease to its lease route. The

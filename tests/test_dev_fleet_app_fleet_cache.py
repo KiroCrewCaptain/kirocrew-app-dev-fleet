@@ -22,6 +22,7 @@ from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fi
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
 from dev_fleet_app_helpers import (
     _POSIX_ONLY,
+    _pass_hook_scan_through,
     _reap_cleanup_paths,
 )
 
@@ -515,6 +516,7 @@ async def test_sync_builds_and_stages_under_one_lock_holder(monkeypatch, tmp_pat
     monkeypatch.setattr(repository_mod, "_upstream_remote", fake_remote, raising=False)
     monkeypatch.setattr(runtime_mod, "_trusted_bin", lambda n: f"/usr/bin/{n}")
     argvs: list[list[str]] = []
+    _pass_hook_scan_through(monkeypatch)
 
     async def fake_sandboxed(argv, *, mode, env=None):
         argvs.append(list(argv))

@@ -20,7 +20,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _POSIX_ONLY, _reap_cleanup_paths, _sync_step_argvs
+from dev_fleet_app_helpers import _POSIX_ONLY, _pass_hook_scan_through, _reap_cleanup_paths
+from dev_fleet_app_helpers import _sync_step_argvs
 
 import backend.server as mod
 from kiro_crew import platform_compat
@@ -340,6 +341,7 @@ async def test_sync_build_steps_never_see_credential_helpers(monkeypatch):
     base, helpers = _fake_helpers()
     monkeypatch.setattr(runtime_mod, "_GIT_TRUSTED_HELPERS", helpers)
     captured: list[tuple[list, dict]] = []
+    _pass_hook_scan_through(monkeypatch)
 
     async def fake_sandbox(argv, *, mode, env=None, **kw):
         captured.append((list(argv), dict(env or {})))
@@ -491,13 +493,14 @@ def test_trusted_bin_refuses_target_under_home(monkeypatch, tmp_path):
 async def test_run_cmd_pins_trusted_path(monkeypatch):
     """_run_cmd rewrites bare names to trusted absolute paths and pins PATH."""
     captured: dict = {}
+    _pass_hook_scan_through(monkeypatch)
 
-    def fake_sandbox(argv, mode, *, env=None, **kw):
+    async def fake_sandbox(argv, *, mode, env=None):
         captured["argv"] = list(argv)
         captured["env"] = dict(env or {})
         return ["/bin/false"], dict(env or {}), None
 
-    monkeypatch.setattr(runtime_mod, "sandboxed_spawn_argv", fake_sandbox)
+    monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", fake_sandbox)
     mod._TRUSTED_BIN_CACHE.clear()
     await mod._run_cmd(["git", "--version"], timeout=5)
     assert captured["argv"][0].startswith(("/usr/", "/bin"))
@@ -519,16 +522,16 @@ async def test_the_hook_scan_runs_the_git_the_call_runs(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime_mod, "_TRUSTED_BIN_CACHE", {})
     seen: dict = {}
 
-    def fake_scan(target, *, git, env=None):
+    def fake_scan(target, *, mode, env=None, git=None):
         seen["scan_git"] = git
         return []
 
-    def fake_sandbox(argv, mode, *, env=None, **kw):
+    async def fake_sandbox(argv, *, mode, env=None):
         seen["call_git"] = argv[0]
         raise RuntimeError("stop before spawning")
 
-    monkeypatch.setattr(runtime_mod, "config_hook_disable_args", fake_scan)
-    monkeypatch.setattr(runtime_mod, "sandboxed_spawn_argv", fake_sandbox)
+    monkeypatch.setattr(runtime_mod, "git_hook_disable_args", fake_scan)
+    monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", fake_sandbox)
     rc, _out, err = await mod._run_cmd(["git", "status"], cwd=str(tmp_path))
     assert rc == -1 and "sandbox unavailable" in err
     assert seen == {"scan_git": str(override), "call_git": str(override)}
@@ -875,6 +878,7 @@ async def test_sync_pip_uses_target_repo_venv(monkeypatch, tmp_path):
     monkeypatch.setattr(repository_mod, "_upstream_remote", fake_remote, raising=False)
     monkeypatch.setattr(runtime_mod, "_trusted_bin", lambda n: f"/usr/bin/{n}")
     captured: dict = {}
+    _pass_hook_scan_through(monkeypatch)
 
     async def fake_sandboxed(argv, *, mode, env=None):
         captured.setdefault("argvs", []).append(list(argv))
