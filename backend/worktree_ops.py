@@ -831,6 +831,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SYNC_RUNNER_BOOTSTRAP,
         _frontend_build_steps,
         _prune_dead_sync_base_refs,
+        _remove_staged,
+        _staging_refusal,
         _sync,
         _sync_base_ref,
         _sync_start_locked,

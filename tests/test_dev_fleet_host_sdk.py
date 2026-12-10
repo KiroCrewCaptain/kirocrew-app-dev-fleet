@@ -11,6 +11,7 @@ name the gateway does not provide is refused rather than replaced.
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -92,8 +93,22 @@ def test_every_sdk_name_is_published_at_the_required_level():
     for name in _host.SDK_NAMES:
         assert name in backend_sdk._LAZY_EXPORTS, name
         assert levels.get(name, default) <= _host.REQUIRED_SDK_LEVEL, name
-    assert max(levels.get(n, default) for n in _host.SDK_NAMES) == _host.REQUIRED_SDK_LEVEL
+    for keyword, level in _host.SDK_KEYWORD_LEVELS.items():
+        assert level <= _host.REQUIRED_SDK_LEVEL, keyword
+        assert backend_sdk._KEYWORD_LEVELS.get(keyword, level) == level, keyword
+    published = [levels.get(n, default) for n in _host.SDK_NAMES]
+    assert max(published + list(_host.SDK_KEYWORD_LEVELS.values())) == _host.REQUIRED_SDK_LEVEL
     assert backend_sdk.SDK_LEVEL >= _host.REQUIRED_SDK_LEVEL
+
+
+def test_the_hook_scans_take_the_git_keyword():
+    """``git=`` (level 70) is the keyword both scans pass, the git the real call runs."""
+    from kiro_crew.apps import backend_sdk
+
+    assert set(_host.SDK_KEYWORD_LEVELS) == {"git"}
+    for name in ("git_hook_disable_args", "git_hook_disable_args_async"):
+        param = inspect.signature(getattr(backend_sdk, name)).parameters["git"]
+        assert param.kind is inspect.Parameter.KEYWORD_ONLY, name
 
 
 def test_each_name_is_the_gateways_own_object():
@@ -219,12 +234,24 @@ def test_audit_rows_are_attributed_to_this_app(monkeypatch):
     ]
 
 
-def test_the_pod_and_sync_spawns_are_prepared_by_the_sdk():
+def test_the_pod_sync_and_command_spawns_are_prepared_by_the_sdk():
     from kiro_crew.apps import backend_sdk
 
-    from backend import worktree_ops_pods, worktree_ops_sync
+    from backend import runtime, worktree_ops_pods, worktree_ops_sync
 
-    for module in (worktree_ops_pods, worktree_ops_sync):
+    for module in (runtime, worktree_ops_pods, worktree_ops_sync):
         assert module.sandboxed_argv_async is backend_sdk.sandboxed_argv_async
         for private in ("sandboxed_spawn_argv", "shielded_prepare_off_loop"):
             assert not hasattr(module, private), (module.__name__, private)
+
+
+def test_the_git_hook_scans_are_the_sdks():
+    from kiro_crew.apps import backend_sdk
+
+    from backend import runtime
+
+    assert runtime.git_hook_disable_args is backend_sdk.git_hook_disable_args
+    assert runtime.git_hook_disable_args_async is backend_sdk.git_hook_disable_args_async
+    assert runtime.INSTALL_SANDBOX_MODE == backend_sdk.INSTALL_SANDBOX_MODE
+    for private in ("config_hook_disable_args", "config_hook_disable_args_sandboxed_async"):
+        assert not hasattr(runtime, private), private

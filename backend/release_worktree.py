@@ -38,9 +38,13 @@ statement. The two network steps (``ls-remote``, ``fetch``) run at the STRICTER 
 ``standard`` and this install's effective ``agent.sandbox`` tier (``_network_tier``):
 on the default ``agent.sandbox = standard`` that is ``standard``, and on a ``cc`` or
 ``strict`` install they clamp UP to that tier rather than running at a hardcoded
-``standard`` above it. ``runtime._run_cmd`` then applies any governed
-``sandbox.min_level`` floor on top, exactly as it does for the agent's own spawns, so
-the result is never below the agent's effective tier on any host. So a
+``standard`` above it. They ask the gateway for that tier rather than naming it (the
+backend SDK's ``INSTALL_SANDBOX_MODE``): it resolves the install's ``agent.sandbox``
+under any governed ``sandbox.min_level`` floor itself, exactly as it does for the
+agent's own spawns, so the result is never below the agent's effective tier on any
+host. This action runs in the gateway, outside any sandbox, which is what lets a child
+start at a ``cc`` or ``strict`` install's tier: from inside the sandboxed backend the
+same request would refuse on such an install (``sandbox_unavailable``). So a
 worktree-controlled ``.git`` -- a planted ``filter.<name>`` driver, a redirected
 ``remote.<name>.url`` / ``url.<base>.insteadOf``, a ``refs/replace`` graft, a swapped
 ref -- gains the agent that wrote it NOTHING it could not already do by running code
@@ -179,9 +183,10 @@ def _network_tier() -> str:
     ``_run_cmd`` and :func:`_private_remote_hint` compare against the literal
     ``standard``. On that default this is ``standard`` and nothing changes; on a
     ``cc``/``strict`` install it returns that tier, clamping the network steps UP from the hardcoded ``standard`` they would
-    otherwise run at. ``runtime._run_cmd`` then applies any governed
-    ``sandbox.min_level`` floor on top, exactly as it does for the agent's own spawns,
-    so the result is never below the agent's effective tier.
+    otherwise run at. The steps themselves are prepared at ``INSTALL_SANDBOX_MODE``,
+    which the gateway resolves to this same tier on each spawn, governed floor
+    included, so this value decides only what the app derives from the tier: the
+    credential helpers ``_run_cmd`` adds at ``standard`` and the hint below.
 
     The cost is disclosed by :func:`_private_remote_hint`: at ``cc``/``strict``
     ``_run_cmd`` withholds the credential-helper env, so a PRIVATE remote cannot be
@@ -236,21 +241,26 @@ async def _run_network_git(cmd: list[str], *, mode: str, timeout: int) -> tuple[
     """Run one network git step (``ls-remote`` / ``fetch``) for this action.
 
     This action's own runner for the two steps that reach an agent-selected REMOTE from
-    the GATEWAY process. It is :func:`runtime._run_cmd` with this action's two opt-ins
+    the GATEWAY process. It is :func:`runtime._run_cmd` with this action's three opt-ins
     engaged and nothing else changed, so the whole reviewed spawn path -- trusted-bin
-    pin, ``_GIT_ENV_NEUTRALIZERS``, ``sandboxed_spawn_argv``, the RLIMIT ceiling, and the
-    kill/reap on timeout and cancellation -- is reused rather than reimplemented here:
+    pin, ``_GIT_ENV_NEUTRALIZERS``, the SDK's ``sandboxed_argv_async``, the RLIMIT
+    ceiling, and the kill/reap on timeout and cancellation -- is reused rather than
+    reimplemented here:
 
-    * ``sandboxed_hook_scan=True`` runs the hook-name scan INSIDE the sandbox, so the
-      gateway never runs an unsandboxed git against a repo-controlled config merely to
-      list its hook names (matching ``dashboard/handlers/worktree.py``'s ``_run_git``);
+    * ``at_install_tier=True`` prepares the hook-name scan and the step at the install's
+      own tier (``INSTALL_SANDBOX_MODE``), which the gateway resolves, so a ``cc``
+      install's steps run at ``cc``;
+    * ``sandboxed_hook_scan=True`` runs the scan, sandboxed like the step, on the event
+      loop and refuses on any error it raises (matching
+      ``dashboard/handlers/worktree.py``'s ``_run_git``);
     * ``max_output_bytes=_MAX_NETWORK_OUTPUT_BYTES`` drains stdout/stderr incrementally,
       kills the child past the cap, and refuses with a worded reason, so a hostile
       advertisement cannot fill the gateway process.
 
     ``mode`` is the network-step tier the caller resolved off the loop
-    (:func:`_network_tier`); it drives both the sandboxed scan and the real call. Every
-    other security property is ``_run_cmd``'s, by construction.
+    (:func:`_network_tier`); it decides the credential helpers, while the scan and the
+    call ask the gateway for the install's tier. Every other security property is
+    ``_run_cmd``'s, by construction.
 
     Raises :class:`SandboxUnavailable` when ``_run_cmd`` refuses for want of an OS
     sandbox backend, so a network step fails exactly as a strict local step does.
@@ -261,6 +271,7 @@ async def _run_network_git(cmd: list[str], *, mode: str, timeout: int) -> tuple[
         mode=mode,
         sandboxed_hook_scan=True,
         max_output_bytes=_MAX_NETWORK_OUTPUT_BYTES,
+        at_install_tier=True,
     )
     reason = _sandbox_reason(err) if rc == -1 else None
     if reason is not None:

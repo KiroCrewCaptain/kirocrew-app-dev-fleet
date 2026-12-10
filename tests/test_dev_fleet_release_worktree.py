@@ -537,9 +537,10 @@ async def test_a_missing_sandbox_answers_sandbox_unavailable_on_every_step(repo,
 
 @pytest.mark.asyncio
 async def test_every_network_step_engages_the_sandboxed_scan_and_the_output_cap(repo, monkeypatch):
-    """The release path passes both ``_run_cmd`` opt-ins on all three network steps --
-    the two ls-remote reads and the fetch -- and the local worktree-list probe runs
-    strict through ``_run_git``, never through ``_run_cmd``."""
+    """The release path passes all three ``_run_cmd`` opt-ins on all three network steps
+    -- the two ls-remote reads and the fetch -- so each runs at the install's own tier,
+    and the local worktree-list probe runs strict through ``_run_git``, never through
+    ``_run_cmd``."""
     fake = _FakeGit()
     _install(monkeypatch, fake)
     got = await release_worktree.create_release_worktree()
@@ -549,6 +550,7 @@ async def test_every_network_step_engages_the_sandboxed_scan_and_the_output_cap(
     for kw in network:
         assert kw.get("sandboxed_hook_scan") is True
         assert kw.get("max_output_bytes") == release_worktree._MAX_NETWORK_OUTPUT_BYTES
+        assert kw.get("at_install_tier") is True
     assert ["worktree", "list", "--porcelain"] in fake.run_git_calls
     assert not any("worktree" in c for c in fake.run_cmd_calls)
 

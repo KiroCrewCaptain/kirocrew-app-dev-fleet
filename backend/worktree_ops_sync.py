@@ -254,6 +254,44 @@ _SYNC_RUNNER_BOOTSTRAP = (
 )
 
 
+def _remove_staged(paths: list[str]) -> None:
+    """Remove what a refused sync staged, in the order it was registered.
+
+    The walk the run's own cleanup makes, for a refusal that returns before any run
+    exists to make it: each entry is unlinked, falling back to rmdir for a directory,
+    which is empty by its turn because its files are registered before it.
+    """
+    for path in paths:
+        try:
+            os.unlink(path)
+        except (IsADirectoryError, PermissionError):
+            # Windows raises PermissionError, not IsADirectoryError, for a directory.
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+        except OSError:
+            pass
+
+
+def _staging_refusal(what: str, exc: OSError) -> dict:
+    """The refusal for a snapshot that could not be staged in the temporary directory.
+
+    A full or unwritable TMPDIR must not escape as a 500: the sync answers a UI action,
+    so it degrades to the same ``{"ok": False}`` shape every other refusal here uses.
+    """
+    return {
+        "ok": False,
+        "error": (
+            f"could not stage {what}: "
+            f"{exc.strerror or exc} — check BOTH the free bytes (df -h) and the free "
+            "file count (df -i) on the temporary directory, because either budget can "
+            "be exhausted while the other still looks healthy — then free room and "
+            "press Pull + Build again"
+        ),
+    }
+
+
 async def _sync_start_locked() -> dict:
     """Start the sync run. Caller holds _SYNC_LOCK."""
     global _SYNC_RID  # noqa: F824 (assigned below after await)
@@ -509,22 +547,10 @@ async def _sync_start_locked() -> dict:
             # taught to avoid.
             if snap_dir is not None:
                 shutil.rmtree(snap_dir, ignore_errors=True)
-            # A full or unwritable TMPDIR must not escape as a 500: the sync
-            # answers a UI action, so it degrades to the same {"ok": False} shape
-            # every other refusal here uses. Refusing is also the SAFE outcome --
-            # without a probe there is nothing to trust, and the alternative
-            # (proceed unprobed) is exactly the destructive path this change
-            # exists to prevent.
-            return {
-                "ok": False,
-                "error": (
-                    "could not stage the dependency preflight: "
-                    f"{exc.strerror or exc} — check BOTH the free bytes (df -h) "
-                    "and the free file count (df -i) on the temporary directory, "
-                    "because either budget can be exhausted while the other still "
-                    "looks healthy — then free room and press Pull + Build again"
-                ),
-            }
+            # Refusing is also the SAFE outcome -- without a probe there is nothing
+            # to trust, and the alternative (proceed unprobed) is exactly the
+            # destructive path this change exists to prevent.
+            return _staging_refusal("the dependency preflight", exc)
         # File before directory: the run's cleanup unlinks each entry and falls
         # back to rmdir, which only succeeds on an empty one.
         preflight_cleanup = [str(snap), str(snap_dir)]
@@ -568,9 +594,18 @@ async def _sync_start_locked() -> dict:
         # by path puts its DIRECTORY on sys.path, so a shared or predictable
         # directory would let anything dropped beside the snapshot shadow a
         # stdlib module the snapshot imports. mkdtemp is unguessable and 0o700.
-        snapshot_dir = Path(tempfile.mkdtemp(prefix="kirocrew-dep-sync-"))
-        dep_sync_snapshot = snapshot_dir / "dep_sync.py"
-        shutil.copyfile(dep_sync_module_path(), dep_sync_snapshot)
+        snapshot_dir: Path | None = None
+        try:
+            snapshot_dir = Path(tempfile.mkdtemp(prefix="kirocrew-dep-sync-"))
+            dep_sync_snapshot = snapshot_dir / "dep_sync.py"
+            shutil.copyfile(dep_sync_module_path(), dep_sync_snapshot)
+        except OSError as exc:
+            # As for the preflight: nothing has registered either snapshot for a
+            # run's cleanup yet, so this one's directory and the preflight's go here.
+            if snapshot_dir is not None:
+                shutil.rmtree(snapshot_dir, ignore_errors=True)
+            _remove_staged(preflight_cleanup)
+            return _staging_refusal("the dependency-only sync", exc)
         steps = [
             fetch_step,
             *preflight_steps,
@@ -645,23 +680,34 @@ async def _sync_start_locked() -> dict:
         cleanups += [str(dep_sync_snapshot), str(dep_sync_snapshot.parent)]
     wrapped_steps: list[dict] = []
     for argv, mode, base_env, label in raw_steps:
+        # A step that cannot be scanned or prepared refuses the sync in _run_cmd's two
+        # wordings, and removes what was staged so far: nothing has run them yet.
+        refusal: str | None = None
         try:
+            # The hook-name scan is sandboxed at the step's own tier, as the step is.
             argv = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), runtime._with_config_hooks_off, argv, str(repo), base_env
+                subprocess_executor(),
+                runtime._with_config_hooks_off,
+                argv,
+                str(repo),
+                base_env,
+                mode,
             )
-        except GitHookScanError as exc:
-            for _p in cleanups:
-                try:
-                    os.unlink(_p)
-                except (IsADirectoryError, PermissionError):
-                    try:
-                        os.rmdir(_p)
-                    except OSError:
-                        pass
-                except OSError:
-                    pass
-            return {"ok": False, "error": f"git hook config refused: {exc}"}
-        w_argv, w_env, cleanup = await sandboxed_argv_async(argv, mode=mode, env=base_env)
+        except (GitHookScanError, ValueError) as exc:
+            # Names that cannot be listed safely, or a git the SDK cannot vouch for.
+            refusal = f"git hook config refused: {exc}"
+        except RuntimeError as exc:
+            # No sandbox for the listing, or no platform context to resolve one under
+            # (the SDK does not export that error's class, so it is caught as its base).
+            refusal = f"sandbox unavailable: {exc}"
+        else:
+            try:
+                w_argv, w_env, cleanup = await sandboxed_argv_async(argv, mode=mode, env=base_env)
+            except RuntimeError as exc:
+                refusal = f"sandbox unavailable: {exc}"
+        if refusal is not None:
+            _remove_staged(cleanups)
+            return {"ok": False, "error": refusal}
         if cleanup:
             cleanups.append(cleanup)
         wrapped_steps.append({"argv": w_argv, "env": w_env, "label": label})
@@ -681,8 +727,10 @@ async def _sync_start_locked() -> dict:
     # the package __init__ chain in with it), and interpolating source into a
     # `-c` string is what this module replaced. mkdtemp is unguessable and
     # 0o700; the steps JSON lives in the SAME dir and is passed as a PATH
-    # argument, never interpolated into source.
+    # argument, never interpolated into source. Every refusal from here on also
+    # removes what was staged above, which no run will now remove.
     if runtime._SYNC_RUNNER_SOURCE is None:
+        _remove_staged(cleanups)
         return {
             "ok": False,
             "error": (
@@ -714,22 +762,14 @@ async def _sync_start_locked() -> dict:
         # startup fails the digest check and nothing runs.
         steps_sha256 = hashlib.sha256(steps_payload).hexdigest()
     except OSError as exc:
-        # A full or unwritable TMPDIR must not escape as a 500, and nothing has
-        # registered this dir for the run's cleanup yet -- remove it here or a
-        # failed sync leaks one temp dir every time. Refusing is also the SAFE
-        # outcome: without a runner there is nothing to drive the steps.
+        # Nothing has registered this dir for the run's cleanup yet -- remove it
+        # here, with the rest, or a failed sync leaks one temp dir every time.
+        # Refusing is also the SAFE outcome: without a runner there is nothing to
+        # drive the steps.
         if runner_dir is not None:
             shutil.rmtree(runner_dir, ignore_errors=True)
-        return {
-            "ok": False,
-            "error": (
-                "could not stage the sync runner: "
-                f"{exc.strerror or exc} — check BOTH the free bytes (df -h) and the "
-                "free file count (df -i) on the temporary directory, because either "
-                "budget can be exhausted while the other still looks healthy — then "
-                "free room and press Pull + Build again"
-            ),
-        }
+        _remove_staged(cleanups)
+        return _staging_refusal("the sync runner", exc)
     # Files before their directory: the run's cleanup unlinks each entry and
     # falls back to rmdir, which only succeeds on an empty one.
     cleanups += [str(runner_snap), str(steps_json_path), str(runner_dir)]

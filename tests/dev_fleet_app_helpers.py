@@ -228,7 +228,7 @@ _SYNC_REPO = "/fake/main-checkout"
 _LAST_CLEANUP_PATHS: list[str] = []
 
 
-async def _run_sync(mod, locked):
+async def _run_sync(mod, locked, *, prepare=None):
     """Drive _sync_start_locked with the probe stubbed.
 
     Returns ``(result, cmd, steps)``: the result dict, the runner command handed
@@ -245,7 +245,8 @@ async def _run_sync(mod, locked):
     ``_SYNC_REPO`` rather than reading ``mod.MAIN_REPO``.
 
     The venv-origin guard is answered by the module's autouse fixture; a test
-    about that guard patches it back to a refusal.
+    about that guard patches it back to a refusal. *prepare* replaces the identity
+    stand-in for each step's spawn preparation.
     """
     repository_mod._UPSTREAM_REMOTE = "origin"
     worktree_ops_mod._SYNC_RID = None
@@ -257,7 +258,7 @@ async def _run_sync(mod, locked):
         patch.object(worktree_ops_mod, "locked_console_scripts", return_value=locked),
         patch(
             "backend.worktree_ops.sandboxed_argv_async",
-            side_effect=lambda cmd, *, mode, env=None: (cmd, env or {}, None),
+            side_effect=prepare or (lambda cmd, *, mode, env=None: (cmd, env or {}, None)),
         ),
         patch.object(
             runtime_mod, "_start_run", new_callable=AsyncMock, return_value="run-123"
@@ -318,9 +319,26 @@ def _mk_make_live_wt(tmp_path, *, venv: bool = False, dist: bool = False, venv_e
     return wt
 
 
+def _pass_hook_scan_through(monkeypatch) -> None:
+    """Run the backend SDK's git hook-name scan unwrapped, as on a host with no sandbox.
+
+    The scan is real (its git check, its listing, its refusals); only the OS sandbox
+    around each listing git is left out, at the chokepoint the SDK reads at call time,
+    so a test that stubs the step preparation can still reach its steps on a runner
+    with no sandbox backend. The steps' own preparation is NOT reached by this.
+    """
+    from kiro_crew import sandbox
+
+    def _unwrapped(argv, mode="standard", *, env=None, **_kw):
+        return list(argv), dict(env if env is not None else os.environ), None
+
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", _unwrapped)
+
+
 async def _sync_step_argvs(monkeypatch) -> list:
     """Run _sync with every spawn stubbed; return each step's argv, in order."""
     captured: list = []
+    _pass_hook_scan_through(monkeypatch)
 
     async def fake_sandbox(argv, *, mode, env=None, **kw):
         captured.append(list(argv))
