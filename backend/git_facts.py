@@ -16,7 +16,7 @@ from typing import Any
 
 from . import repository
 from ._host import open_file_no_reparse
-from kiro_crew.executors import subprocess_executor
+from .thread_pool import blocking_executor
 
 #: The fleet view's per-worktree git facts, path -> entry with keys ``local``
 #: (the worktree's own key), ``base`` (the base ref's key), ``info`` (a
@@ -240,7 +240,7 @@ async def _git_facts(path: str) -> tuple[dict, tuple | None]:
     loop = asyncio.get_running_loop()
 
     async def read_keys() -> tuple[tuple, tuple] | None:
-        return await loop.run_in_executor(subprocess_executor(), _git_facts_key, path, remote, base)
+        return await loop.run_in_executor(blocking_executor(), _git_facts_key, path, remote, base)
 
     keys = await read_keys()
     if keys is None:

@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from . import runtime, scratch_worktrees
 from ._host import read_json_or
-from kiro_crew.executors import subprocess_executor
+from .thread_pool import blocking_executor
 
 logger = logging.getLogger(__name__)
 
@@ -333,7 +333,7 @@ def _default_main_repo() -> str:
     reads — this module is imported from the async route-registration path, where
     both would block the event loop). ``dev_fleet_startup`` then re-resolves via
     the full discovery chain and normalizes the result to the PRIMARY checkout,
-    both on the subprocess executor.
+    both on the app's thread pool.
     """
     explicit = os.environ.get("KIROCREW_DEVFLEET_REPO", "").strip()
     if explicit:
@@ -479,7 +479,7 @@ async def ensure_main_repo_discovered() -> None:
         if _DISCOVERY_DONE:
             if not (_REPO_INVALID_MSG and MAIN_REPO):
                 return
-            if not await loop.run_in_executor(subprocess_executor(), _invalid_resolution_is_stale):
+            if not await loop.run_in_executor(blocking_executor(), _invalid_resolution_is_stale):
                 return
         # ONE checked read, handed to discovery below rather than read again there.
         # Two reads of one file can disagree, and the pair is what a torn write is
@@ -492,7 +492,7 @@ async def ensure_main_repo_discovered() -> None:
         # file.
         failed_cfg_files: list[str] = []
         configured, configured_whole = await loop.run_in_executor(
-            subprocess_executor(), _configured_main_repo_checked, failed_cfg_files
+            blocking_executor(), _configured_main_repo_checked, failed_cfg_files
         )
         if not configured_whole:
             # Publish the UNRESOLVED state rather than leaving the import-time hint
@@ -520,12 +520,12 @@ async def ensure_main_repo_discovered() -> None:
             _DISCOVERY_DONE = False
             return
         discovered = await loop.run_in_executor(
-            subprocess_executor(), _discover_main_repo, configured
+            blocking_executor(), _discover_main_repo, configured
         )
         invalid_msg: str | None = None
         if discovered:
             discovered = await loop.run_in_executor(
-                subprocess_executor(), _resolve_primary_checkout, discovered
+                blocking_executor(), _resolve_primary_checkout, discovered
             )
             # Tiers 1-2 are taken verbatim so a typo surfaces against the path the
             # user named — but "not replaced by a discovered checkout" and "not
@@ -537,7 +537,7 @@ async def ensure_main_repo_discovered() -> None:
             # the message is composed here too because it embeds the config-derived
             # source hint, which reads files.
             valid, hint = await loop.run_in_executor(
-                subprocess_executor(),
+                blocking_executor(),
                 lambda: (_is_kirocrew_checkout(discovered), _repo_source_hint()),
             )
             invalid_msg = (
@@ -1293,7 +1293,7 @@ async def _worktree_porcelain_entries() -> list[dict]:
         # it). Same "Blocking — executor only" convention as _is_checkout().
         loop = asyncio.get_running_loop()
         repo_is_git = await loop.run_in_executor(
-            subprocess_executor(), (Path(repo) / ".git").exists
+            blocking_executor(), (Path(repo) / ".git").exists
         )
         if not repo_is_git:
             # Name the mechanism that supplied the path: the remedy is to edit
@@ -1301,7 +1301,7 @@ async def _worktree_porcelain_entries() -> list[dict]:
             # of the two they set. Resolved on the executor with the probe above —
             # it reads config files, and a network-backed home would otherwise
             # stall the gateway loop on the way to rendering an error banner.
-            hint = await loop.run_in_executor(subprocess_executor(), _repo_source_hint)
+            hint = await loop.run_in_executor(blocking_executor(), _repo_source_hint)
             raise RepoUnreadable(
                 f"main checkout not found: {repo} is missing or not a git " f"checkout. {hint}"
             )
@@ -1326,7 +1326,7 @@ async def _worktree_porcelain_entries() -> list[dict]:
     locked = [e for e in entries if e.get("locked") and not e["is_main"]]
     if locked:
         await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _mark_missing_checkouts, locked
+            blocking_executor(), _mark_missing_checkouts, locked
         )
     return entries
 
@@ -1698,7 +1698,7 @@ async def _find_worktree(name: str) -> tuple[dict | None, str | None]:
         except RepoUnavailable:
             return target, err
         scratch = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), scratch_worktrees.scratch_worktree_entry, entries, name
+            blocking_executor(), scratch_worktrees.scratch_worktree_entry, entries, name
         )
         if scratch is not None:
             return None, scratch_worktrees.scratch_worktree_error(name, scratch, _repo())
@@ -1757,7 +1757,7 @@ async def _find_worktree_by_path(path: str) -> tuple[dict | None, str | None]:
                 continue
         return None, None
 
-    found, err = await asyncio.get_running_loop().run_in_executor(subprocess_executor(), _select)
+    found, err = await asyncio.get_running_loop().run_in_executor(blocking_executor(), _select)
     if found is not None or err is not None:
         return found, err
     return None, f"path is not a known worktree: {path!r}"

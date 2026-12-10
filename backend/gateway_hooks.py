@@ -113,7 +113,24 @@ async def on_startup(ctx: Any) -> None:
     record the gateway writes; so the gateway writes it here, before any of them can
     run. The backend's pointer reads, which once did this, now reach Kiro Crew's own
     route instead of one of this app's. Never raises (``pod_trust.adopt_existing``).
-    """
-    from . import pod_trust
 
+    It first builds the gateway process's own thread pool for the app's blocking calls
+    (``thread_pool``), which :func:`on_shutdown` shuts down.
+    """
+    from . import pod_trust, thread_pool
+
+    thread_pool.start_blocking_executor()
     await pod_trust.adopt_existing()
+
+
+async def on_shutdown(ctx: Any) -> None:
+    """``backend.hooks.on_shutdown``: shut the gateway process's thread pool down.
+
+    Runs in the gateway when the app stops there (a disable, an uninstall, the
+    gateway's own shutdown), before its routes go. A call already handed to the pool
+    still runs, so an agent verb in flight is not cut off; the loop never waits for it
+    here (``thread_pool.stop_blocking_executor``).
+    """
+    from . import thread_pool
+
+    thread_pool.stop_blocking_executor()

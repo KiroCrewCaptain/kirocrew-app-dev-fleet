@@ -15,7 +15,7 @@ from typing import Any
 
 from . import git_facts, live, repository, runtime
 from ._host import is_link_or_junction
-from kiro_crew.executors import subprocess_executor
+from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
 
 # --- build-pending detection (server-side truth) ---
@@ -855,7 +855,7 @@ async def _serving_install_reason(worktrees: "list[dict]") -> str | None:
         return _SERVING_REASON[1]
     loop = asyncio.get_running_loop()
     reason = await loop.run_in_executor(
-        subprocess_executor(),
+        blocking_executor(),
         functools.partial(_serving_install_reason_sync, repo, managed),
     )
     _SERVING_REASON = (key, reason)
@@ -1160,7 +1160,7 @@ def _dir_size_bytes(path: str) -> int | None:
 async def _walk_dir_bytes(path: str) -> int | None:
     """Off-loop :func:`_dir_size_bytes` -- a tens-of-GB walk must not block."""
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(subprocess_executor(), _dir_size_bytes, path)
+    return await loop.run_in_executor(blocking_executor(), _dir_size_bytes, path)
 
 
 async def _measure_dir_bytes(path: str, timeout: int) -> int | None:
@@ -1347,7 +1347,7 @@ async def _build_fleet() -> dict:
             # One point-in-time service-manager snapshot keeps every row
             # consistent and avoids repeating the same subprocess per worktree.
             active_pod_names = await loop.run_in_executor(
-                subprocess_executor(), runtime.rt.active_names, cfg
+                blocking_executor(), runtime.rt.active_names, cfg
             )
         except Exception:  # noqa: BLE001
             pass
@@ -1388,11 +1388,11 @@ async def _build_fleet() -> dict:
         if runtime._POD_IMPORTED:
             try:
                 has_venv = await loop.run_in_executor(
-                    subprocess_executor(),
+                    blocking_executor(),
                     functools.partial(runtime.prov.has_venv, Path(path), require_stamp=not is_main),
                 )
                 has_dist = await loop.run_in_executor(
-                    subprocess_executor(), runtime.prov.has_dist, Path(path)
+                    blocking_executor(), runtime.prov.has_dist, Path(path)
                 )
             except Exception:  # noqa: BLE001
                 pass
@@ -1402,7 +1402,7 @@ async def _build_fleet() -> dict:
             if running:
                 try:
                     port = await loop.run_in_executor(
-                        subprocess_executor(), runtime.rt.derive_port, cfg, name
+                        blocking_executor(), runtime.rt.derive_port, cfg, name
                     )
                     # Identity-gated: ``rt.health`` takes the pod NAME as well as
                     # the port because a derived port can be held by another pod
@@ -1412,7 +1412,7 @@ async def _build_fleet() -> dict:
                     # port. A foreign responder comes back as
                     # ``rt.HEALTH_FOREIGN`` and renders as unhealthy.
                     health = await loop.run_in_executor(
-                        subprocess_executor(), runtime.rt.health, cfg, name, port, 2
+                        blocking_executor(), runtime.rt.health, cfg, name, port, 2
                     )
                 except Exception:  # noqa: BLE001
                     pass
@@ -1507,7 +1507,7 @@ async def _build_fleet() -> dict:
         if running_names:
             try:
                 res = await asyncio.get_running_loop().run_in_executor(
-                    subprocess_executor(),
+                    blocking_executor(),
                     functools.partial(_pod_resources_sync, cfg, running_names),
                 )
             except Exception:  # noqa: BLE001
@@ -1561,7 +1561,7 @@ async def _build_fleet() -> dict:
             fleet_totals["pod_home_bytes"] = sum(measured)
         try:
             fleet_totals["orphan_pods"] = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(),
+                blocking_executor(),
                 functools.partial(_orphan_count_sync, cfg),
             )
         except Exception:  # noqa: BLE001
@@ -1694,11 +1694,11 @@ async def _worktree_detail(name: str) -> dict:
     if runtime._POD_AVAILABLE and cfg and not is_main:
         try:
             loop = asyncio.get_running_loop()
-            active = await loop.run_in_executor(subprocess_executor(), runtime.rt.active_names, cfg)
+            active = await loop.run_in_executor(blocking_executor(), runtime.rt.active_names, cfg)
             pod_running = name in active
             if pod_running:
                 pod_port = await loop.run_in_executor(
-                    subprocess_executor(), runtime.rt.derive_port, cfg, name
+                    blocking_executor(), runtime.rt.derive_port, cfg, name
                 )
         except Exception:
             pass

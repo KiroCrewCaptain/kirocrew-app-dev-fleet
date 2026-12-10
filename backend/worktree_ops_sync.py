@@ -28,7 +28,7 @@ from ._host import (
     sandboxed_argv_async,
     venv_not_mapped_to,
 )
-from kiro_crew.executors import subprocess_executor
+from .thread_pool import blocking_executor
 
 
 def _sync_base_ref() -> str:
@@ -338,7 +338,7 @@ async def _sync_start_locked() -> dict:
     # behind a directory scan or a subprocess.
     loop = asyncio.get_running_loop()
     git_bin, npm_bin, locked_scripts, venv_origin = await loop.run_in_executor(
-        subprocess_executor(),
+        blocking_executor(),
         lambda: (
             runtime._trusted_bin("git"),
             runtime._toolchain_bin("npm"),
@@ -686,7 +686,7 @@ async def _sync_start_locked() -> dict:
         try:
             # The hook-name scan is sandboxed at the step's own tier, as the step is.
             argv = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(),
+                blocking_executor(),
                 runtime._with_config_hooks_off,
                 argv,
                 str(repo),

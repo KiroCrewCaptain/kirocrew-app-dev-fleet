@@ -10,8 +10,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import executors
-from . import _facade_mirror, fleet_state, repository, runtime
+from . import _facade_mirror, fleet_state, repository, runtime, thread_pool
 from ._host import reap_stale_tmp_packs
 from .worktree_ops_pods import _wt_lock
 from .worktree_ops_removal import _worktree_remove
@@ -549,7 +548,7 @@ async def _status_refresher() -> None:
             # threshold is what keeps this from touching an in-flight pack. The
             # sweep scans and unlinks files, so it runs off the event loop.
             await asyncio.get_running_loop().run_in_executor(
-                executors.subprocess_executor(), reap_stale_tmp_packs, repo
+                thread_pool.blocking_executor(), reap_stale_tmp_packs, repo
             )
             await fleet_state._fleet_refresh()
         except Exception:
@@ -861,6 +860,6 @@ if TYPE_CHECKING:  # names it serves from outside the owner family, from their h
         RECLAIMED_MARKER,
         SYSTEMCTL_STOP_WAIT_SECS,
     )
-    from kiro_crew.executors import (  # noqa: F401
-        subprocess_executor,
+    from .thread_pool import (  # noqa: F401
+        blocking_executor,
     )

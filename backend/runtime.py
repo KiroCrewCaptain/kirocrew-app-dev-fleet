@@ -35,7 +35,7 @@ from ._host import (
     scrub_outbound,
 )
 from ._vendored import env_key_allowed
-from kiro_crew.executors import subprocess_executor
+from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
 from kiro_crew.sandbox import RLIMIT_PROFILE_BUILD, create_subprocess_limited
 
@@ -349,7 +349,7 @@ def _build_path() -> str:
     request and health check behind one directory scan.
 
     Callers on an async path therefore await :func:`_warm_build_path` first,
-    which resolves it on ``subprocess_executor()``. After that the underlying
+    which resolves it on the app's thread pool. After that the underlying
     resolver is ``lru_cache``d and this is a pure in-memory read, which is why
     :func:`_build_env` can stay synchronous.
     """
@@ -371,7 +371,7 @@ async def _warm_build_path() -> None:
     if _BUILD_PATH_CACHE is not None:
         return
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(subprocess_executor(), _build_path)
+    await loop.run_in_executor(blocking_executor(), _build_path)
 
 
 def _invalidate_toolchain_cache() -> None:
@@ -695,7 +695,7 @@ async def _run_cmd(
     gateway resolves and floor-clamps itself and which can be ``cc``. *mode* is then
     the tier the caller read from the same install (``release_worktree._network_tier``),
     and it decides only the credential helpers. With the defaults the scan is
-    ``_with_config_hooks_off`` on the subprocess pool and the read is
+    ``_with_config_hooks_off`` on the app's thread pool and the read is
     ``proc.communicate()``. Both scans list the names through the SDK's sandbox.
 
     ``pre_spawn`` is a last gate evaluated AFTER sandbox preparation and IMMEDIATELY
@@ -724,7 +724,7 @@ async def _run_cmd(
         # A cache miss stats and resolves candidates under _TRUSTED_PATH: filesystem
         # work, so it hops off the loop like the preparation step below.
         trusted = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _trusted_bin, cmd[0]
+            blocking_executor(), _trusted_bin, cmd[0]
         )
         if trusted is None:
             return -1, "", (f"{_UNRESOLVED_TOOL_PREFIX}{cmd[0]!r} in {_TRUSTED_PATH}")
@@ -737,7 +737,7 @@ async def _run_cmd(
             cmd = await _with_config_hooks_off_sandboxed(cmd, cwd, dict(base_env), spawn_mode)
         else:
             cmd = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), _with_config_hooks_off, cmd, cwd, dict(base_env), spawn_mode
+                blocking_executor(), _with_config_hooks_off, cmd, cwd, dict(base_env), spawn_mode
             )
     except GitHookScanError as exc:
         return -1, "", f"git hook config refused: {exc}"
@@ -920,7 +920,7 @@ async def _kill_tree(pid: int) -> None:
     are synchronous syscalls/subprocesses — run them on the executor)."""
     loop = asyncio.get_running_loop()
     try:
-        await loop.run_in_executor(subprocess_executor(), _kill_tree_sync, pid)
+        await loop.run_in_executor(blocking_executor(), _kill_tree_sync, pid)
     except (ProcessLookupError, OSError):
         pass
 

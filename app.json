@@ -272,7 +272,8 @@
     "healthCheck": "/health",
     "hooks": {
       "routes": "backend.gateway_hooks:register_routes",
-      "on_startup": "backend.gateway_hooks:on_startup"
+      "on_startup": "backend.gateway_hooks:on_startup",
+      "on_shutdown": "backend.gateway_hooks:on_shutdown"
     }
   },
   "ui": {
