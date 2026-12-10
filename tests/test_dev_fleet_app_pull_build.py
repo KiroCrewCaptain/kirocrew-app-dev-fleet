@@ -18,6 +18,7 @@ from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _LAST_CLEANUP_PATHS, _SYNC_REPO, _run_sync, _sync_step_argvs
+from dev_fleet_app_helpers import _STAGED_SYNC_PREFIXES
 
 import backend.server as mod
 from backend import npm_preflight
@@ -656,6 +657,74 @@ async def test_a_full_tmpdir_refuses_the_sync_instead_of_raising(monkeypatch, tm
     assert cmd is None, "the sync started a run despite failing to stage"
     leaked = list(tmp_path.glob("kirocrew-npm-preflight-*"))
     assert not leaked, f"the refusal left {leaked} behind; every failed sync would leak one"
+
+
+def _scan_and_preparation_errors() -> list:
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    from backend._host import GitHookScanError, SandboxUnavailableError
+
+    refused = "git hook config refused: "
+    unavailable = "sandbox unavailable: "
+    no_backend = SandboxUnavailableError("no OS sandbox backend", "no_backend", "probe")
+    composition = PlatformCompositionError("companion missing")
+    return [
+        ("scan", GitHookScanError("too many hook names"), refused + "too many hook names"),
+        ("scan", ValueError("git is not executable"), refused + "git is not executable"),
+        ("scan", no_backend, unavailable + "no OS sandbox backend"),
+        ("scan", composition, unavailable + "companion missing"),
+        ("prepare", no_backend, unavailable + "no OS sandbox backend"),
+        ("prepare", composition, unavailable + "companion missing"),
+    ]
+
+
+@pytest.mark.parametrize("where, error, wording", _scan_and_preparation_errors())
+@pytest.mark.asyncio
+async def test_a_step_that_cannot_be_scanned_or_prepared_removes_what_was_staged(
+    monkeypatch, tmp_path, where, error, wording
+):
+    """Every error the hook-name scan or a step's spawn preparation raises refuses the
+    sync in ``_run_cmd``'s wording, and removes the preflight and dependency-sync
+    snapshots already staged, which nothing will run: none may escape as a 500 or
+    leak a temp directory per Pull + Build."""
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
+    real_mkdtemp = worktree_ops_mod.tempfile.mkdtemp
+    monkeypatch.setattr(
+        worktree_ops_mod.tempfile,
+        "mkdtemp",
+        lambda *a, **kw: real_mkdtemp(*a, **{**kw, "dir": str(tmp_path)}),
+    )
+    staged_at_refusal: list[str] = []
+
+    def _staged() -> list[str]:
+        # The sync's own snapshots only: the test's crew home lives in tmp_path too.
+        return sorted(
+            p.name.rsplit("-", 1)[0]
+            for p in tmp_path.iterdir()
+            if p.name.startswith(_STAGED_SYNC_PREFIXES)
+        )
+
+    def _refuse():
+        staged_at_refusal[:] = _staged()
+        raise error
+
+    def _scan(cmd, cwd, env=None, mode="standard"):
+        if where == "scan":
+            _refuse()
+        return list(cmd)
+
+    def _prepare(cmd, *, mode, env=None):
+        _refuse()
+
+    monkeypatch.setattr(runtime_mod, "_with_config_hooks_off", _scan)
+    result, cmd, _steps = await _run_sync(
+        mod, ["/fake/.venv/bin/kirocrew"], prepare=_prepare if where == "prepare" else None
+    )
+
+    assert result == {"ok": False, "error": wording}
+    assert cmd is None, "the sync started a run despite the refusal"
+    assert staged_at_refusal == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
+    assert _staged() == [], "the refusal left the staged snapshots behind"
 
 
 @pytest.mark.asyncio

@@ -228,7 +228,7 @@ _SYNC_REPO = "/fake/main-checkout"
 _LAST_CLEANUP_PATHS: list[str] = []
 
 
-async def _run_sync(mod, locked):
+async def _run_sync(mod, locked, *, prepare=None):
     """Drive _sync_start_locked with the probe stubbed.
 
     Returns ``(result, cmd, steps)``: the result dict, the runner command handed
@@ -245,7 +245,8 @@ async def _run_sync(mod, locked):
     ``_SYNC_REPO`` rather than reading ``mod.MAIN_REPO``.
 
     The venv-origin guard is answered by the module's autouse fixture; a test
-    about that guard patches it back to a refusal.
+    about that guard patches it back to a refusal. *prepare* replaces the identity
+    stand-in for each step's spawn preparation.
     """
     repository_mod._UPSTREAM_REMOTE = "origin"
     worktree_ops_mod._SYNC_RID = None
@@ -257,7 +258,7 @@ async def _run_sync(mod, locked):
         patch.object(worktree_ops_mod, "locked_console_scripts", return_value=locked),
         patch(
             "backend.worktree_ops.sandboxed_argv_async",
-            side_effect=lambda cmd, *, mode, env=None: (cmd, env or {}, None),
+            side_effect=prepare or (lambda cmd, *, mode, env=None: (cmd, env or {}, None)),
         ),
         patch.object(
             runtime_mod, "_start_run", new_callable=AsyncMock, return_value="run-123"

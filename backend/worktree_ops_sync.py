@@ -645,6 +645,9 @@ async def _sync_start_locked() -> dict:
         cleanups += [str(dep_sync_snapshot), str(dep_sync_snapshot.parent)]
     wrapped_steps: list[dict] = []
     for argv, mode, base_env, label in raw_steps:
+        # A step that cannot be scanned or prepared refuses the sync in _run_cmd's two
+        # wordings, and removes what was staged so far: nothing has run them yet.
+        refusal: str | None = None
         try:
             # The hook-name scan is sandboxed at the step's own tier, as the step is.
             argv = await asyncio.get_running_loop().run_in_executor(
@@ -655,7 +658,19 @@ async def _sync_start_locked() -> dict:
                 base_env,
                 mode,
             )
-        except GitHookScanError as exc:
+        except (GitHookScanError, ValueError) as exc:
+            # Names that cannot be listed safely, or a git the SDK cannot vouch for.
+            refusal = f"git hook config refused: {exc}"
+        except RuntimeError as exc:
+            # No sandbox for the listing, or no platform context to resolve one under
+            # (the SDK does not export that error's class, so it is caught as its base).
+            refusal = f"sandbox unavailable: {exc}"
+        else:
+            try:
+                w_argv, w_env, cleanup = await sandboxed_argv_async(argv, mode=mode, env=base_env)
+            except RuntimeError as exc:
+                refusal = f"sandbox unavailable: {exc}"
+        if refusal is not None:
             for _p in cleanups:
                 try:
                     os.unlink(_p)
@@ -666,8 +681,7 @@ async def _sync_start_locked() -> dict:
                         pass
                 except OSError:
                     pass
-            return {"ok": False, "error": f"git hook config refused: {exc}"}
-        w_argv, w_env, cleanup = await sandboxed_argv_async(argv, mode=mode, env=base_env)
+            return {"ok": False, "error": refusal}
         if cleanup:
             cleanups.append(cleanup)
         wrapped_steps.append({"argv": w_argv, "env": w_env, "label": label})
