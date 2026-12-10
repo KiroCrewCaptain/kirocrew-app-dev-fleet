@@ -42,6 +42,7 @@ from backend import (
     http_api,
     live,
     live_leases,
+    pointer_broker,
     request_body,
     runtime,
     worktree_ops,
@@ -58,6 +59,7 @@ from kiro_crew.apps import sealed_record_sdk as host_sealed_record
 from kiro_crew.apps import version as host_version
 from kiro_crew.config import paths as host_paths
 from kiro_crew.dashboard.handlers import _shared as host_shared
+from kiro_crew.gateway_cutover import cutover as host_cutover
 from kiro_crew.gateway_cutover import leases as host_leases
 from kiro_crew.pod import config as host_pod_config
 from kiro_crew.pod import runtime as host_pod_runtime
@@ -104,6 +106,11 @@ def test_the_removal_lease_timings_are_the_hosts():
     assert live_leases._REMOVAL_LEASE_TTL_SECS == host_leases._REMOVAL_LEASE_TTL_SECS
     assert live_leases._REMOVAL_LEASE_RENEW_SECS == host_leases._REMOVAL_LEASE_RENEW_SECS
     assert live_leases._REMOVAL_LEASE_GRACE_SECS == host_leases._REMOVAL_LEASE_GRACE_SECS
+
+
+def test_the_pointer_cache_ttl_is_the_hosts():
+    """The broker caches the route's answer no longer than the gateway caches its own."""
+    assert pointer_broker._CACHE_TTL_SECS == host_cutover._LIVE_TTL
 
 
 @pytest.mark.parametrize(

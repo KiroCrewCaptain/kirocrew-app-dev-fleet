@@ -1,8 +1,7 @@
 """Dev Fleet's view of the live gateway: Make live and Restart are Kiro Crew's routes.
 
 Covers the worktree detail view, that neither Dev Fleet process serves a restart or
-a cutover of its own, live-worktree resolution from the service definition, the pod
-guard and the user-unit status probes.
+a cutover of its own, the pod guard and the user-unit status probes.
 """
 
 from __future__ import annotations
@@ -13,10 +12,7 @@ import pytest
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import (
-    _mk_make_live_wt,
-    simulate_live_platform,
-)
+from dev_fleet_app_helpers import simulate_live_platform
 
 import backend.server as mod
 from backend import fleet_state as fleet_state_mod
@@ -148,55 +144,6 @@ def test_neither_process_serves_a_restart_of_its_own():
     gw_paths = [getattr(r.resource, "canonical", None) for r in gw.router.routes()]
     assert "/api/apps/dev-fleet/restart-gateway" not in gw_paths
     assert not hasattr(gateway_routes, "handle_restart_gateway")
-
-
-# the live worktree from the service definition
-
-
-@pytest.mark.asyncio
-async def test_live_worktree_path_reads_working_directory_with_spaces(monkeypatch, tmp_path):
-    """_live_worktree_path resolves via `systemctl show --property=
-    WorkingDirectory --value`, which (unlike the ExecStart path= regex) is NOT
-    truncated at spaces — so a checkout path containing a space resolves whole."""
-    spacey = _mk_make_live_wt(tmp_path / "my worktrees", venv=True, dist=True)
-
-    async def fake_run_cmd(cmd, **kw):
-        assert "--property=WorkingDirectory" in cmd and "--value" in cmd
-        return (0, f"{spacey}\n", "")
-
-    simulate_live_platform(monkeypatch, "linux")
-    monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
-    )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    monkeypatch.setattr(live_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
-    monkeypatch.setattr(live_mod, "_LIVE_WORKTREE", None, raising=False)
-    got = await mod._live_worktree_path()
-    assert got == str(spacey.resolve())
-
-
-@pytest.mark.asyncio
-async def test_live_worktree_path_falls_back_to_execstart(monkeypatch, tmp_path):
-    """When WorkingDirectory is empty, fall back to parsing ExecStart's path=."""
-    checkout = _mk_make_live_wt(tmp_path, venv=True, dist=True)
-    exe = checkout / ".venv" / "bin" / "kirocrew"
-
-    async def fake_run_cmd(cmd, **kw):
-        if "--property=WorkingDirectory" in cmd:
-            return (0, "\n", "")  # empty -> trigger ExecStart fallback
-        if cmd[-1] == "ExecStart":
-            return (0, f"{{ path={exe} ; argv[]={exe} gateway ; ignore_errors=no }}", "")
-        raise AssertionError(f"unexpected cmd {cmd}")
-
-    simulate_live_platform(monkeypatch, "linux")
-    monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
-    )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    monkeypatch.setattr(live_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
-    monkeypatch.setattr(live_mod, "_LIVE_WORKTREE", None, raising=False)
-    got = await mod._live_worktree_path()
-    assert got == str(checkout.resolve())
 
 
 def test_make_live_is_kiro_crews_cutover_route_not_one_of_this_apps():

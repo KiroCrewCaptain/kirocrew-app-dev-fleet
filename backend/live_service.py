@@ -1,10 +1,9 @@
 """How Dev Fleet finds and drives the live gateway as a service.
 
-Which checkout the running gateway runs from (its own package, the launchd agent's
-program, the staged pointer target), which systemd unit or launchd label it runs
-under, the restart backend that drives it (systemd, launchd, or a foreground
-process), the cached service-active and start-id probes, and the systemd drop-in a
-cutover writes. Holds ``_GATEWAY_SERVICE_ACTIVE`` / ``_GATEWAY_SERVICE_CHECK_AT``,
+Which checkout the running process runs from (its own package), which systemd unit
+or launchd label the gateway runs under, the restart backend that drives it
+(systemd, launchd, or a foreground process), the cached service-active and start-id
+probes, and the systemd drop-in a cutover writes. Holds ``_GATEWAY_SERVICE_ACTIVE`` / ``_GATEWAY_SERVICE_CHECK_AT``,
 which ``_gateway_service_probe`` rebinds, and the health route's start-id cache,
 which ``_gateway_start_id_read`` rebinds. Reached through ``live``, its facade.
 """
@@ -13,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import shutil
 import sys
 import time
@@ -21,10 +19,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from kiro_crew import platform_compat
-from . import gateway_service, repository, runtime
+from . import gateway_service, runtime
 from ._host import running_package_dir
 from kiro_crew.instances import run_marker
-from kiro_crew.service import live_target
 
 
 def _own_checkout_path() -> str | None:
@@ -44,82 +41,6 @@ def _own_checkout_path() -> str | None:
     except Exception:  # noqa: BLE001 -- identity probe must never crash callers
         return None
     return None
-
-
-def _launchd_live_worktree() -> str | None:
-    """Resolve the live checkout from the launchd agent's live-gateway launcher.
-
-    The launcher is a generated script whose ``exec`` line names the target
-    binary; the checkout is that binary's ``.venv`` grandparent. Returns ``None``
-    when the launcher is absent (no agent installed) or names something that is
-    not a worktree venv binary — e.g. a freshly installed agent still aimed at
-    the system-wide ``kirocrew``. ``None`` correctly means "no row is live"
-    rather than guessing.
-    """
-    try:
-        script = gateway_service.LaunchdBackend.live_program().read_text()
-    except OSError:
-        return None
-    m = re.search(r"^exec '((?:[^']|'\\'')+)'", script, re.MULTILINE)
-    if not m:
-        return None
-    exe = Path(m.group(1).replace("'\\''", "'"))
-    # <checkout>/.venv/bin/kirocrew -> <checkout>
-    if ".venv" not in exe.parts:
-        return None
-    try:
-        return str(exe.parents[2].resolve())
-    except (OSError, IndexError):
-        return None
-
-
-def _running_checkout() -> Path | None:
-    """The checkout this gateway process is EXECUTING from, or None.
-
-    Authoritative where a service definition is not: it is derived from the
-    location of the code that is actually loaded, so it needs no service query
-    and cannot be fooled by a definition that was never updated. Returns None
-    for a packaged/site-packages install, which is not a checkout at all — the
-    caller must treat that as "cannot verify" rather than as a mismatch.
-    """
-    own = repository._own_source_checkout()
-    return Path(own) if own else None
-
-
-def _service_checkout(raw: str | None) -> str | None:
-    """*raw* resolved, when ``live_target.validate`` accepts it as a checkout; else None.
-
-    A service definition can name a directory that is not a checkout: the unit that
-    ``kirocrew service install`` writes sets ``WorkingDirectory`` to the home
-    directory. Reporting that as live would hide the checkout the gateway runs
-    from. Blocking (it stats the path), so callers run it off the loop.
-    """
-    if not raw:
-        return None
-    try:
-        return str(live_target.validate(raw))
-    except live_target.InvalidTarget:
-        return None
-
-
-def _staged_target() -> str | None:
-    """The pointer target when a cutover is staged but NOT yet in effect.
-
-    Non-None means the operator has committed a cutover that the gateway has not
-    picked up: the next start lands on this checkout, and until then the running
-    image is a different one. The UI renders this as its own persistent state so
-    the pending restart survives a dismissed toast or a page reload.
-
-    GATEWAY-LOCAL: reads the pointer file directly, which only the gateway may do.
-    The backend's call sites go through :func:`_staged_target_resolved`.
-    """
-    pointed = live_target.read_target()
-    if pointed is None:
-        return None
-    running = _running_checkout()
-    if running is None or repository._same_path(str(pointed), str(running)):
-        return None
-    return str(pointed)
 
 
 _GATEWAY_SERVICE_ACTIVE: bool | None = None
@@ -598,11 +519,3 @@ async def _live_user_unit_status() -> str:
     if status == "ok" and not await svc.active():
         return "user_unit_inactive"
     return status
-
-
-async def _staged_cancel_available_local() -> bool:
-    """GATEWAY-LOCAL probe behind :func:`_staged_cancel_available`."""
-    svc = _gateway_backend()
-    if svc is None:
-        return True
-    return (await _live_user_unit_status()) != "ok"

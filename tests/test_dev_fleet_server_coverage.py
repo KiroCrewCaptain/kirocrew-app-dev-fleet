@@ -7,8 +7,7 @@ Everything is injected: no real git, no real subprocess, no network, and no
 writes outside ``tmp_path``. Where the module reads its config home the
 app's ``_host.data_home`` is patched, so nothing touches the real one.
 
-This module keeps the config loader, launchd checkout resolution, fallback-repo
-discovery, git info, the PR-status cache and HTML repo base, the pod pin and
+This module keeps the config loader, fallback-repo discovery, git info, the PR-status cache and HTML repo base, the pod pin and
 checkout guard, the pod operations, disk aggregation and rebase. Its siblings own
 the rest: ``test_dev_fleet_server_coverage_prune.py`` (prune verdicts and the
 candidate scan), ``test_dev_fleet_server_coverage_http_api.py`` (the GET and POST
@@ -26,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
-import sys
 import time
 import weakref
 from pathlib import Path
@@ -37,27 +35,16 @@ import pytest
 from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _pin_module_state,
-    _same,
 )
 
 from backend import (
     fleet_state,
-    gateway_service,
-    live,
     repository,
     runtime,
     worktree_ops,
     worktree_ops_pods,
 )
 from kiro_crew.testing.wait import async_wait_until
-
-# The launchd label derivation imports the pod launchd module for its label
-# prefix; on a host where that optional module is unavailable the function
-# falls back to the live label and the pod branch cannot be observed.
-_LAUNCHD_ONLY = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="launchd live-program layout is POSIX-only",
-)
 
 
 # _load_dev_fleet_cfg
@@ -93,51 +80,6 @@ def test_load_dev_fleet_cfg_config_dir_failure_is_empty(monkeypatch):
 
     monkeypatch.setattr("backend._host.data_home", _boom)
     assert repository._load_dev_fleet_cfg() == {}
-
-
-# _launchd_live_worktree
-@_LAUNCHD_ONLY
-def test_launchd_live_worktree_missing_launcher_is_none(monkeypatch, tmp_path):
-    missing = tmp_path / "absent" / "live-gateway"
-    monkeypatch.setattr(
-        gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: missing)
-    )
-    assert live._launchd_live_worktree() is None
-
-
-@_LAUNCHD_ONLY
-@pytest.mark.parametrize(
-    "script",
-    [
-        "#!/bin/sh\nexport FOO=1\n",  # no exec line at all
-        "#!/bin/sh\nexec '/usr/local/bin/kirocrew' gateway\n",  # not a venv binary
-    ],
-)
-def test_launchd_live_worktree_unusable_exec_is_none(monkeypatch, tmp_path, script):
-    launcher = tmp_path / "live-gateway"
-    launcher.write_text(script, encoding="utf-8", newline="\n")
-    monkeypatch.setattr(
-        gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: launcher)
-    )
-    assert live._launchd_live_worktree() is None
-
-
-@_LAUNCHD_ONLY
-def test_launchd_live_worktree_resolves_checkout(monkeypatch, tmp_path):
-    """A venv binary in the exec line resolves to its checkout grandparent."""
-    checkout = tmp_path / "kirocrew-wt-alpha"
-    kcbin = checkout / ".venv" / "bin" / "kirocrew"
-    kcbin.parent.mkdir(parents=True)
-    kcbin.write_text("", encoding="utf-8", newline="\n")
-    launcher = tmp_path / "live-gateway"
-    launcher.write_text(f"#!/bin/sh\nexec '{kcbin}' gateway\n", encoding="utf-8", newline="\n")
-    monkeypatch.setattr(
-        gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: launcher)
-    )
-
-    resolved = live._launchd_live_worktree()
-    assert resolved is not None
-    assert _same(resolved, str(checkout))
 
 
 # _load_fallback_repos

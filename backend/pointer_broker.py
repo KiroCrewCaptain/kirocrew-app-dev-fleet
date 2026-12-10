@@ -42,9 +42,10 @@ logger = logging.getLogger("kirocrew.app.dev-fleet.broker")
 #: The gateway's own routes this client calls.
 POINTER_ROUTE = "/api/gateway/live-target"
 LEASE_ROUTE = f"{POINTER_ROUTE}/removal-lease"
-#: Same display TTL the gateway-local resolver uses, so the badge is never staler
-#: through the broker than it was when the backend read the file itself.
-_CACHE_TTL_SECS = live._LIVE_TTL
+#: The display TTL of Kiro Crew's own resolver behind the route
+#: (``gateway_cutover.cutover._LIVE_TTL``), so the badge is never staler here than
+#: the gateway's own answer; ``tests/test_vendored_host_values.py`` holds it equal.
+_CACHE_TTL_SECS = 30.0
 _REQUEST_TIMEOUT_SECS = 5.0
 #: Re-exchange the secret this long before the token's ``expires_in`` runs out, so a
 #: read never presents a token that expires while the request is in flight. Several
@@ -286,10 +287,10 @@ def unconfigured_provider(reason: str) -> live.PointerProvider:
     """A provider that reports *reason* as an outage on every read.
 
     Installed when the backend has no gateway port to call. It exists so the
-    backend's identity ("I am the sandboxed process; I do not read the pointer
-    myself") is established even when the broker cannot be built — leaving the
-    provider unset would make ``live`` fall back to reading the masked file
-    locally, which answers the empty mask stub as "nothing is live".
+    backend's identity (``live.running_in_backend()``, which keeps host-namespace
+    work such as a pod token mint out of the sandbox) is established even when the
+    broker cannot be built, and so each pointer read fails with the named reason
+    rather than a bare "no provider".
     """
 
     async def _provider(fresh: bool) -> live.PointerState:

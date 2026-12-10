@@ -13,7 +13,6 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -37,22 +36,12 @@ _POSIX_ONLY = pytest.mark.skipif(
 
 
 def simulate_live_platform(monkeypatch, platform: str) -> None:
-    """Pin the platform the make-live code and ``live_target`` both see.
+    """Pin the platform the live gateway's service probes see.
 
-    ``live_mod.sys`` is replaced by a mock, but ``live_target`` keeps its own
-    ``sys`` binding, and ``live_target.target_bin`` picks ``.venv/Scripts/kirocrew.exe``
-    or ``.venv/bin/kirocrew`` from it. Patching only ``live_mod`` leaves a simulated
-    Linux or macOS checkout validated against the host layout, which a Windows host
-    rejects. The namespace copies the real ``sys`` attributes (``argv``, ``stderr``)
-    and overrides only ``platform``; the real ``sys`` module is never mutated.
+    ``live_mod.sys`` is replaced by a mock whose ``platform`` is *platform*; the real
+    ``sys`` module is never mutated.
     """
     monkeypatch.setattr(live_mod, "sys", MagicMock(platform=platform))
-    real = live_mod.live_target.sys
-    namespace = SimpleNamespace(
-        **{k: getattr(real, k) for k in dir(real) if not k.startswith("__")}
-    )
-    namespace.platform = platform
-    monkeypatch.setattr(live_mod.live_target, "sys", namespace)
 
 
 @pytest.fixture(autouse=True)
@@ -298,27 +287,6 @@ def _reset_shutdown_admission_state():
     runtime_mod._SHUTDOWN_ADMISSION_LOCK = asyncio.Lock()
 
 
-def _mk_make_live_wt(tmp_path, *, venv: bool = False, dist: bool = False, venv_exec: bool = True):
-    """Build a fake worktree dir with optional .venv/bin/kirocrew and built dist.
-
-    When ``venv`` is set the fake ``.venv/bin/kirocrew`` is created **executable**
-    (``venv_exec=True``, the realistic provisioned state); pass ``venv_exec=False`` to simulate a present-but-non-executable
-    binary (the ``venv_not_executable`` case)."""
-    wt = tmp_path / "kirocrew-wt-feat"
-    wt.mkdir(parents=True, exist_ok=True)
-    if venv:
-        vb = wt / ".venv" / "bin"
-        vb.mkdir(parents=True, exist_ok=True)
-        kcbin = vb / "kirocrew"
-        kcbin.write_text("#!/bin/sh\n")
-        kcbin.chmod(0o755 if venv_exec else 0o644)
-    if dist:
-        dd = wt / "src" / "kiro_crew" / "static" / "dist"
-        dd.mkdir(parents=True, exist_ok=True)
-        (dd / "index.html").write_text("<html></html>")
-    return wt
-
-
 def _pass_hook_scan_through(monkeypatch) -> None:
     """Run the backend SDK's git hook-name scan unwrapped, as on a host with no sandbox.
 
@@ -355,14 +323,3 @@ async def _sync_step_argvs(monkeypatch) -> list:
         res = await mod._sync()
     assert res["ok"] is True
     return captured
-
-
-def _checkout(root: Path) -> Path:
-    """A directory ``live_target.validate`` accepts: an executable venv entry point
-    and ``src/kiro_crew``."""
-    kcbin = root / ".venv" / "bin" / "kirocrew"
-    kcbin.parent.mkdir(parents=True)
-    kcbin.write_text("#!/bin/sh\n")
-    kcbin.chmod(0o755)
-    (root / "src" / "kiro_crew").mkdir(parents=True)
-    return root

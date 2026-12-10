@@ -28,6 +28,10 @@ from backend import runtime as runtime_mod
 from backend import worktree_ops as worktree_ops_mod
 from kiro_crew.testing.wait import async_wait_until, await_until
 
+# Removal and the fleet payload run in the backend: their pointer reads go to Kiro
+# Crew's route, which names nothing live or staged unless a test says so.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
+
 
 # --- SEL audit on mutations (Codex R17) ---
 async def _run_settled(rid: str) -> None:

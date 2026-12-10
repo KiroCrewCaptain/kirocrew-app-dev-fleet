@@ -29,6 +29,9 @@ from backend import worktree_ops as worktree_ops_mod
 from kiro_crew.pod import windows as pod_windows
 from kiro_crew.testing.synthetic_credentials import github_classic
 
+# The fleet payload is the backend's: its pointer read goes to Kiro Crew's route.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
+
 # Per-worktree context: issue/ticket links + purpose one-liner
 
 
@@ -301,8 +304,6 @@ async def _fleet_with(worktrees, **patches):
         "_POD_IMPORTED": runtime_mod,
         "_POD_ERROR": runtime_mod,
         "_load_cfg": runtime_mod,
-        "_staged_target": live_mod,
-        "_staged_cancel_available": live_mod,
     }
     with ExitStack() as stack:
         for attr, repl in defaults.items():
@@ -509,60 +510,36 @@ async def test_fleet_payload_live_verified_says_whether_the_live_row_is_confirme
     assert fleet["worktrees"][0]["is_live"] is (live_path is not None)
 
 
-# staged_cancel_available: the payload must mirror the cutover route's cancel
-# precondition (not can_restart), NOT _gateway_service_active (which also goes
-# true for the foreground probe, where the pointer-only cancel still works).
-# Otherwise the dashboard offers a cancel that the cutover refuses with
-# staged_cutover_pending.
+# staged_cancel_available: the payload carries Kiro Crew's own answer for the
+# pointer-only cancel (its route computes it against the cutover's precondition),
+# and only while a stage is pending, so the dashboard never offers a cancel the
+# cutover refuses with staged_cutover_pending.
 @pytest.mark.asyncio
-async def test_staged_cancel_available_truth_table():
-    # No service backend at all: nothing to drive, cancel accepted.
-    with patch.object(live_mod, "_gateway_backend", return_value=None):
-        assert await mod._staged_cancel_available() is True
-    # Drivable manager (unit status ok): the cutover refuses the pointer-only
-    # cancel, so the payload must say unavailable.
-    with (
-        patch.object(live_mod, "_gateway_backend", return_value=object()),
-        patch.object(live_mod, "_live_user_unit_status", new_callable=AsyncMock, return_value="ok"),
-    ):
-        assert await mod._staged_cancel_available() is False
-    # Manager present but not drivable (e.g. system unit): cancel accepted —
-    # including the foreground-eligible codes, where _gateway_service_active
-    # would report True but can_restart stays False.
-    with (
-        patch.object(live_mod, "_gateway_backend", return_value=object()),
-        patch.object(
-            live_mod, "_live_user_unit_status", new_callable=AsyncMock, return_value="no_user_unit"
-        ),
-    ):
-        assert await mod._staged_cancel_available() is True
-
-
-@pytest.mark.asyncio
-async def test_fleet_payload_reports_staged_cancel_available_with_stage():
+async def test_fleet_payload_reports_staged_cancel_available_with_stage(backend_pointer):
+    backend_pointer.state = live_mod.PointerState(
+        live=None, staged="/w/other", staged_cancel_available=True
+    )
     fleet = await _fleet_with(
         [{"path": "/repo", "branch": "main", "is_main": True}],
         _load_cfg=lambda: None,
-        _staged_target=lambda: "/w/other",
-        _staged_cancel_available=AsyncMock(return_value=True),
     )
     assert fleet["staged_cancel_available"] is True
 
 
 @pytest.mark.asyncio
-async def test_fleet_payload_staged_cancel_false_without_stage():
-    """No stage pending: the field is False and the host is NOT probed — the
-    fleet endpoint is polled, so an unconditional service-manager probe would
-    add a subprocess per poll for a control that cannot render anyway."""
-    probe = AsyncMock(return_value=True)
+async def test_fleet_payload_staged_cancel_false_without_stage(backend_pointer):
+    """No stage pending: the field is False whatever the route says, and it comes
+    from the one pointer read the payload takes, so the polled fleet endpoint asks
+    nothing more for a control that cannot render anyway."""
+    backend_pointer.state = live_mod.PointerState(
+        live=None, staged=None, staged_cancel_available=True
+    )
     fleet = await _fleet_with(
         [{"path": "/repo", "branch": "main", "is_main": True}],
         _load_cfg=lambda: None,
-        _staged_target=lambda: None,
-        _staged_cancel_available=probe,
     )
     assert fleet["staged_cancel_available"] is False
-    probe.assert_not_awaited()
+    assert backend_pointer.reads == [False]
 
 
 @pytest.mark.asyncio
