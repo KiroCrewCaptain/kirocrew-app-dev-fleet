@@ -659,6 +659,26 @@ async def test_a_full_tmpdir_refuses_the_sync_instead_of_raising(monkeypatch, tm
     assert not leaked, f"the refusal left {leaked} behind; every failed sync would leak one"
 
 
+def _stage_under(monkeypatch, tmp_path) -> None:
+    """Direct the sync's real mkdtemp under *tmp_path*, so a leak is visible and local."""
+    real_mkdtemp = worktree_ops_mod.tempfile.mkdtemp
+    monkeypatch.setattr(
+        worktree_ops_mod.tempfile,
+        "mkdtemp",
+        lambda *a, **kw: real_mkdtemp(*a, **{**kw, "dir": str(tmp_path)}),
+    )
+
+
+def _staged_in(tmp_path) -> list[str]:
+    """The sync's own snapshot directories under *tmp_path*, by prefix (the test's
+    crew home lives in tmp_path too)."""
+    return sorted(
+        p.name.rsplit("-", 1)[0]
+        for p in tmp_path.iterdir()
+        if p.name.startswith(_STAGED_SYNC_PREFIXES)
+    )
+
+
 def _scan_and_preparation_errors() -> list:
     from kiro_crew.platform.context import PlatformCompositionError
 
@@ -688,24 +708,11 @@ async def test_a_step_that_cannot_be_scanned_or_prepared_removes_what_was_staged
     snapshots already staged, which nothing will run: none may escape as a 500 or
     leak a temp directory per Pull + Build."""
     monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
-    real_mkdtemp = worktree_ops_mod.tempfile.mkdtemp
-    monkeypatch.setattr(
-        worktree_ops_mod.tempfile,
-        "mkdtemp",
-        lambda *a, **kw: real_mkdtemp(*a, **{**kw, "dir": str(tmp_path)}),
-    )
+    _stage_under(monkeypatch, tmp_path)
     staged_at_refusal: list[str] = []
 
-    def _staged() -> list[str]:
-        # The sync's own snapshots only: the test's crew home lives in tmp_path too.
-        return sorted(
-            p.name.rsplit("-", 1)[0]
-            for p in tmp_path.iterdir()
-            if p.name.startswith(_STAGED_SYNC_PREFIXES)
-        )
-
     def _refuse():
-        staged_at_refusal[:] = _staged()
+        staged_at_refusal[:] = _staged_in(tmp_path)
         raise error
 
     def _scan(cmd, cwd, env=None, mode="standard"):
@@ -724,7 +731,61 @@ async def test_a_step_that_cannot_be_scanned_or_prepared_removes_what_was_staged
     assert result == {"ok": False, "error": wording}
     assert cmd is None, "the sync started a run despite the refusal"
     assert staged_at_refusal == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
-    assert _staged() == [], "the refusal left the staged snapshots behind"
+    assert _staged_in(tmp_path) == [], "the refusal left the staged snapshots behind"
+
+
+@pytest.mark.parametrize("refusal", ["dep-sync staging", "runner source", "runner staging"])
+@pytest.mark.asyncio
+async def test_an_early_refusal_removes_what_was_staged(monkeypatch, tmp_path, refusal):
+    """A refusal before any run exists removes every temporary staged so far.
+
+    Once the dependency-sync snapshot, the runner source check or the runner's own
+    staging refuses, nothing will run what was staged before it (the preflight and
+    dependency-sync snapshots and each step's spawn temporaries), so the refusal
+    must remove them itself, keeping its own wording.
+    """
+    monkeypatch.setattr(worktree_ops_mod, "edition_configured", lambda: False)
+    _stage_under(monkeypatch, tmp_path)
+    boom = OSError(28, "No space left on device")
+    staged_before: list[str] = []
+    spawn_temporaries: list[Path] = []
+
+    def _prepare(cmd, *, mode, env=None):
+        staged_before[:] = _staged_in(tmp_path)
+        temp = tmp_path / f"spawn-temporary-{len(spawn_temporaries)}"
+        temp.touch()
+        spawn_temporaries.append(temp)
+        return cmd, env or {}, str(temp)
+
+    if refusal == "dep-sync staging":
+        expected = "could not stage the dependency-only sync: No space left on device"
+
+        def _fail_copy(src, dst, **kw):
+            staged_before[:] = _staged_in(tmp_path)
+            raise boom
+
+        monkeypatch.setattr(worktree_ops_mod.shutil, "copyfile", _fail_copy)
+    elif refusal == "runner source":
+        expected = "the sync runner's own source could not be read at startup"
+        monkeypatch.setattr(runtime_mod, "_SYNC_RUNNER_SOURCE", None)
+    else:
+        expected = "could not stage the sync runner: No space left on device"
+        real_write = Path.write_bytes
+
+        def _fail_write(self, data):
+            if self.name == "sync_runner.py":
+                raise boom
+            return real_write(self, data)
+
+        monkeypatch.setattr(Path, "write_bytes", _fail_write)
+
+    result, cmd, _steps = await _run_sync(mod, ["/fake/.venv/bin/kirocrew"], prepare=_prepare)
+
+    assert result.get("ok") is False and result["error"].startswith(expected), result
+    assert cmd is None, "the sync started a run despite the refusal"
+    assert staged_before == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
+    assert _staged_in(tmp_path) == [], "the refusal left the staged snapshots behind"
+    assert not [p for p in spawn_temporaries if p.exists()], "a step's spawn temporary leaked"
 
 
 @pytest.mark.asyncio
