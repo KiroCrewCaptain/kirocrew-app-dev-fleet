@@ -129,7 +129,10 @@ def _make_app(*, principal_app: str | None, user: str = "owner", owner_id: str =
 
 @pytest.fixture
 def enabled(monkeypatch):
-    monkeypatch.setattr(gateway_routes, "is_app_enabled", lambda name: name == "dev-fleet")
+    """The app is on, read through the context's own ``lifecycle`` for its own name."""
+    monkeypatch.setattr(
+        "kiro_crew.apps.manager.is_app_enabled", lambda name: name == "dev-fleet"
+    )
 
 
 @pytest.fixture
@@ -162,7 +165,7 @@ class TestADisabledApp:
         """A disabled app answers 404 on every gateway route — and each such answer is a
         refused access, so it leaves the same SEL record every other denial here does
         (an authenticated caller probing a disabled app is exactly what an audit reads)."""
-        monkeypatch.setattr(gateway_routes, "is_app_enabled", lambda name: False)
+        monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: False)
         rows: list[dict] = []
 
         class _Sel:
@@ -1131,7 +1134,7 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
             return {"ok": True, "ref": "refs/tags/v0.12.0"}
 
         monkeypatch.setattr(gateway_routes, "sel", lambda: _Sel())
-        monkeypatch.setattr(gateway_routes, "require_owner_dashboard_request", _owner)
+        monkeypatch.setattr(gateway_routes, "require_owner", _owner)
         monkeypatch.setattr(release_worktree, "create_release_worktree", _create)
         request = make_mocked_request("POST", "/api/apps/dev-fleet/create-release-worktree")
         request["app"] = ""
@@ -1153,7 +1156,7 @@ class TestCreateReleaseWorktreeRouteIsOwnerOnly:
     @pytest.mark.asyncio
     async def test_a_disabled_app_has_no_create_route(self, _action, monkeypatch) -> None:
         """Like every builtin route: the app being off is a 404, not a live endpoint."""
-        monkeypatch.setattr(gateway_routes, "is_app_enabled", lambda name: False)
+        monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: False)
         client = await _client(_make_app(principal_app=""))
         try:
             resp = await client.post("/api/apps/dev-fleet/create-release-worktree", json={})

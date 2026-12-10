@@ -28,7 +28,8 @@ entries ``app.json`` declares, and the backend reaches the pointer and the lease
 routes with its app token (``pointer_broker.py``).
 
 Served through ``backend.hooks.routes`` (``gateway_hooks.py``), so every handler
-checks the app's enabled state itself, like every other built-in did.
+checks the app's enabled state itself, like every other built-in did. The enabled
+state and the owner gate are the app context's (``_host``).
 """
 
 from __future__ import annotations
@@ -40,9 +41,8 @@ from typing import Any, Awaitable, Callable
 from aiohttp import web
 
 from . import pod_trust, repository, runtime
-from kiro_crew.apps.manager import is_app_enabled
+from ._host import is_enabled, require_owner
 from .request_body import read_bounded_json
-from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kirocrew.app.dev-fleet.gateway")
@@ -51,6 +51,9 @@ APP_NAME = "dev-fleet"
 API_PREFIX = f"/api/apps/{APP_NAME}"
 
 _Handler = Callable[[web.Request], Awaitable[web.Response]]
+
+#: What an app token is told: these routes are the dashboard owner's alone.
+_APP_TOKEN_REFUSAL = "this is a dashboard-owner action; an app token cannot perform it"
 
 
 def _caller(request: web.Request) -> str:
@@ -74,13 +77,13 @@ def _deny(
 def _require_enabled(handler: _Handler) -> _Handler:
     """Same shape as every other builtin: a disabled app has no live routes.
 
-    ``is_app_enabled`` is a synchronous ``installed.json`` read, so it runs off the
+    ``is_enabled`` is a synchronous ``installed.json`` read, so it runs off the
     loop (``asyncio.to_thread``), as the sibling builtins do — a data home on a slow
     filesystem must not stall every other request behind an enablement check.
     """
 
     async def _wrapped(request: web.Request) -> web.Response:
-        if not await asyncio.to_thread(is_app_enabled, APP_NAME):
+        if not await asyncio.to_thread(is_enabled):
             # The same audited refusal every other denial on these routes takes: a
             # request that reaches a registered route while the app is disabled is a
             # refused access, and the SEL record is what says so afterwards.
@@ -100,27 +103,25 @@ def _require_enabled(handler: _Handler) -> _Handler:
 def _require_owner_human(operation: str) -> Callable[[_Handler], _Handler]:
     """The write gate: the dashboard OWNER, on a request that is not an app's.
 
-    ``request["app"]`` is set by the token middleware on every authenticated path
-    (``""`` for a dashboard user, the app name for an app token). It is checked
-    FIRST and separately from the owner check, so the refusal names the actual
-    reason: an app token — Dev Fleet's own included — must never mint a pod token or
-    drive a strict checkout, because that token is readable by every build child in
-    the backend's namespace.
+    The context's ``require_owner`` decides, and audits the denial: it admits the
+    dashboard owner and refuses every app token, Dev Fleet's own included. An app
+    token must never mint a pod token or drive a strict checkout, because that token
+    is readable by every build child in the backend's namespace. ``request["app"]``,
+    which the token middleware sets on every authenticated path (``""`` for a
+    dashboard user, the app name for an app token), only picks the wording of the
+    refusal, so an app token is told the actual reason.
     """
 
     def _decorate(handler: _Handler) -> _Handler:
         async def _wrapped(request: web.Request) -> web.Response:
+            refused = await require_owner(request, operation)
+            if refused is None:
+                return await handler(request)
             if request.get("app"):
-                return _deny(
-                    request,
-                    operation,
-                    "this is a dashboard-owner action; an app token cannot perform it",
-                    status=403,
+                return web.json_response(
+                    {"ok": False, "code": "forbidden", "error": _APP_TOKEN_REFUSAL}, status=403
                 )
-            refused = await require_owner_dashboard_request(request, operation)
-            if refused is not None:
-                return refused
-            return await handler(request)
+            return refused
 
         _wrapped.__name__ = handler.__name__
         return _wrapped

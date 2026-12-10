@@ -207,9 +207,7 @@ async def test_non_git_source_install_discovers_checkout_before_pod_op(
 @pytest.fixture()
 def granted(monkeypatch: pytest.MonkeyPatch) -> None:
     """The default posture for the tests below: the Dev Fleet app is enabled."""
-    monkeypatch.setattr(
-        "backend.agent_pod_api.host_exec_granted", lambda _n: True
-    )
+    monkeypatch.setattr("backend.agent_pod_api.host_exec_granted", lambda: True)
 
 
 @pytest.mark.asyncio
@@ -253,9 +251,7 @@ async def test_cookie_only_caller_is_refused(granted: None) -> None:
 @pytest.mark.asyncio
 async def test_disabled_app_is_not_callable(monkeypatch: pytest.MonkeyPatch) -> None:
     """Routes are registered at startup, before any app is known to be enabled."""
-    monkeypatch.setattr(
-        "backend.agent_pod_api.host_exec_granted", lambda _n: False
-    )
+    monkeypatch.setattr("backend.agent_pod_api.host_exec_granted", lambda: False)
     resp = await agent_pod_api.handle_pod_list(_Req())  # type: ignore[arg-type]
     assert resp.status == 403
     assert _payload(resp)["code"] == "app_not_enabled"
@@ -906,9 +902,7 @@ async def test_the_tool_route_refuses_without_the_grant_in_the_tools_own_words(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The refusal reads exactly as the core tool rendered the route's 403."""
-    monkeypatch.setattr(
-        "backend.agent_pod_api.host_exec_granted", lambda _n: False
-    )
+    monkeypatch.setattr("backend.agent_pod_api.host_exec_granted", lambda: False)
     monkeypatch.setattr(agent_pod_api, "pod_up_response", lambda _b: pytest.fail("no pod work"))
     resp = await agent_tools.handle_agent_tool(
         _ToolReq({"tool": "pod_up", "arguments": {"worktree": "w"}})  # type: ignore[arg-type]
@@ -1084,7 +1078,7 @@ def test_the_declaration_validates_on_a_host_that_reads_it() -> None:
 @_NEW_HOST
 @pytest.mark.asyncio
 async def test_a_pod_tool_call_is_served_by_the_gateway_route_not_the_backend(
-    monkeypatch: pytest.MonkeyPatch, granted: None
+    monkeypatch: pytest.MonkeyPatch, granted: None, gateway_ctx: Any
 ) -> None:
     """This app has a sandboxed backend, so the call must reach its GATEWAY route.
 
@@ -1092,9 +1086,9 @@ async def test_a_pod_tool_call_is_served_by_the_gateway_route_not_the_backend(
     gateway's loader would, minus loading a second copy of this package under its
     synthetic name), and the host's real ``/api/app-tools/call`` handler dispatches
     the call: the backend proxy must not be reached, and the answer is the tool's text.
+    The registry hands the route the context the gateway built for this app, which the
+    hook binds before the route's gates read it.
     """
-    import types
-
     from aiohttp.test_utils import make_mocked_request
 
     from backend import gateway_hooks
@@ -1110,7 +1104,7 @@ async def test_a_pod_tool_call_is_served_by_the_gateway_route_not_the_backend(
         for r in gateway_hooks.register_routes(None)
         if "{" not in r.path
     ]
-    registry._contexts["dev-fleet"] = types.SimpleNamespace()  # type: ignore[assignment]
+    registry._contexts["dev-fleet"] = gateway_ctx
     try:
         assert registry.serves("dev-fleet", "POST", "agent-tools")
         block = AgentToolsConfig.from_value(_manifest()["agentTools"])

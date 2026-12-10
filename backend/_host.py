@@ -18,9 +18,13 @@ a public surface comes through this module, from two of them:
    :class:`HostUnavailable` instead, so a module whose host control is missing fails
    to load, as its private import did, and never runs with a check skipped.
 
-2. **The App Kit context** the hooks receive (``ctx``), read with ``getattr`` by
-   :func:`seam`. The hooks do not hand it over yet (``gateway_hooks._adapt`` drops
-   it), so nothing calls :func:`bind` and every :func:`seam` answers ``None``.
+2. **The App Kit context** the gateway builds for this app from its own record and
+   hands every hook call (``ctx``), read with ``getattr`` by :func:`seam`.
+   ``gateway_hooks`` binds it (:func:`bind`) at the routes hook, the startup hook
+   and each route call, so the app's gateway-side code reads its owner gate, its
+   local-caller gate and its enable state from it (the functions after :func:`seam`,
+   each at its level in :data:`SEAM_LEVELS`). Nothing in the spawned backend binds
+   one, and a gate with no context refuses.
 """
 
 from __future__ import annotations
@@ -138,13 +142,32 @@ def __getattr__(attr: str) -> Any:
 
 # ── the bound hook context ──
 
+#: The App Kit seam level that publishes each context seam this app reads, as Kiro
+#: Crew's ``scripts/adoption_pin.py`` lists them (``require_owner`` came before that
+#: list starts, and ``host_exec_granted`` after the ``lifecycle`` seam it is read off).
+SEAM_LEVELS: dict[str, int] = {
+    "require_owner": 1,
+    "lifecycle": 2,
+    "lifecycle.host_exec_granted": 26,
+    "is_local_internal_caller": 31,
+}
+
 _ctx: Any = None
 
 
 def bind(ctx: Any) -> None:
-    """Make *ctx* the context :func:`seam` reads. No hook calls it yet."""
+    """Make *ctx* the context :func:`seam` reads, when it is this app's own.
+
+    ``gateway_hooks`` calls it with the context the gateway hands each hook and route
+    call, built from this app's record. A context named for another app, or none,
+    binds nothing: every seam then answers ``None`` and each gate below refuses.
+    """
     global _ctx
-    _ctx = ctx
+    try:
+        own = getattr(ctx, "name", None) == APP_NAME
+    except Exception:  # noqa: BLE001 - a context that cannot name its app is not this one
+        own = False
+    _ctx = ctx if own else None
 
 
 def sdk_level(ctx: Any = None) -> int:
@@ -160,3 +183,68 @@ def seam(name: str, *, level: int = REQUIRED_SDK_LEVEL) -> Any | None:
         return getattr(_ctx, name, None)
     except Exception:  # noqa: BLE001 - a property that raises is a seam not provided
         return None
+
+
+# ── the gateway-side seams ──
+
+
+def _lifecycle_answer(method: str, level: int) -> bool:
+    read = getattr(seam("lifecycle", level=level), method, None)
+    if not callable(read):
+        return False
+    try:
+        return read() is True
+    except Exception:  # noqa: BLE001 - an unknown answer is not an enable
+        return False
+
+
+def is_enabled() -> bool:
+    """``ctx.lifecycle.is_enabled()``: whether this app is installed and switched on.
+
+    A blocking read of the app's own install record; call it through
+    ``asyncio.to_thread``. ``False`` with no context bound, or when it cannot be read.
+    """
+    return _lifecycle_answer("is_enabled", SEAM_LEVELS["lifecycle"])
+
+
+def host_exec_granted() -> bool:
+    """``ctx.lifecycle.host_exec_granted()``: whether the owner's enable of this app stands.
+
+    Read from the marker the gateway alone writes under the sealed ``host-exec-grants/``
+    folder, for this app's own name and no other. A blocking stat; call it through
+    ``asyncio.to_thread``. ``False`` with no context bound, or when it cannot be read.
+    """
+    return _lifecycle_answer("host_exec_granted", SEAM_LEVELS["lifecycle.host_exec_granted"])
+
+
+async def require_owner(request: Any, operation: str) -> Any | None:
+    """``ctx.require_owner(request, operation)``: ``None`` for the dashboard owner.
+
+    Otherwise the host's own refusal, the one its owner-only routes answer, with the
+    denial audited as ``dev-fleet.<operation>``. It refuses every app token, this app's
+    own included. With no context bound everyone is refused.
+    """
+    gate = seam("require_owner", level=SEAM_LEVELS["require_owner"])
+    if not callable(gate):
+        from aiohttp import web
+
+        return web.json_response(
+            {"error": "owner authorization required", "code": "owner_only"}, status=403
+        )
+    return await gate(request, operation)
+
+
+def is_local_internal_caller(request: Any) -> bool:
+    """``ctx.is_local_internal_caller(request)``: a local Kiro Crew process, verified.
+
+    The token middleware's own verdict (the internal secret or an agent-socket
+    capability, on the unix socket or a loopback peer, never the SSM listener); the
+    seam writes the denial row itself. ``False`` with no context bound.
+    """
+    check = seam("is_local_internal_caller", level=SEAM_LEVELS["is_local_internal_caller"])
+    if not callable(check):
+        return False
+    try:
+        return check(request) is True
+    except Exception:  # noqa: BLE001 - an unanswered check is no verified caller
+        return False

@@ -175,6 +175,26 @@ def _isolated_data_home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) 
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(home))
 
 
+@pytest.fixture(autouse=True)
+def gateway_ctx(
+    tmp_path: Path, _isolated_data_home: None, _floor_monkeypatch: pytest.MonkeyPatch
+) -> object:
+    """The App Kit context the gateway hands this app's hooks, bound as they bind it.
+
+    Kiro Crew's own factory builds it for ``dev-fleet``, so a gate under test reads the
+    real seam (the owner gate, the local-caller gate, the enable state, the audit
+    writer, the scrubber), each of which reads the data home at call time. A test that
+    drives a hook with another context rebinds; the floor's patch restores the module.
+    """
+    from kiro_crew.apps.context import build_app_context
+
+    from backend import _host
+
+    ctx = build_app_context(_host.APP_NAME, tmp_path / "_app_data")
+    _floor_monkeypatch.setattr(_host, "_ctx", ctx)
+    return ctx
+
+
 @pytest.fixture
 def nonbundled_python_without_user_site(monkeypatch: pytest.MonkeyPatch) -> None:
     """Model a non-bundled venv whose user site is already unavailable."""
