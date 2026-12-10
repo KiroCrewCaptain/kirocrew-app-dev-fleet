@@ -224,19 +224,19 @@ def test_in_pod_tristate(monkeypatch, tmp_path):
     """_in_pod is tri-state: True inside a pod home, False outside, and None
     when the config home cannot be resolved (fail-closed: a False there would
     let a pod cut the live gateway)."""
-    import kiro_crew.config.loader as cfg_loader
+    from backend import _host
 
     pod_home = tmp_path / ".kirocrew-pods" / "kirocrew-wt-x"
     pod_home.mkdir(parents=True)
-    monkeypatch.setattr(cfg_loader, "config_dir", lambda: pod_home)
+    monkeypatch.setattr(_host, "data_home", lambda: pod_home)
     assert mod._in_pod() is True
 
     live_home = tmp_path / ".kirocrew"
     live_home.mkdir()
-    monkeypatch.setattr(cfg_loader, "config_dir", lambda: live_home)
+    monkeypatch.setattr(_host, "data_home", lambda: live_home)
     assert mod._in_pod() is False
 
-    monkeypatch.setattr(cfg_loader, "config_dir", MagicMock(side_effect=RuntimeError("boom")))
+    monkeypatch.setattr(_host, "data_home", MagicMock(side_effect=RuntimeError("boom")))
     assert mod._in_pod() is None
 
 

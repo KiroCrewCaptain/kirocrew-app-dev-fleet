@@ -424,6 +424,19 @@ async def test_the_checkout_start_reservation_is_the_contexts(monkeypatch, tmp_p
     leases.release_removal_lease(token)
 
 
+def test_the_data_home_is_the_contexts_and_the_spawns_without_one(monkeypatch, tmp_path):
+    """The gateway's data home at each call: ``ctx.data_home`` in the gateway, and the
+    ``KIROCREW_HOME`` the spawn sets where no context is bound."""
+    from kiro_crew.config.paths import config_dir
+
+    home = tmp_path / "relocated-home"
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    assert _host.data_home() == Path(config_dir()) == home.resolve()
+    monkeypatch.setattr(_host, "_ctx", None)
+    assert _host.data_home() == home.resolve()
+
+
 def test_redaction_keeps_the_text_of_the_sdks_outbound_pass(monkeypatch):
     from backend import runtime
 

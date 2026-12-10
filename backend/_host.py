@@ -22,9 +22,9 @@ a public surface comes through this module, from two of them:
    hands every hook call (``ctx``), read with ``getattr`` by :func:`seam`.
    ``gateway_hooks`` binds it (:func:`bind`) at the routes hook, the startup hook
    and each route call, so the app's gateway-side code reads its owner gate, its
-   local-caller gate, its enable state, its audit writer, its scrubber and its hold
-   of a checkout against removal leases from it (the functions after :func:`seam`,
-   each at its level in :data:`SEAM_LEVELS`).
+   local-caller gate, its enable state, its audit writer, its scrubber, its hold
+   of a checkout against removal leases and the data home from it (the functions
+   after :func:`seam`, each at its level in :data:`SEAM_LEVELS`).
    Nothing in the spawned backend binds one, and a gate with no context refuses.
 """
 
@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 #: The public backend SDK package, the one host module this app names.
@@ -156,6 +157,7 @@ SEAM_LEVELS: dict[str, int] = {
     "lifecycle.host_exec_granted": 26,
     "is_local_internal_caller": 31,
     "checkout_start_reservation": 57,
+    "data_home": 26,
 }
 
 _ctx: Any = None
@@ -304,3 +306,19 @@ async def checkout_start_reservation(path: str) -> AsyncIterator[bool]:
         return
     async with hold(path) as reserved:
         yield reserved is True
+
+
+def data_home() -> Path:
+    """Kiro Crew's data home: ``ctx.data_home``, read at each call.
+
+    In the spawned backend, which binds no context, the ``KIROCREW_HOME`` the gateway's
+    spawn sets to that same folder (``_vendored._data_home``, held equal to the pinned
+    Kiro Crew's by ``tests/test_vendored_host_values.py``). Resolving the home can
+    raise; callers that must not, catch it.
+    """
+    home = seam("data_home", level=SEAM_LEVELS["data_home"])
+    if home is not None:
+        return Path(home)
+    from ._vendored import _data_home
+
+    return _data_home()

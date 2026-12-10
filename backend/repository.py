@@ -1165,9 +1165,9 @@ def _load_dev_fleet_cfg_checked(failed: list[str] | None = None) -> tuple[dict, 
     """
     section: dict = {}
     try:
-        from kiro_crew.config.loader import config_dir
+        from ._host import data_home
 
-        base = config_dir()
+        base = data_home()
     except Exception:  # noqa: BLE001
         return section, False
     whole = True
