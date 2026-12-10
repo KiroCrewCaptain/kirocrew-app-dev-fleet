@@ -124,12 +124,28 @@ def test_every_sdk_name_is_published_at_the_required_level():
     assert backend_sdk.SDK_LEVEL >= _host.REQUIRED_SDK_LEVEL
 
 
+#: Every ``kirocrew pod`` argv the app runs, with the values the pinned parser must read.
+_LIMITS = {"memory": "8G", "cpu": "400%"}
+_POD_FORMS = (
+    ("up wt --json --memory 8G --cpu 400% --env=K=V --checkout /w --no-token",
+     {"json": True, **_LIMITS, "env": ["K=V"], "checkout": "/w", "no_token": True}),
+    ("restart wt --json --memory 8G --cpu 400%", {"json": True, **_LIMITS}),
+    ("down wt", {"expect_checkout": None}),
+    ("down wt --expect-checkout /w", {"expect_checkout": "/w"}),
+    ("status wt --json", {"json": True}),
+    ("logs wt --json -n 7", {"json": True, "lines": 7}),
+    ("ls --json", {"json": True, "orphans": False}),
+    ("ls --json --orphans", {"json": True, "orphans": True}),
+    ("provision wt", {"venv_only": False}),
+)
+
+
 def test_each_pod_cli_form_parses_at_the_pin():
     """Each ``kirocrew pod`` form the app runs is one the pinned CLI accepts.
 
     The level says when a form was published; this says the pin really has it, so a
     flag renamed or dropped in Kiro Crew fails here instead of as argparse's exit 2
-    on every fleet refresh.
+    on every start or fleet refresh. Each form a level is stated for is one run.
     """
     import argparse
 
@@ -137,10 +153,14 @@ def test_each_pod_cli_form_parses_at_the_pin():
 
     parser = argparse.ArgumentParser()
     cli_parser_admin.register_pod_parser(parser.add_subparsers(dest="command"))
-    for form in _host.CLI_LEVELS:
-        args = parser.parse_args(form.split())
-        assert args.command == "pod", form
-        assert all(getattr(args, flag[2:]) is True for flag in form.split() if flag.startswith("--"))
+    for form, want in _POD_FORMS:
+        args = vars(parser.parse_args(["pod", *form.split()]))
+        assert (args["command"], args["pod_action"]) == ("pod", form.split()[0]), form
+        assert args.get("name", "wt") == "wt", form
+        assert {key: args.get(key, "<absent>") for key in want} == want, form
+    for stated in _host.CLI_LEVELS:
+        verb, *flags = stated.split()[1:]
+        assert any(f.split()[0] == verb and {*flags} <= {*f.split()} for f, _ in _POD_FORMS)
 
 
 def test_the_hook_scans_take_the_git_keyword():

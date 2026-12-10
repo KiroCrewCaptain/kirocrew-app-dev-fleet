@@ -12,6 +12,7 @@ runs in the gateway (this process, serving Kiro Crew's real removal-lease routes
 """
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from dev_fleet_pod_cli_helpers import _pod_cli_reads_the_runtime  # noqa: F401 - fixture
 from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -173,7 +175,9 @@ def world(monkeypatch, tmp_path):
         if cmd[:3] == ["kirocrew", "pod", "up"]:
             await world.pod_cli(cmd[3])
             active.add(cmd[3])
-            return 0, '{"base_url": "http://127.0.0.1:1"}', ""
+            checkout = cmd[cmd.index("--checkout") + 1]
+            handle = {"base_url": "http://127.0.0.1:1", "checkout": checkout}
+            return 0, json.dumps(handle), ""
         if pre_spawn is not None:
             refused = await pre_spawn()
             if refused:

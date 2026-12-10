@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from typing import Callable
 
-from . import fleet_state, live, repository, runtime
+from . import fleet_state, live, pod_cli, repository, runtime
 from .worktree_ops_pods import _reclaim_pod_locked, _wt_lock
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
@@ -604,62 +604,40 @@ async def _worktree_remove_locked(
         reclaimed_pod_home = False
         if runtime._POD_AVAILABLE and cfg is None:
             return {"ok": False, "error": "cannot load pod configuration to verify pod state"}
-        if runtime._POD_AVAILABLE and cfg:
-            # Pre-gate: verify the pod backend is reachable. If absent
-            # (PodBackendAbsent), pods cannot be supervised — a systemd --user
-            # unit requires a reachable session bus for its lifecycle. Even if
-            # the socket were removed under a running pod, that pod is now
-            # uncontrollable and will terminate on its next watchdog cycle.
-            # As a defense-in-depth measure, we also probe the unit file directly.
+        # No pod has a name the pod CLI refuses, so its gates (and the recheck below) skip it.
+        if runtime._POD_AVAILABLE and cfg and pod_cli.is_pod_name(name):
+            # Pre-gate: one `pod status`, never polled (on Windows each makes a scheduled
+            # task). Any refusal but a proven absence (no launchctl on macOS too) refuses.
             loop = asyncio.get_running_loop()
             try:
-                await loop.run_in_executor(blocking_executor(), runtime.rt.require_backend)
-            except runtime.rt.PodBackendAbsent:
-                # Defense-in-depth: attempt a direct unit-state query. If this
-                # somehow succeeds (bus re-appeared between require_backend and
-                # here), we fall through to the normal active-names path.
-                try:
-                    loop = asyncio.get_running_loop()
-                    unit_state = await loop.run_in_executor(
-                        blocking_executor(), runtime.rt.unit_state, cfg, name
-                    )
-                    if unit_state[0] == "active":
-                        return {
-                            "ok": False,
-                            "error": "pod backend reported absent but unit is active — refusing",
-                        }
-                except Exception:
-                    pass  # unit_state also fails → backend truly gone
+                pod = await pod_cli.status(name)
+            except pod_cli.PodCliError as exc:
+                return {
+                    "ok": False,
+                    "error": f"cannot verify pod backend: {runtime._redact(str(exc))}",
+                }
+            if not pod["backend_present"]:
+                if pod["status"] == "up":
+                    return {
+                        "ok": False,
+                        "error": "pod backend reported absent but unit is active — refusing",
+                    }
                 # Name the residue instead of hiding the skip at debug level. The
                 # HOME cannot be reclaimed here — without a backend the pod's
                 # liveness is unprovable, and deleting a HOME that may belong to a
                 # live gateway is the one outcome teardown must never risk — but an
                 # operator who is told the path can reclaim it with `pod down`.
-                # Resolving the path is itself best-effort: a diagnostic must never
-                # be the reason a removal fails.
-                try:
-                    residue: object = runtime.rt.pod_home(cfg, name)
-                except Exception:  # noqa: BLE001
-                    residue = "its isolated HOME under the pod root"
                 runtime.logger.warning(
                     "dev-fleet worktree_remove: pod backend absent, so %r's pod state "
                     "cannot be verified and %s is left in place; reclaim it with "
                     "`kirocrew pod down %s` once the backend is back",
                     name,
-                    residue,
+                    pod.get("home") or "its isolated HOME under the pod root",
                     name,
                 )
-            except runtime.rt.PodError as exc:
-                return {
-                    "ok": False,
-                    "error": f"cannot verify pod backend: {runtime._redact(str(exc))}",
-                }
             else:
                 try:
-                    loop = asyncio.get_running_loop()
-                    active = await loop.run_in_executor(
-                        blocking_executor(), runtime.rt.active_names, cfg
-                    )
+                    active = (await pod_cli.listing()).pods
                     if name in active:
                         outcome, detail = await loop.run_in_executor(
                             blocking_executor(), _reclaim_pod_locked, cfg, name, path
@@ -682,9 +660,7 @@ async def _worktree_remove_locked(
                         # distinguish a leftover reclaimed with NOTHING running from a
                         # real shutdown, and ``stopped_pod`` already reports this one.
                         try:
-                            active2 = await loop.run_in_executor(
-                                blocking_executor(), runtime.rt.active_names, cfg
-                            )
+                            active2 = (await pod_cli.listing()).pods
                             if name in active2:
                                 return {"ok": False, "error": "pod still active after shutdown"}
                         except Exception as exc:
@@ -811,13 +787,10 @@ async def _worktree_remove_locked(
             # behind other removals — long enough for another session to restart
             # the pod. Removing the checkout under a live pod would leave its
             # gateway running from deleted files, so re-verify inactivity now.
-            if runtime._POD_AVAILABLE and cfg:
-                loop = asyncio.get_running_loop()
+            if runtime._POD_AVAILABLE and cfg and pod_cli.is_pod_name(name):
                 try:
-                    await loop.run_in_executor(blocking_executor(), runtime.rt.require_backend)
-                except runtime.rt.PodBackendAbsent:
-                    pass  # backend provably absent — no pods can exist
-                except runtime.rt.PodError as exc:
+                    pod = await pod_cli.status(name)
+                except pod_cli.PodCliError as exc:
                     return {
                         "ok": False,
                         "error": (
@@ -825,11 +798,10 @@ async def _worktree_remove_locked(
                             f"{runtime._redact(str(exc))}"
                         ),
                     }
-                else:
+                # A backend provably absent can run no pod.
+                if pod["backend_present"]:
                     try:
-                        active3 = await loop.run_in_executor(
-                            blocking_executor(), runtime.rt.active_names, cfg
-                        )
+                        active3 = (await pod_cli.listing()).pods
                         if name in active3:
                             return {
                                 "ok": False,

@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+import os
 import time
 import weakref
 from pathlib import Path
@@ -32,6 +33,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from dev_fleet_pod_cli_helpers import _pod_cli_reads_the_runtime  # noqa: F401 - fixture
 from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _pin_module_state,
@@ -679,6 +681,11 @@ def allow_pod(monkeypatch):
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", False)
 
 
+#: The stub worktree ``/w`` as ``pod up --checkout`` gets it, and the handle names back.
+_W = os.path.realpath("/w")
+_UP = json.dumps({"checkout": _W})
+
+
 @pytest.mark.asyncio
 async def test_pod_up_refused_by_guard(monkeypatch):
     monkeypatch.setattr(
@@ -698,12 +705,52 @@ async def test_pod_up_cli_failure_is_reported(monkeypatch, allow_pod):
 
 
 @pytest.mark.asyncio
-async def test_pod_up_non_json_output_still_ok(monkeypatch, allow_pod):
+@pytest.mark.parametrize(
+    ("verb", "stdout"),
+    [
+        ("up", "not json"),
+        ("up", "{}"),
+        ("up", json.dumps({"checkout": "/w/."})),
+        ("up", json.dumps({"checkout": "/elsewhere"})),
+        ("restart", json.dumps({"checkout": "/elsewhere"})),
+    ],
+)
+async def test_a_start_that_names_another_checkout_is_stopped_and_refused(
+    monkeypatch, allow_pod, verb, stdout
+):
+    """Any other answer than the path the start pinned is a pod booted elsewhere."""
+    monkeypatch.setattr(worktree_ops_pods, "IS_WINDOWS", False)
     monkeypatch.setattr(
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
     )
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, "not json", "")))
-    assert await worktree_ops._pod_up("feat") == {"ok": True, "output": "not json"}
+    run = AsyncMock(return_value=(0, stdout, ""))
+    monkeypatch.setattr(runtime, "_run_cmd", run)
+
+    res = await (worktree_ops._pod_up if verb == "up" else worktree_ops._pod_restart)("feat")
+
+    assert res["ok"] is False
+    assert res["error"].startswith(f"refusing: pod 'feat' did not report booting {_W!r}")
+    assert res["error"].endswith("; it was stopped")
+    start, down = (call.args[0] for call in run.await_args_list)
+    assert start[start.index(verb) :][:3] == [verb, "feat", "--json"]
+    assert ("--checkout" in start) is (verb == "up")
+    assert down[-4:] == ["down", "feat", "--expect-checkout", _W]
+
+
+@pytest.mark.asyncio
+async def test_a_mismatched_pod_the_cli_will_not_stop_is_still_refused(monkeypatch, allow_pod):
+    """``pod down --expect-checkout`` stops nothing pinned to another checkout."""
+    monkeypatch.setattr(
+        repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
+    )
+    answers = [(0, json.dumps({"checkout": "/o"}), ""), (1, "", "pod: pinned to /o\n")]
+    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(side_effect=answers))
+
+    assert await worktree_ops._pod_up("feat") == {
+        "ok": False,
+        "error": f"refusing: pod 'feat' did not report booting {_W!r} (it named '/o'); "
+        "it was not stopped: pod: pinned to /o",
+    }
 
 
 @pytest.mark.asyncio
@@ -711,8 +758,10 @@ async def test_pod_up_json_output_is_merged(monkeypatch, allow_pod):
     monkeypatch.setattr(
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
     )
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, '{"port": 9999}', "")))
-    assert await worktree_ops._pod_up("feat") == {"ok": True, "port": 9999}
+    run = AsyncMock(return_value=(0, json.dumps({"port": 9999, "checkout": _W}), ""))
+    monkeypatch.setattr(runtime, "_run_cmd", run)
+    assert await worktree_ops._pod_up("feat") == {"ok": True, "port": 9999, "checkout": _W}
+    assert run.await_args.args[0][-5:] == ["up", "feat", "--json", "--checkout", _W]
 
 
 @pytest.mark.asyncio
@@ -721,7 +770,7 @@ async def test_pod_up_inactive_after_start_fails_closed(monkeypatch):
     monkeypatch.setattr(
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
     )
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, "{}", "")))
+    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, _UP, "")))
     monkeypatch.setattr(runtime, "_load_cfg", lambda: SimpleNamespace())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
     monkeypatch.setattr(
@@ -739,7 +788,7 @@ async def test_pod_up_unverifiable_start_fails_closed(monkeypatch):
     monkeypatch.setattr(
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
     )
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, "{}", "")))
+    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, _UP, "")))
     monkeypatch.setattr(runtime, "_load_cfg", lambda: SimpleNamespace())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
 
@@ -825,12 +874,14 @@ async def test_pod_restart_keeps_the_home_by_never_calling_down(monkeypatch, all
     monkeypatch.setattr(
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
     )
-    run = AsyncMock(return_value=(0, '{"port": 9999, "home_kept": true}', ""))
+    # `pod restart` boots the pin it finds, which an older pin may spell unresolved.
+    handle = {"port": 9999, "home_kept": True, "checkout": "/w/."}
+    run = AsyncMock(return_value=(0, json.dumps(handle), ""))
     monkeypatch.setattr(runtime, "_run_cmd", run)
 
     res = await worktree_ops._pod_restart("feat", memory="16G", cpu="800%")
 
-    assert res == {"ok": True, "port": 9999, "home_kept": True}
+    assert res == {"ok": True, **handle}
     down.assert_not_awaited()
     argv = run.await_args.args[0]
     assert argv[-7:] == ["restart", "feat", "--json", "--memory", "16G", "--cpu", "800%"]
@@ -924,21 +975,37 @@ async def test_pod_logs_refused_by_guard(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pod_logs_without_config(monkeypatch, allow_pod):
-    assert await worktree_ops._pod_logs("feat") == {"ok": False, "error": "PodConfig unavailable"}
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        ((1, "", "pod: no pod backend on this host\n"), "pod: no pod backend on this host"),
+        ((0, "not json", ""), "pod logs returned unparseable JSON"),
+        ((0, json.dumps({"lines": 1}), ""), "pod logs returned an unexpected shape"),
+    ],
+)
+async def test_pod_logs_reports_a_failed_read(monkeypatch, allow_pod, answer, error):
+    """The CLI's refusal, or an answer of another shape, fails the read: never an empty log."""
+    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=answer))
+    assert await worktree_ops._pod_logs("feat") == {"ok": False, "error": error}
 
 
 @pytest.mark.asyncio
-async def test_pod_logs_returns_redacted_journal(monkeypatch):
-    monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
-    monkeypatch.setattr(runtime, "_load_cfg", lambda: SimpleNamespace())
-    monkeypatch.setattr(
-        runtime,
-        "rt",
-        SimpleNamespace(recent_journal=lambda cfg, name, n: f"lines={n}"),
-        raising=False,
-    )
-    assert await worktree_ops._pod_logs("feat", 7) == {"ok": True, "logs": "lines=7"}
+@pytest.mark.parametrize("name", ["w" * 62, "a b"])
+async def test_pod_logs_of_a_name_no_pod_can_have_is_empty(monkeypatch, allow_pod, name):
+    run = AsyncMock(return_value=(1, "", f"pod: invalid pod name {name!r}\n"))
+    monkeypatch.setattr(runtime, "_run_cmd", run)
+    assert await worktree_ops._pod_logs(name) == {"ok": True, "logs": ""}
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pod_logs_returns_redacted_journal(monkeypatch, allow_pod):
+    monkeypatch.setattr(runtime, "_redact", lambda text: text.replace("SECRET", "***"))
+    doc = {"name": "feat", "lines": 7, "log": "lines=7 SECRET"}
+    run = AsyncMock(return_value=(0, json.dumps(doc), ""))
+    monkeypatch.setattr(runtime, "_run_cmd", run)
+    assert await worktree_ops._pod_logs("feat", 7) == {"ok": True, "logs": "lines=7 ***"}
+    assert run.await_args.args[0][-5:] == ["logs", "feat", "--json", "-n", "7"]
 
 
 @pytest.mark.asyncio

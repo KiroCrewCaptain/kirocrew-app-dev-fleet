@@ -147,6 +147,38 @@ async def test_an_orphans_document_of_another_shape_raises(cli, doc):
 
 
 @pytest.mark.asyncio
+async def test_a_status_is_one_call_for_one_pod(cli):
+    doc = {"name": "repo-wt-a", "status": "down", "backend_present": False, "home": "/h/a"}
+    cli.answers[("status", "repo-wt-a", "--json")] = (0, json.dumps(doc), "")
+
+    assert await pod_cli.status("repo-wt-a") == doc
+    assert cli.verbs == [["status", "repo-wt-a", "--json"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "doc", [[], {"status": "up"}, {"status": "up", "backend_present": "no"}, {"status": "?"}]
+)
+async def test_a_status_of_another_shape_raises(cli, doc):
+    cli.answers[("status", "w", "--json")] = (0, json.dumps(doc), "")
+
+    with pytest.raises(pod_cli.PodCliError, match="unexpected shape"):
+        await pod_cli.status("w")
+
+
+@pytest.mark.asyncio
+async def test_a_backend_the_cli_could_not_ask_is_a_refusal_not_absent(cli):
+    """NOTE-3: no ``launchctl`` on macOS is a ``pod status`` refusal, never an absent backend."""
+    refusal = "pod: pods need `launchctl`, which was not found on PATH."
+    cli.answers[("status", "w", "--json")] = (1, "", refusal + "\n")
+
+    with pytest.raises(pod_cli.PodCliError) as caught:
+        await pod_cli.status("w")
+
+    assert (str(caught.value), caught.value.refused) == (refusal, True)
+
+
+@pytest.mark.asyncio
 async def test_a_fleet_refresh_runs_one_pod_ls_and_never_pod_status(cli, monkeypatch):
     """NOTE-2: a refresh asks the CLI once, whatever the number of worktrees and pods.
 

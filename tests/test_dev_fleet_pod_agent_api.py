@@ -17,6 +17,7 @@ detour safe and the answer usable:
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 import pytest
@@ -725,6 +726,10 @@ async def test_pod_up_route_reports_the_windows_of_the_minted_token(
 
     token = _mint_link_token()
     handle = {"name": "kc-wt-1", "status": "up", "port": 7913, "token": token, "ttl": "2h"}
+    handle["checkout"] = os.path.realpath("/w")
+    monkeypatch.setattr(
+        repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
+    )
     monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
     monkeypatch.setattr(worktree_ops, "_pod_env", lambda: {})
     monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock(return_value=None))

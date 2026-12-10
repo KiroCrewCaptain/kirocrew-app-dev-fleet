@@ -41,7 +41,6 @@ import json
 import logging
 import os
 import threading
-from pathlib import Path
 from typing import Any
 
 from . import repository
@@ -199,27 +198,6 @@ async def start_refusal(name: str) -> str | None:
         repository.MAIN_REPO_INFERRED,
         name,
     )
-
-
-async def pin_checked_checkout(cfg: Any, name: str, checkout: str) -> str | None:
-    """Pin the checkout the start checked, so ``pod up`` boots that one.
-
-    With no pin the CLI resolves *name* through ``git worktree list``, where another
-    worktree's branch can answer to the same name. Why not, or None.
-
-    shortcut: the pin file sits in the agent-writable pods directory and the pod's
-    boot reads it again; rewriting it between this start and a later re-exec is the
-    same residual as the worktree's own files.
-    """
-    from kiro_crew.pod import runtime as rt
-
-    try:
-        await asyncio.get_running_loop().run_in_executor(
-            blocking_executor(), rt.pin_checkout, cfg, name, Path(checkout)
-        )
-    except (OSError, rt.PodError) as exc:
-        return f"cannot pin the checkout of {name!r}: {exc}"
-    return None
 
 
 #: Set when this process started with Dev Fleet off but could not write the empty

@@ -16,14 +16,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from dev_fleet_pod_cli_helpers import _pod_cli_reads_the_runtime  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
 from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import async_wait_until
 
 import backend.server as mod
 from kiro_crew import gateway_lock
 from backend import fleet_state as fleet_state_mod
+from backend import pod_cli as pod_cli_mod
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
 from backend import worktree_ops as worktree_ops_mod
@@ -891,6 +894,71 @@ async def test_remove_names_the_home_it_cannot_reclaim(tmp_path, caplog):
     assert result["ok"] is True
     assert "/pods/feat-x" in caplog.text
     assert "pod down feat-x" in caplog.text
+
+
+#: The pinned CLI's refusal of ``pod status`` on macOS with no ``launchctl`` (NOTE-3).
+_NO_LAUNCHCTL = "pod: pods need `launchctl`, which was not found on PATH."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (
+            pod_cli_mod.PodCliError(_NO_LAUNCHCTL, refused=True),
+            f"cannot verify pod backend: {_NO_LAUNCHCTL}",
+        ),
+        (
+            {"backend_present": False, "status": "up"},
+            "pod backend reported absent but unit is active — refusing",
+        ),
+    ],
+)
+async def test_remove_refuses_a_backend_that_cannot_rule_out_a_pod(tmp_path, status, error):
+    run = AsyncMock(return_value=(0, "", ""))
+    with ExitStack() as stack:
+        for cm in _remove_stubs(
+            tmp_path,
+            run=patch.object(runtime_mod, "_run_cmd", run),
+            status=patch.object(pod_cli_mod, "status", AsyncMock(side_effect=[status])),
+        ):
+            stack.enter_context(cm)
+        result = await mod._worktree_remove("feat-x", force=False)
+
+    assert result == {"ok": False, "error": error}
+    assert not [c for c in run.await_args_list if "remove" in c.args[0]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["remove", "prune", "reaper"])
+async def test_a_worktree_no_pod_can_have_is_removed_past_the_pod_gates(tmp_path, via):
+    """No pod has a name ``pod up`` refuses, as the stub's status does both. A pod name's refused
+    status still refuses (``test_remove_refuses_a_backend_that_cannot_rule_out_a_pod``)."""
+    names = ["w" * 62, "a b"]
+    run = AsyncMock(return_value=(0, "", ""))
+    found = AsyncMock(side_effect=lambda n: ({"path": f"/wt/{n}", "branch": n}, None))
+    rows = {"candidates": [{"name": n, "code": "merged"} for n in names]}
+    with ExitStack() as stack:
+        for cm in _remove_stubs(
+            tmp_path,
+            run=patch.object(runtime_mod, "_run_cmd", run),
+            find=patch.object(repository_mod, "_find_worktree", found),
+            rows=patch.object(worktree_ops_mod, "_prune_candidates", AsyncMock(return_value=rows)),
+            ok=patch.object(worktree_ops_mod, "_prunable", AsyncMock(return_value={"ok": True})),
+            state=patch.dict(mod._PRUNE_STATE),
+        ):
+            stack.enter_context(cm)
+        if via == "remove":
+            results = [await mod._worktree_remove(n, force=False) for n in names]
+            assert [r["ok"] for r in results] == [True, True], results
+        elif via == "reaper":
+            assert await mod._auto_prune_once() == {"removed": names, "failed": [], "error": None}
+        else:
+            assert await mod._prune_run(names) == {"ok": True, "total": 2}
+            await async_wait_until(lambda: not mod._PRUNE_STATE["running"])
+            done = {"status": "done", "error": None}
+            assert (await mod._prune_status())["items"] == dict.fromkeys(names, done)
+    assert not [c for c in run.await_args_list if "pod" in c.args[0]]
 
 
 # --- _reclaim_pod_locked: attribution and teardown share the per-name lock ---
