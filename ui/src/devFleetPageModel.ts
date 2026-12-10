@@ -7,6 +7,7 @@
  */
 import { i18nT } from './i18n'
 import { rawHealth } from './devFleetApi'
+import { registerModuleStateReset } from './host/moduleStateReset'
 
 const UNDO_DISMISSED_STORAGE_KEY = 'kc-dev-fleet-undo-dismissed'
 
@@ -129,6 +130,14 @@ let _restartAc: AbortController | null = null
 // both see `done` and both fire the restart POST. This registry lets a remount
 // detect the in-flight poll and skip re-starting one. Cleared when the loop ends.
 export const _activeSyncPolls = new Set<string>()
+
+/** Test seam: stop a restart watcher an earlier test left waiting and forget its in-flight sync runs. */
+export function __resetDevFleetModelForTests(): void {
+  _restartAc?.abort()
+  _restartAc = null
+  _activeSyncPolls.clear()
+}
+registerModuleStateReset(__resetDevFleetModelForTests)
 
 
 /**
