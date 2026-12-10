@@ -3,8 +3,8 @@
 Complements ``test_dev_fleet_server_coverage.py`` by driving the branches that
 need a *spawn* double rather than a plain helper stub: the sandboxed
 ``_run_cmd`` chokepoint, the ``_start_run`` streaming worker, the gh/git PR
-query layer, trusted-binary resolution, live-checkout resolution, and the
-restart-gateway backends.
+query layer, trusted-binary resolution, path comparison, and the restart-gateway
+backends.
 
 No real subprocess, no git, no gh, no network, no sleeps beyond a single 10 ms
 ``wait_for`` deadline, and no writes outside ``tmp_path``. Every spawn is
@@ -23,7 +23,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from dev_fleet_app_helpers import _checkout
 
 from kiro_crew import platform_compat
 from backend import (
@@ -150,8 +149,6 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(fleet_state, "_OWNER_REPO_RETRY_AT", 0.0)
     monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
     monkeypatch.setattr(runtime, "_GIT_TRUSTED_HELPERS", None)
-    monkeypatch.setattr(live, "_LIVE_WORKTREE", None)
-    monkeypatch.setattr(live, "_LIVE_CHECK_AT", 0.0)
     monkeypatch.setattr(live, "_MAKE_LIVE_LOCK", asyncio.Lock())
     # Shutdown admission state: each test starts with a clean (non-shutdown) process.
     monkeypatch.setattr(runtime, "_SHUTDOWN_IN_PROGRESS", False)
@@ -693,7 +690,7 @@ async def test_load_trusted_helpers_empty_when_no_config(monkeypatch):
     assert runtime._GIT_TRUSTED_HELPERS == {}
 
 
-# live-checkout resolution
+# path comparison
 def test_same_path_false_on_oserror(monkeypatch):
     """An unresolvable path compares unequal instead of raising."""
     real_resolve = Path.resolve
@@ -705,103 +702,6 @@ def test_same_path_false_on_oserror(monkeypatch):
 
     monkeypatch.setattr(repository.Path, "resolve", _boom)
     assert repository._same_path("/tmp/explodes", "/tmp/explodes") is False
-
-
-def test_launchd_live_worktree_none_when_exec_is_not_a_venv_binary(monkeypatch, tmp_path):
-    """A launcher pointed at a system kirocrew names no worktree."""
-    script = tmp_path / "live-gateway"
-    script.write_text(
-        "#!/bin/sh\nexec '/usr/bin/kirocrew' gateway\n", encoding="utf-8", newline="\n"
-    )
-    monkeypatch.setattr(
-        gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: script)
-    )
-    assert live._launchd_live_worktree() is None
-
-
-def test_launchd_live_worktree_none_without_exec_line(monkeypatch, tmp_path):
-    script = tmp_path / "live-gateway"
-    script.write_text("#!/bin/sh\nsleep 1\n", encoding="utf-8", newline="\n")
-    monkeypatch.setattr(
-        gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: script)
-    )
-    assert live._launchd_live_worktree() is None
-
-
-def test_launchd_live_worktree_resolves_venv_grandparent(monkeypatch, tmp_path):
-    checkout = tmp_path / "wt-feat"
-    exe = checkout / ".venv" / "bin" / "kirocrew"
-    script = tmp_path / "live-gateway"
-    script.write_text(f"#!/bin/sh\nexec '{exe}' gateway\n", encoding="utf-8", newline="\n")
-    monkeypatch.setattr(
-        gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: script)
-    )
-    assert live._launchd_live_worktree() == str(checkout.resolve())
-
-
-@pytest.mark.asyncio
-async def test_live_worktree_path_uses_launchd_on_darwin(monkeypatch):
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(live.sys, "platform", "darwin")
-    monkeypatch.setattr(live.shutil, "which", lambda name: "/bin/launchctl")
-    monkeypatch.setattr(live, "_launchd_live_worktree", lambda: "/checkouts/wt")
-
-    assert await live._live_worktree_path(fresh=True) == "/checkouts/wt"
-
-
-@pytest.mark.asyncio
-async def test_live_worktree_path_none_without_systemd(monkeypatch):
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(live.sys, "platform", "win32")
-    monkeypatch.setattr(live.shutil, "which", lambda name: None)
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(side_effect=RuntimeError))
-    # A packaged install: no checkout to fall back on either.
-    monkeypatch.setattr(live, "_running_checkout", lambda: None)
-
-    assert await live._live_worktree_path(fresh=True) is None
-
-
-@pytest.mark.asyncio
-async def test_live_worktree_path_falls_back_to_execstart(monkeypatch, tmp_path):
-    """An older unit with no WorkingDirectory is read off ExecStart's path=."""
-    checkout = _checkout(tmp_path / "co")
-    exe = checkout / ".venv" / "bin" / "kirocrew"
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(live.sys, "platform", "linux")
-    monkeypatch.setattr(live.shutil, "which", lambda name: "/bin/systemctl")
-    _run_cmd_queue(
-        monkeypatch,
-        [
-            (0, "\n", ""),
-            (0, f"ExecStart={{ path={exe} ; argv[]=... }}", ""),
-        ],
-    )
-
-    assert await live._live_worktree_path(fresh=True) == str(checkout.resolve())
-
-
-@pytest.mark.asyncio
-async def test_live_worktree_path_prefers_working_directory(monkeypatch, tmp_path):
-    checkout = _checkout(tmp_path / "co")
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(live.sys, "platform", "linux")
-    monkeypatch.setattr(live.shutil, "which", lambda name: "/bin/systemctl")
-    seen = _run_cmd_queue(monkeypatch, [(0, f"{checkout}\n", "")])
-
-    assert await live._live_worktree_path(fresh=True) == str(checkout.resolve())
-    # The ExecStart fallback is not consulted when WorkingDirectory answers.
-    assert len(seen) == 1
-
-
-@pytest.mark.asyncio
-async def test_live_worktree_path_serves_cache_until_ttl(monkeypatch):
-    """Only ``fresh=True`` bypasses the display cache."""
-    monkeypatch.setattr(live, "_LIVE_WORKTREE", "/cached")
-    monkeypatch.setattr(live, "_LIVE_CHECK_AT", live.time.monotonic())
-    monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(side_effect=RuntimeError))
-
-    assert await live._live_worktree_path() == "/cached"
 
 
 # _find_worktree_by_path

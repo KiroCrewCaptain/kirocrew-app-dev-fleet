@@ -18,6 +18,7 @@ silent "nothing is live".
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import json
@@ -412,7 +413,7 @@ class TestTheBackendClient:
 
 
 class TestLiveModuleSeam:
-    """``live`` answers locally in the gateway and through the provider in the backend."""
+    """``live`` reads the pointer through the backend's provider, and refuses without one."""
 
     @pytest.mark.asyncio
     async def test_reads_route_through_the_installed_provider(self, monkeypatch) -> None:
@@ -426,18 +427,45 @@ class TestLiveModuleSeam:
         try:
             assert await live._live_worktree_path(fresh=True) == "/wt/a"
             assert await live._staged_target_resolved() == "/wt/b"
-            assert await live._staged_cancel_available() is True
+            assert (await live.pointer_state()).staged_cancel_available is True
             assert live._POINTER_PROVIDER is not None
         finally:
             live.install_pointer_provider(None)
         assert calls == [True, False, False]
 
     @pytest.mark.asyncio
-    async def test_local_reads_when_no_provider(self, monkeypatch, tmp_path) -> None:
+    async def test_refuses_without_a_provider_and_never_reads_the_file(self, monkeypatch) -> None:
+        """A process with no provider (the gateway, which reads no pointer) is refused as
+        an outage, never answered from the pointer file in the provider's place."""
+        from kiro_crew.service import live_target
+
+        def _no_read(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("the pointer file must not be read")
+
+        for name in ("pointer_path", "read_target", "read_target_reason", "read_previous_target"):
+            monkeypatch.setattr(live_target, name, _no_read)
         assert live._POINTER_PROVIDER is None
-        monkeypatch.setattr(live.live_target, "read_target", lambda: None)
-        assert live._staged_target() is None
-        assert await live._staged_target_resolved() is None
+        assert live.running_in_backend() is False
+        for read in (live.pointer_state, live._live_worktree_path, live._staged_target_resolved):
+            with pytest.raises(live.PointerUnavailable, match="no live-target provider"):
+                await read()
+
+    def test_no_backend_module_imports_the_pointer_file_reader(self) -> None:
+        """Only Kiro Crew reads ``live_target.json``: no module under ``backend/``
+        imports ``kiro_crew.service.live_target``, so neither process of this app can."""
+        root = Path(__file__).resolve().parents[1] / "backend"
+        offenders = []
+        for path in sorted(root.rglob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text("utf-8"), filename=str(path))):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+                else:
+                    continue
+                if "kiro_crew.service.live_target" in names:
+                    offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+        assert offenders == []
 
 
 def test_pointer_state_payload_is_json_shaped() -> None:
@@ -993,8 +1021,8 @@ class TestFleetViewDegradesWithRowsDuringAnOutage:
     @pytest.mark.asyncio
     async def test_fleet_payload_takes_one_pointer_snapshot(self, monkeypatch) -> None:
         """All three pointer-derived fields come from ONE broker read, so a gateway that
-        goes away mid-build cannot fail a later field (the cancel-availability probe
-        would be a second, unguarded read)."""
+        goes away mid-build cannot fail a later field (a second read for any of them
+        would be unguarded)."""
         from backend import fleet_state
 
         calls: list[bool] = []
@@ -1007,13 +1035,6 @@ class TestFleetViewDegradesWithRowsDuringAnOutage:
                 live="/wt/live", staged="/wt/staged", staged_cancel_available=True
             )
 
-        seen: dict = {}
-
-        async def _cancel_probe():
-            seen["probed"] = True
-            raise AssertionError("cancel availability must come from the snapshot")
-
-        monkeypatch.setattr(live, "_staged_cancel_available", _cancel_probe)
         live.install_pointer_provider(provider)
         try:
             src = inspect.getsource(fleet_state._build_fleet)

@@ -34,6 +34,10 @@ from backend import repository as repository_mod
 from backend import runtime as runtime_mod
 from backend import worktree_ops as worktree_ops_mod
 
+# Removal and the fleet payload run in the backend: their pointer reads go to Kiro
+# Crew's route, which names nothing live or staged unless a test says so.
+pytestmark = pytest.mark.usefixtures("backend_pointer")
+
 # =============================================================================
 # Task: restart identity handshake + sync step labels
 # =============================================================================

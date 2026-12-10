@@ -226,6 +226,32 @@ def _backend_lease_client(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def backend_pointer(_floor_monkeypatch: pytest.MonkeyPatch):
+    """The pointer provider ``server.main`` installs, answering as Kiro Crew's route.
+
+    In the running backend each read goes to ``GET /api/gateway/live-target``
+    (``pointer_broker.GatewayPointerBroker``); here it answers ``state``, which reports
+    nothing live or staged until a test sets it, and records each read's ``fresh``.
+    Installed, this process is the backend (``live.running_in_backend()``), so it is
+    opt-in: a test that plays the gateway, which reads no pointer, leaves it out.
+    """
+    from backend import live
+
+    class _RouteAnswer:
+        def __init__(self) -> None:
+            self.state = live.PointerState(live=None, staged=None, staged_cancel_available=False)
+            self.reads: list[bool] = []
+
+        async def __call__(self, fresh: bool) -> live.PointerState:
+            self.reads.append(fresh)
+            return self.state
+
+    answer = _RouteAnswer()
+    _floor_monkeypatch.setattr(live, "_POINTER_PROVIDER", answer)
+    return answer
+
+
+@pytest.fixture
 def audit_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     """Every row the app's audit writer (``ctx.audit`` or ``audit_log``) records."""
     from kiro_crew.apps import audit_sdk

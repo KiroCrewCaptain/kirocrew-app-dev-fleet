@@ -1598,10 +1598,10 @@ async def _build_fleet() -> dict:
         # One-level post-cutover inverse. Null for legacy pointers, invalid or
         # pruned previous checkouts, and every still-staged transition.
         "undo_target": undo_target,
-        # Whether the pointer-only cancel of that stage would be accepted (see
-        # _staged_cancel_available). From the same snapshot as the stage itself, so
-        # the two can never disagree; false with no stage so the dashboard's cancel
-        # control stays hidden.
+        # Whether the pointer-only cancel of that stage would be accepted, as Kiro
+        # Crew's live-target route answers it. From the same snapshot as the stage
+        # itself, so the two can never disagree; false with no stage so the
+        # dashboard's cancel control stays hidden.
         "staged_cancel_available": (staged_path is not None and pointer.staged_cancel_available),
         # False only while the gateway's pointer state could not be read: the
         # live/staged fields above are then UNKNOWN, not empty.

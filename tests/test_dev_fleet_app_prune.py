@@ -437,6 +437,7 @@ async def test_prune_run_caps_concurrency_at_semaphore_limit(reset_prune_state, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("backend_pointer")
 async def test_worktree_remove_serializes_git_mutations(reset_prune_state):
     """Concurrent removals must not overlap inside the git-mutation section — it
     is guarded by _GIT_MUTATION_LOCK so the shared MAIN_REPO .git state is
@@ -569,7 +570,6 @@ async def test_prune_run_processes_force_only_names(reset_prune_state):
         patch.object(repository_mod, "_find_worktree", side_effect=fake_find),
         patch.object(worktree_ops_mod, "_prunable", side_effect=fake_prunable),
         patch.object(live_mod, "_live_worktree_path", new_callable=AsyncMock, return_value=None),
-        patch.object(live_mod, "_staged_target", return_value=None),
         patch.object(worktree_ops_mod, "_worktree_remove", side_effect=fake_remove),
     ):
         # No regular candidates; a single kept worktree via force-override.
@@ -613,7 +613,6 @@ async def test_prune_run_unions_regular_and_forced_names(reset_prune_state):
         patch.object(repository_mod, "_find_worktree", side_effect=fake_find),
         patch.object(worktree_ops_mod, "_prunable", side_effect=fake_prunable),
         patch.object(live_mod, "_live_worktree_path", new_callable=AsyncMock, return_value=None),
-        patch.object(live_mod, "_staged_target", return_value=None),
         patch.object(worktree_ops_mod, "_worktree_remove", side_effect=fake_remove),
     ):
         r = await mod._prune_run(["wt-a", "wt-b"], force_names={"wt-forced"})
@@ -630,6 +629,7 @@ async def test_prune_run_unions_regular_and_forced_names(reset_prune_state):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("backend_pointer")
 async def test_worktree_remove_refuses_when_pod_reactivates_before_mutation(
     reset_prune_state, tmp_path
 ):

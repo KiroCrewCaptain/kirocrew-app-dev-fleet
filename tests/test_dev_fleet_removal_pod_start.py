@@ -121,8 +121,6 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(repository, "_FALLBACK_REPOS", [])
     monkeypatch.setattr(fleet_state, "_OWNER_REPO", None)
     monkeypatch.setattr(repository, "_UPSTREAM_REMOTE", "origin")
-    monkeypatch.setattr(live, "_LIVE_WORKTREE", None)
-    monkeypatch.setattr(live, "_LIVE_CHECK_AT", 0.0)
     monkeypatch.setattr(live, "_MAKE_LIVE_LOCK", asyncio.Lock())
     # This process plays the gateway: no lease client (the conftest empties Kiro Crew's
     # lease and start tables), and this app holds its approved exact entry for the
@@ -141,8 +139,10 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(repository, "MAIN_REPO", str(repo))
     monkeypatch.setattr(repository, "_repo", lambda: str(repo))
     monkeypatch.setattr(repository, "_find_worktree", find)
+    # Nothing live or staged. The removal's pointer reads are stubbed at the seam: this
+    # process plays the gateway, which installs no pointer provider.
     monkeypatch.setattr(live, "_live_worktree_path", AsyncMock(return_value=None))
-    monkeypatch.setattr(live, "_staged_target", lambda: None)
+    monkeypatch.setattr(live, "_staged_target_resolved", AsyncMock(return_value=None))
     monkeypatch.setattr(live, "_own_checkout_path", lambda: None)
     monkeypatch.setattr(live, "removal_lease", removal_lease)
     monkeypatch.setattr(live, "removal_lease_lost", lambda path: False)
