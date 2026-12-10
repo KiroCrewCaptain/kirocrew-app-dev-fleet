@@ -34,6 +34,9 @@ from backend import (
     runtime,
     worktree_ops,
 )
+from kiro_crew.apps import core_route_grants
+from kiro_crew.dashboard.handlers import gateway_cutover as core_routes
+from kiro_crew.gateway_cutover import leases as gateway_leases
 from kiro_crew.testing.wait import await_until
 
 NAME = "feature-wt"
@@ -121,10 +124,15 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "_LIVE_WORKTREE", None)
     monkeypatch.setattr(live, "_LIVE_CHECK_AT", 0.0)
     monkeypatch.setattr(live, "_MAKE_LIVE_LOCK", asyncio.Lock())
-    # This process plays the gateway: no lease client, and empty lease and start tables.
+    # This process plays the gateway: no lease client (the conftest empties Kiro Crew's
+    # lease and start tables), and this app holds its approved exact entry for the
+    # lease route, which the context's start reservation reads on every call.
     monkeypatch.setattr(live, "_REMOVAL_LEASE_CLIENT", None)
-    monkeypatch.setattr(live, "_REMOVAL_LEASES", {})
-    monkeypatch.setattr(live, "_POD_STARTS", {}, raising=False)
+    monkeypatch.setattr(
+        core_route_grants,
+        "app_holds_exact_entry",
+        lambda name, path: name == gateway_routes.APP_NAME and path == core_routes.LEASE_PATH,
+    )
     monkeypatch.setattr(worktree_ops, "_WT_LOCKS", {})
     monkeypatch.setattr(worktree_ops, "_GIT_MUTATION_LOCK", asyncio.Lock())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
@@ -337,9 +345,6 @@ async def _gateway(monkeypatch):
     middleware that marks a request carrying Dev Fleet's app token as that app, and the
     read of its approved exact ``permissions.api`` entry, which needs an installed record.
     """
-    from kiro_crew.apps import core_route_grants
-    from kiro_crew.dashboard.handlers import gateway_cutover as core_routes
-
     monkeypatch.setattr(
         core_route_grants,
         "app_holds_exact_entry",
@@ -526,4 +531,4 @@ async def test_control_a_lease_is_granted_once_the_gateway_pod_start_has_finishe
 
     assert started["ok"] is True, started
     assert answer == "granted", (answer, err)
-    assert not getattr(live, "_POD_STARTS", {}), "a finished pod start left its reservation"
+    assert not gateway_leases._POD_STARTS, "a finished pod start left its reservation"

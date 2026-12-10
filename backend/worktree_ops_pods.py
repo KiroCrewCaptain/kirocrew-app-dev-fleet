@@ -380,7 +380,7 @@ async def _pod_start(name: str, verb: str, extra: list[str]) -> dict:
     if worktree_lock.locked():
         return {"ok": False, "error": _POD_START_REFUSAL}
     async with worktree_lock:
-        with live.pod_start_reservation(target["path"]) as reserved:
+        async with live.pod_start_reservation(target["path"]) as reserved:
             if not reserved:
                 return {"ok": False, "error": _POD_START_REFUSAL}
             return await _pod_up_locked(name, verb, extra)

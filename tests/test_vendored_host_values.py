@@ -1,7 +1,8 @@
 """Every value and helper this app copies from Kiro Crew equals the pinned Kiro Crew's.
 
 The built-in imported them from private Kiro Crew modules. The app keeps its own copies
-(``backend/_vendored.py``, ``backend/_facade_mirror.py`` and ``backend/request_body.py``),
+(``backend/_vendored.py``, ``backend/_facade_mirror.py``, ``backend/request_body.py``
+and the lease timings and outcome in ``backend/live_leases.py``),
 so it reaches the host for none of them. Kiro Crew is a pinned test dependency
 (``tests/kirocrew-commit.txt``), so each copy is compared here with the pinned original:
 
@@ -26,6 +27,7 @@ import hashlib
 import hmac
 import json
 import os
+from dataclasses import fields
 from pathlib import Path
 from typing import Any, Callable
 from unittest import mock
@@ -39,6 +41,7 @@ from backend import (
     _vendored,
     http_api,
     live,
+    live_leases,
     request_body,
     runtime,
     worktree_ops,
@@ -53,6 +56,7 @@ from kiro_crew.apps import proxy_auth as host_proxy_auth
 from kiro_crew.apps import version as host_version
 from kiro_crew.config import paths as host_paths
 from kiro_crew.dashboard.handlers import _shared as host_shared
+from kiro_crew.gateway_cutover import leases as host_leases
 from kiro_crew.pod import config as host_pod_config
 from kiro_crew.pod import runtime as host_pod_runtime
 from kiro_crew.testing.clock import ManualClock
@@ -75,6 +79,27 @@ def test_the_pod_values_are_the_hosts():
     assert _vendored.SYSTEMCTL_STOP_WAIT_SECS == host_pod_config.SYSTEMCTL_STOP_WAIT_SECS
     assert _vendored.RECLAIMED_MARKER == host_pod_runtime.RECLAIMED_MARKER
     assert worktree_ops_pods._POD_DOWN_TIMEOUT_SECS == host_pod_config.SYSTEMCTL_STOP_WAIT_SECS + 45
+
+
+# ---------------------------------------------------------------------------
+# Values: the removal lease's
+# ---------------------------------------------------------------------------
+
+
+def test_the_removal_lease_timings_are_the_hosts():
+    """The holder renews and gives a lease up on the gateway's own clock."""
+    assert live_leases._REMOVAL_LEASE_TTL_SECS == host_leases._REMOVAL_LEASE_TTL_SECS
+    assert live_leases._REMOVAL_LEASE_RENEW_SECS == host_leases._REMOVAL_LEASE_RENEW_SECS
+    assert live_leases._REMOVAL_LEASE_GRACE_SECS == host_leases._REMOVAL_LEASE_GRACE_SECS
+
+
+@pytest.mark.parametrize(
+    "args", [(True,), (True, None), (False, "busy"), (False, "unavailable")]
+)
+def test_the_lease_outcome_answers_as_the_hosts(args):
+    mine, host = live_leases.LeaseOutcome(*args), host_leases.LeaseOutcome(*args)
+    assert (mine.granted, mine.refusal, bool(mine)) == (host.granted, host.refusal, bool(host))
+    assert [f.name for f in fields(mine)] == [f.name for f in fields(host)]
 
 
 # ---------------------------------------------------------------------------
