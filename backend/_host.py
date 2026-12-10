@@ -22,9 +22,9 @@ a public surface comes through this module, from two of them:
    hands every hook call (``ctx``), read with ``getattr`` by :func:`seam`.
    ``gateway_hooks`` binds it (:func:`bind`) at the routes hook, the startup hook
    and each route call, so the app's gateway-side code reads its owner gate, its
-   local-caller gate and its enable state from it (the functions after :func:`seam`,
-   each at its level in :data:`SEAM_LEVELS`). Nothing in the spawned backend binds
-   one, and a gate with no context refuses.
+   local-caller gate, its enable state, its audit writer and its scrubber from it
+   (the functions after :func:`seam`, each at its level in :data:`SEAM_LEVELS`).
+   Nothing in the spawned backend binds one, and a gate with no context refuses.
 """
 
 from __future__ import annotations
@@ -143,9 +143,12 @@ def __getattr__(attr: str) -> Any:
 # ── the bound hook context ──
 
 #: The App Kit seam level that publishes each context seam this app reads, as Kiro
-#: Crew's ``scripts/adoption_pin.py`` lists them (``require_owner`` came before that
-#: list starts, and ``host_exec_granted`` after the ``lifecycle`` seam it is read off).
+#: Crew's ``scripts/adoption_pin.py`` lists them (``audit``, ``scrub`` and
+#: ``require_owner`` came before that list starts, and ``host_exec_granted`` after the
+#: ``lifecycle`` seam it is read off).
 SEAM_LEVELS: dict[str, int] = {
+    "audit": 0,
+    "scrub": 0,
     "require_owner": 1,
     "lifecycle": 2,
     "lifecycle.host_exec_granted": 26,
@@ -248,3 +251,34 @@ def is_local_internal_caller(request: Any) -> bool:
         return check(request) is True
     except Exception:  # noqa: BLE001 - an unanswered check is no verified caller
         return False
+
+
+def audit(operation: str, outcome: str, *, resources: str = "", error: str = "") -> None:
+    """One security event log row, ``ctx.audit.record``'s: never raises.
+
+    The writer attributes the row itself: caller ``app:dev-fleet``, operation
+    ``dev-fleet.<operation>``, source ``app``. With no context bound, the backend SDK's
+    ``audit_log`` for this app writes the same row.
+    """
+    record = getattr(seam("audit", level=SEAM_LEVELS["audit"]), "record", None)
+    try:
+        if not callable(record):
+            record = require_sdk("audit_log")(APP_NAME).record
+        record(operation, outcome, resources=resources, error=error)
+    except Exception:  # noqa: BLE001 - auditing must not change the outcome it records
+        pass
+
+
+def scrub(text: str) -> str:
+    """*text* through the gateway's outbound pass, ``ctx.scrub.outbound(text).text``.
+
+    The two baseline passes (credentials, exfiltration URLs), then the active policy's
+    own patterns (an edition companion's included), then each link the dashboard would
+    hold back replaced whole. With no context bound, the backend SDK's
+    ``scrub_outbound``, the same pass. A host whose policy cannot compose raises, so
+    nothing unscrubbed is answered.
+    """
+    outbound = getattr(seam("scrub", level=SEAM_LEVELS["scrub"]), "outbound", None)
+    if not callable(outbound):
+        outbound = require_sdk("scrub_outbound")
+    return outbound(text).text

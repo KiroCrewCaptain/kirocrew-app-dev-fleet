@@ -427,6 +427,106 @@ def test_audit_rows_are_attributed_to_this_app(monkeypatch):
     ]
 
 
+def test_the_gateway_side_audit_rows_are_attributed_to_this_app(monkeypatch, audit_rows):
+    """``_host.audit`` writes through ``ctx.audit``, and through ``audit_log`` with no
+    context bound: the same row either way, never raised."""
+    expected = {
+        "caller": "app:dev-fleet",
+        "operation": "dev-fleet.dev_fleet_pod_token",
+        "outcome": "denied",
+        "source": "app",
+        "resources": "/api/apps/dev-fleet/pod-token",
+        "error": "refused",
+    }
+    _host.audit(
+        "dev_fleet_pod_token", "denied", resources="/api/apps/dev-fleet/pod-token", error="refused"
+    )
+    monkeypatch.setattr(_host, "_ctx", None)
+    _host.audit(
+        "dev_fleet_pod_token", "denied", resources="/api/apps/dev-fleet/pod-token", error="refused"
+    )
+    assert audit_rows == [expected, expected]
+
+
+def test_a_failed_audit_write_never_raises(monkeypatch, gateway_ctx):
+    def _boom(*_a, **_k):
+        raise RuntimeError("log unwritable")
+
+    monkeypatch.setattr(gateway_ctx.audit, "record", _boom)
+    _host.audit("dev_fleet_pod_token", "denied")
+
+
+def test_the_scrub_is_the_contexts_outbound_pass(monkeypatch, gateway_ctx):
+    from kiro_crew.apps import backend_sdk
+
+    seen: list[tuple[str, str]] = []
+
+    def _pass(label):
+        def _outbound(text):
+            seen.append((label, text))
+            return SimpleNamespace(text=f"<{text}>", credentials_removed=0, urls_removed=0)
+
+        return _outbound
+
+    monkeypatch.setattr(gateway_ctx, "scrub", SimpleNamespace(outbound=_pass("ctx")))
+    monkeypatch.setattr(backend_sdk, "scrub_outbound", _pass("sdk"))
+    assert _host.scrub("abc") == "<abc>"
+    monkeypatch.setattr(_host, "_ctx", None)
+    assert _host.scrub("def") == "<def>"
+    assert seen == [("ctx", "abc"), ("sdk", "def")]
+
+
+def test_the_scrub_finishes_through_the_active_policy(monkeypatch):
+    """The outbound pass hands the baseline's output to the active policy's own
+    ``redact_via_context``, so an edition companion's patterns apply, bound or not."""
+    from kiro_crew.apps import scrub_sdk
+
+    seen: list[str] = []
+
+    def _policy(text):
+        seen.append(text)
+        return text.replace("companion-only", "[REDACTED]")
+
+    monkeypatch.setattr(scrub_sdk, "_redact_via_context", _policy)
+    assert _host.scrub("a companion-only pattern") == "a [REDACTED] pattern"
+    monkeypatch.setattr(_host, "_ctx", None)
+    assert _host.scrub("a companion-only pattern") == "a [REDACTED] pattern"
+    assert seen == ["a companion-only pattern"] * 2
+
+
+def test_the_scrub_removes_at_least_what_the_former_passes_removed():
+    """``agent_tools`` once ran ``redact_via_context`` over its answers and the two
+    baseline passes over a refusal; whatever either removed, the scrub removes."""
+    from kiro_crew.platform import redact_via_context
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+    from kiro_crew.testing.synthetic_credentials import (
+        SAMPLE_AWS_SECRET,
+        SAMPLE_SLACK_BOT_TOKEN,
+        github_classic,
+    )
+
+    token = github_classic()
+    password = "s3cretpassword"
+    secrets = [token, SAMPLE_SLACK_BOT_TOKEN, SAMPLE_AWS_SECRET, password]
+    texts = [
+        f"pod up 'w' failed: the pod answered with {token}",
+        f"slack refused {SAMPLE_SLACK_BOT_TOKEN} for this workspace",
+        f"aws_secret_access_key = {SAMPLE_AWS_SECRET}",
+        f"fetch https://example.invalid/x?access_token={token}&page=2 failed",
+        f"postgres://user:{password}@db.example:5432/x",
+    ]
+    caught = 0
+    for text in texts:
+        answer = redact_via_context(text)
+        refusal = redact_credentials(redact_exfiltration_urls(text)[0])[0]
+        scrubbed = _host.scrub(text)
+        for secret in secrets:
+            if secret in text and (secret not in answer or secret not in refusal):
+                caught += 1
+                assert secret not in scrubbed, (text, secret)
+    assert caught >= 3, "the samples are ones the former passes removed"
+
+
 def test_the_pod_sync_and_command_spawns_are_prepared_by_the_sdk():
     from kiro_crew.apps import backend_sdk
 

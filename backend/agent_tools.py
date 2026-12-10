@@ -16,11 +16,11 @@ response is first read the way the core's gateway client read it (a refusal beco
 ``{"error", "code"}`` with its message scrubbed), so a refusal reads the same too.
 
 The tools are declared ``result: "text"``, and each answer is the text the core tool
-rendered, scrubbed here where the core tool scrubbed it. The core redacts it again as
-it relays it. The token a pod start returns is the deliverable, so a pod start's answer
-names it as its ``credential`` (:func:`_answer`): the core keeps that one string
-verbatim and redacts the rest. It is a credential for that pod's own gateway, not the
-live one.
+rendered, scrubbed here where the core tool scrubbed it, by the app context's outbound
+pass (``_host.scrub``). The core redacts it again as it relays it. The token a pod
+start returns is the deliverable, so a pod start's answer names it as its
+``credential`` (:func:`_answer`): the core keeps that one string verbatim and redacts
+the rest. It is a credential for that pod's own gateway, not the live one.
 """
 
 from __future__ import annotations
@@ -32,8 +32,7 @@ from typing import Any, TypeGuard
 from aiohttp import web
 
 from . import agent_pod_api
-from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from ._host import scrub as redact
 
 #: The route ``app.json`` names in ``agentTools.route``, relative to the app's namespace.
 TOOL_ROUTE = "/agent-tools"
@@ -47,7 +46,8 @@ def _client_view(resp: web.Response) -> dict[str, Any]:
 
     A 2xx answer is its JSON body. A refusal is ``{"error": <message>}`` plus its
     ``code`` when that is identifier-shaped, with the message scrubbed of exfiltration
-    URLs and credentials, as ``mcp_core_parts.gateway._http_error_body`` does.
+    URLs and credentials, as ``mcp_core_parts.gateway._http_error_body`` does, by the
+    outbound pass, which runs those two passes and then the active policy's own.
     """
     raw = resp.body.decode("utf-8", "replace") if isinstance(resp.body, bytes) else ""
     try:
@@ -63,9 +63,7 @@ def _client_view(resp: web.Response) -> dict[str, Any]:
         raw_code = parsed.get("code")
         if isinstance(raw_code, str) and _CODE_RE.fullmatch(raw_code):
             code = raw_code
-    message, _ = redact_exfiltration_urls(message)
-    message, _ = redact_credentials(message)
-    out: dict[str, Any] = {"error": message}
+    out: dict[str, Any] = {"error": redact(message)}
     if code:
         out["code"] = code
     return out

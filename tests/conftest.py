@@ -196,6 +196,21 @@ def gateway_ctx(
 
 
 @pytest.fixture
+def audit_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Every row the app's audit writer (``ctx.audit`` or ``audit_log``) records."""
+    from kiro_crew.apps import audit_sdk
+
+    rows: list[dict] = []
+
+    class _Log:
+        def log_api_access(self, **kw: object) -> None:
+            rows.append(kw)
+
+    monkeypatch.setattr(audit_sdk, "sel", lambda: _Log())
+    return rows
+
+
+@pytest.fixture
 def nonbundled_python_without_user_site(monkeypatch: pytest.MonkeyPatch) -> None:
     """Model a non-bundled venv whose user site is already unavailable."""
     import site
