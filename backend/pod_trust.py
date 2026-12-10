@@ -37,7 +37,7 @@ from . import repository
 from kiro_crew.apps.host_exec_grants import GRANTS_LEAF, host_exec_granted
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
-from kiro_crew.executors import subprocess_executor
+from .thread_pool import blocking_executor
 from kiro_crew.owner_only_files import mkdirs_owner_only
 
 logger = logging.getLogger("kirocrew.app.dev-fleet.pod-trust")
@@ -113,7 +113,7 @@ def _refusal_sync(main_repo: str, inferred: bool, name: str) -> str | None:
 async def start_refusal(name: str) -> str | None:
     """Why the pod for worktree *name* must not start, or None when it may."""
     return await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(),
+        blocking_executor(),
         _refusal_sync,
         repository._repo(),
         repository.MAIN_REPO_INFERRED,
@@ -135,7 +135,7 @@ async def pin_checked_checkout(cfg: Any, name: str, checkout: str) -> str | None
 
     try:
         await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), rt.pin_checkout, cfg, name, Path(checkout)
+            blocking_executor(), rt.pin_checkout, cfg, name, Path(checkout)
         )
     except (OSError, rt.PodError) as exc:
         return f"cannot pin the checkout of {name!r}: {exc}"
@@ -195,12 +195,12 @@ async def adopt_existing() -> None:
     try:
         loop = asyncio.get_running_loop()
         store_exists = await loop.run_in_executor(
-            subprocess_executor(), lambda: _store_path().exists()
+            blocking_executor(), lambda: _store_path().exists()
         )
         if store_exists or not await asyncio.to_thread(host_exec_granted, APP_NAME):
             return
         await repository.ensure_main_repo_discovered()
-        await loop.run_in_executor(subprocess_executor(), _adopt_sync, repository._repo())
+        await loop.run_in_executor(blocking_executor(), _adopt_sync, repository._repo())
     except repository.RepoUnavailable:
         return  # no checkout yet; the next call tries again
     except Exception:  # noqa: BLE001 - adoption is best-effort; the start gate decides

@@ -10,8 +10,9 @@ pinned commit, so the tree must be something it can take over unchanged:
 - a FILE-style ``backend.entryPoint`` inside the tree: the built-in's module-style
   entry (``kiro_crew.apps.builtins.dev_fleet.server``) resolves only inside the
   Kiro Crew package;
-- the in-gateway routes as ``backend.hooks.routes`` and the pod-trust adoption as
-  ``backend.hooks.on_startup``, each a ``module:callable`` inside the tree;
+- the in-gateway routes as ``backend.hooks.routes``, the pod-trust adoption as
+  ``backend.hooks.on_startup`` and the gateway thread pool's shutdown as
+  ``backend.hooks.on_shutdown``, each a ``module:callable`` inside the tree;
 - the bundled skills byte for byte (``tests/fixtures/builtin-skills.sha256``), so
   an agent that uses ``pod-e2e`` or ``feature-demo-recording`` reads what it read;
 - no symlinks or file names a Windows checkout cannot hold, and no hardcoded
@@ -68,7 +69,7 @@ def test_backend_entry_and_hooks_resolve_inside_the_tree():
     entry = APP_ROOT / backend["entryPoint"]
     assert entry.is_file() and entry.resolve().is_relative_to(APP_ROOT)
     assert backend["port"] == "auto" and backend["healthCheck"] == "/health"
-    assert set(backend["hooks"]) == {"routes", "on_startup"}
+    assert set(backend["hooks"]) == {"routes", "on_startup", "on_shutdown"}
     for hook in backend["hooks"].values():
         module, _, func = hook.partition(":")
         hook_file = APP_ROOT / (module.replace(".", "/") + ".py")

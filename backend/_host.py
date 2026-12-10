@@ -34,12 +34,13 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: The App Kit seam level that publishes every name in :data:`SDK_NAMES` and every
 #: keyword in :data:`SDK_KEYWORD_LEVELS`. The newest is the ``git=`` keyword of the git
 #: hook-name scans (level 70); below it the install's own sandbox tier
-#: (``INSTALL_SANDBOX_MODE``, 69), the pull-and-build reads (``dep_sync_module_path``,
-#: ``edition_configured``, ``installed_package_origin``, ``locked_console_scripts``,
-#: ``venv_not_mapped_to``, 55), the sandbox tier clamp (``stricter_sandbox_mode``, 48),
-#: ``pid_identity_alive`` (27), the file, git, Node and sandbox tier lookups (22), the
-#: no-reparse open (21), the git hook-name scans and their refusal (17), and the rest of
-#: the SDK, the sandbox preparation among it (7).
+#: (``INSTALL_SANDBOX_MODE``, 69), the app's own thread pool (``blocking_pool``, 68), the
+#: pull-and-build reads (``dep_sync_module_path``, ``edition_configured``,
+#: ``installed_package_origin``, ``locked_console_scripts``, ``venv_not_mapped_to``, 55),
+#: the sandbox tier clamp (``stricter_sandbox_mode``, 48), ``pid_identity_alive`` (27),
+#: the file, git, Node and sandbox tier lookups (22), the no-reparse open (21), the git
+#: hook-name scans and their refusal (17), and the rest of the SDK, the sandbox
+#: preparation among it (7).
 REQUIRED_SDK_LEVEL = 70
 
 #: Keywords this app passes that the SDK published after the name they belong to, with
@@ -58,6 +59,7 @@ SDK_NAMES: tuple[str, ...] = (
     "IS_WINDOWS",
     "SandboxUnavailableError",
     "audit_log",
+    "blocking_pool",
     "checkout_filter_reason",
     "configured_sandbox_mode",
     "dep_sync_module_path",

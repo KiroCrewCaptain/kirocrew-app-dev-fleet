@@ -107,11 +107,11 @@ def test_both_facades_run_on_the_apps_mirror():
 
 def test_a_patch_through_a_facade_reaches_every_owner_and_its_undo_restores_them():
     owners = (worktree_ops_sync, worktree_ops_pods, worktree_ops_removal)
-    original = worktree_ops_pods.subprocess_executor
+    original = worktree_ops_pods.blocking_executor
     sentinel = object()
-    with mock.patch.object(worktree_ops, "subprocess_executor", sentinel):
-        assert [owner.subprocess_executor for owner in owners] == [sentinel] * len(owners)
-    assert [owner.subprocess_executor for owner in owners] == [original] * len(owners)
+    with mock.patch.object(worktree_ops, "blocking_executor", sentinel):
+        assert [owner.blocking_executor for owner in owners] == [sentinel] * len(owners)
+    assert [owner.blocking_executor for owner in owners] == [original] * len(owners)
 
 
 # ---------------------------------------------------------------------------

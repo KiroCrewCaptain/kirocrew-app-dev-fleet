@@ -45,6 +45,7 @@ from . import (
     pointer_broker,
     repository,
     runtime,
+    thread_pool,
     worktree_ops,
 )
 
@@ -118,6 +119,9 @@ sys.modules[__name__].__class__ = _CompatibilityModule
 # --- startup hook ---
 async def dev_fleet_startup(app: web.Application) -> None:
     """Start the background fleet refresher on app startup."""
+    # This process's own pool for the blocking calls below and every handler's
+    # (``thread_pool``), built before any of them; ``dev_fleet_cleanup`` shuts it down.
+    thread_pool.start_blocking_executor()
     # Full discovery here rather than at import: it reads config.json and stats
     # candidate directories, both of which would block the event loop on the
     # route-registration path. Shared with the gateway's in-gateway cutover route,
@@ -196,6 +200,9 @@ async def dev_fleet_cleanup(app: web.Application) -> None:
     worktree_ops._warm_task = None
     worktree_ops._reaper_task = None
     worktree_ops._prune_task = None
+    # Last: the tree kills above run on the pool. A call still on it finishes; the
+    # loop does not wait for one here.
+    thread_pool.stop_blocking_executor()
 
 
 # =============================================================================

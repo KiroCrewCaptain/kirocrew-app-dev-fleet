@@ -75,7 +75,7 @@ from .live_service import (
     _staged_cancel_available_local,
     _staged_target,
 )
-from kiro_crew.executors import subprocess_executor
+from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
 from kiro_crew.service import live_target
 
@@ -163,7 +163,7 @@ async def pointer_state(*, fresh: bool = False) -> PointerState:
         previous = live_target.read_previous_target()
         return _staged_target(), (str(previous) if previous is not None else None)
 
-    staged, previous = await loop.run_in_executor(subprocess_executor(), _pointer_fields)
+    staged, previous = await loop.run_in_executor(blocking_executor(), _pointer_fields)
     # The cancel-availability probe reaches the service manager (a subprocess). The
     # fleet endpoint that consumes this is polled, so it is only paid while a stage
     # exists — with none, the control it gates cannot render and the answer is False.
@@ -422,7 +422,7 @@ async def _live_worktree_path(*, fresh: bool = False) -> str | None:
         return str(running), True
 
     resolved, verified = await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(), _resolve_from_pointer
+        blocking_executor(), _resolve_from_pointer
     )
     if resolved is not None:
         _LIVE_WORKTREE, _LIVE_VERIFIED = resolved, verified
@@ -432,7 +432,7 @@ async def _live_worktree_path(*, fresh: bool = False) -> str | None:
         # A gateway started by hand has no pointer and no service definition, but
         # the code it executes still names its checkout.
         running = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _running_checkout
+            blocking_executor(), _running_checkout
         )
         found = None if running is None else str(running)
     _LIVE_WORKTREE, _LIVE_VERIFIED = found, True
@@ -452,7 +452,7 @@ async def _service_live_worktree() -> str | None:
         return None
 
     manager = await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(), _service_manager
+        blocking_executor(), _service_manager
     )
     if manager == "launchd":
         # launchd has no WorkingDirectory to query: the live target IS whatever
@@ -460,7 +460,7 @@ async def _service_live_worktree() -> str | None:
         # link is authoritative, needs no service query, and reflects a make-live
         # swap immediately.
         return await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _launchd_live_worktree
+            blocking_executor(), _launchd_live_worktree
         )
     if manager != "systemd":
         return None
@@ -491,7 +491,7 @@ async def _service_live_worktree() -> str | None:
         path = out.strip()
     # Only a checkout answers (``_service_checkout``): the installer's unit sets
     # WorkingDirectory to the home directory.
-    found = await off(subprocess_executor(), _service_checkout, path)
+    found = await off(blocking_executor(), _service_checkout, path)
     if found is not None:
         return found
     # Fallback: parse ExecStart's ``path=`` (an older unit that predates the
@@ -510,7 +510,7 @@ async def _service_live_worktree() -> str | None:
             # <checkout>/.venv/bin/kirocrew -> <checkout>
             if ".venv" in exe.parts:
                 path = str(exe.parents[2])
-    return await off(subprocess_executor(), _service_checkout, path)
+    return await off(blocking_executor(), _service_checkout, path)
 
 
 # --- gateway service detection ---

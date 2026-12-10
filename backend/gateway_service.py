@@ -35,7 +35,7 @@ import os
 from pathlib import Path
 from typing import Awaitable, Callable, Protocol, TypeVar
 
-from kiro_crew.executors import subprocess_executor
+from .thread_pool import blocking_executor
 
 # service.* is import-safe on every platform (it only touches launchctl/systemctl
 # when called) and never imports apps.*, so there is no cycle to dodge here.
@@ -48,12 +48,12 @@ from kiro_crew.service.macos import (
 
 
 async def _off_loop(fn: Callable[..., "T"], *args: object) -> "T":
-    """Run a filesystem-touching callable on the subprocess executor.
+    """Run a filesystem-touching callable on the app's thread pool (``thread_pool``).
 
     These backends run on the GATEWAY's event loop, which serves the whole dashboard:
     a unit stat, a plist read or a marker scan must not happen inline on it.
     """
-    return await asyncio.get_running_loop().run_in_executor(subprocess_executor(), fn, *args)
+    return await asyncio.get_running_loop().run_in_executor(blocking_executor(), fn, *args)
 
 # (rc, stdout, stderr) — live_service.py's sandboxed subprocess chokepoint. Injected
 # rather than imported so every spawn stays audited through the one seam the

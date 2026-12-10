@@ -18,7 +18,7 @@ from typing import Any, TypeGuard
 
 from . import fleet_state, live, pod_trust, repository, runtime
 from ._host import IS_WINDOWS, read_bytes_nofollow, sandboxed_argv_async
-from kiro_crew.executors import subprocess_executor
+from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
 from ._vendored import RECLAIMED_MARKER, SYSTEMCTL_STOP_WAIT_SECS
 
@@ -100,7 +100,7 @@ async def _pod_checkout_guard(name: str) -> str | None:
     loop = asyncio.get_running_loop()
     try:
         env_exists, pinned = await loop.run_in_executor(
-            subprocess_executor(), _read_pin_strict, cfg, name
+            blocking_executor(), _read_pin_strict, cfg, name
         )
     except Exception as exc:  # noqa: BLE001
         # Pin state exists but cannot be positively read -> deny, never
@@ -112,7 +112,7 @@ async def _pod_checkout_guard(name: str) -> str | None:
         # cannot attribute; acting on it would stop/expose another repo's
         # gateway. Fail closed on active or unverifiable.
         try:
-            active = await loop.run_in_executor(subprocess_executor(), runtime.rt.active_names, cfg)
+            active = await loop.run_in_executor(blocking_executor(), runtime.rt.active_names, cfg)
         except Exception as exc:  # noqa: BLE001
             return f"cannot verify active pods: {runtime._redact(str(exc))}"
         if name in active:
@@ -430,7 +430,7 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
     if runtime._POD_AVAILABLE and cfg:
         try:
             loop = asyncio.get_running_loop()
-            active = await loop.run_in_executor(subprocess_executor(), runtime.rt.active_names, cfg)
+            active = await loop.run_in_executor(blocking_executor(), runtime.rt.active_names, cfg)
             if name not in active:
                 return {"ok": False, "error": "pod not active after start"}
         except Exception as exc:  # noqa: BLE001
@@ -446,7 +446,7 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
     # disagree about which process supplies the credential.
     if cfg is not None and mint_here:
         minted = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _mint_pod_token_locked, cfg, name, expected_checkout
+            blocking_executor(), _mint_pod_token_locked, cfg, name, expected_checkout
         )
         if not minted["ok"]:
             return minted
@@ -482,7 +482,7 @@ async def _pod_down(name: str) -> dict:
             try:
                 loop = asyncio.get_running_loop()
                 active = await loop.run_in_executor(
-                    subprocess_executor(), runtime.rt.active_names, cfg
+                    blocking_executor(), runtime.rt.active_names, cfg
                 )
                 if name in active:
                     return {"ok": False, "error": "pod still active after shutdown"}
@@ -501,7 +501,7 @@ async def _pod_down(name: str) -> dict:
         return {"ok": False, "error": ferr or f"worktree not found: {name!r}"}
     try:
         outcome, detail = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
+            blocking_executor(),
             functools.partial(
                 _reclaim_pod_locked,
                 cfg,
@@ -563,9 +563,9 @@ async def _pod_token(name: str) -> dict:
     try:
         loop = asyncio.get_running_loop()
         token = await loop.run_in_executor(
-            subprocess_executor(), runtime.rt.mint_token, cfg, name, "2h"
+            blocking_executor(), runtime.rt.mint_token, cfg, name, "2h"
         )
-        port = await loop.run_in_executor(subprocess_executor(), runtime.rt.derive_port, cfg, name)
+        port = await loop.run_in_executor(blocking_executor(), runtime.rt.derive_port, cfg, name)
         return {"ok": True, "token": token, "url": f"http://127.0.0.1:{port}/?token={token}"}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
@@ -598,7 +598,7 @@ async def _pod_api(
     if target is None:
         return {"ok": False, "error": ferr or f"unknown worktree: {name!r}"}
     return await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(),
+        blocking_executor(),
         functools.partial(
             _pod_api_locked, cfg, name, target["path"], method, path, data, allow_write
         ),
@@ -645,7 +645,7 @@ async def _pod_logs(name: str, n: int = 120) -> dict:
     if cfg is None:
         return {"ok": False, "error": "PodConfig unavailable"}
     loop = asyncio.get_running_loop()
-    raw = await loop.run_in_executor(subprocess_executor(), runtime.rt.recent_journal, cfg, name, n)
+    raw = await loop.run_in_executor(blocking_executor(), runtime.rt.recent_journal, cfg, name, n)
     return {"ok": True, "logs": runtime._redact(raw)}
 
 
