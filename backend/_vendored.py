@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 __all__ = [
+    "GRANTS_LEAF",
     "RECLAIMED_MARKER",
     "SYSTEMCTL_STOP_WAIT_SECS",
     "env_key_allowed",
@@ -38,6 +39,15 @@ SYSTEMCTL_STOP_WAIT_SECS = 2 * 20 + 5
 #: What ``stop_pod`` prints when a new pod reclaimed the name mid-teardown, so the
 #: per-name state (the env file pinning ``CHECKOUT=``) is the new pod's and stays.
 RECLAIMED_MARKER = "pod-name-reclaimed-by-new-pod"
+
+# ---------------------------------------------------------------------------
+# The sealed folder: ``kiro_crew.apps.host_exec_grants.GRANTS_LEAF``
+# ---------------------------------------------------------------------------
+
+#: The data home's folder every sandbox mounts read-only and only the gateway writes.
+#: It holds the owner's enable marker, this app's sealed record and the pod trust file
+#: that record replaced (``pod_trust.py``).
+GRANTS_LEAF = "host-exec-grants"
 
 # ---------------------------------------------------------------------------
 # Release tags: ``kiro_crew.apps.version.parse_version``

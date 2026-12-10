@@ -23,8 +23,8 @@ a public surface comes through this module, from two of them:
    ``gateway_hooks`` binds it (:func:`bind`) at the routes hook, the startup hook
    and each route call, so the app's gateway-side code reads its owner gate, its
    local-caller gate, its enable state, its audit writer, its scrubber, its hold
-   of a checkout against removal leases and the data home from it (the functions
-   after :func:`seam`, each at its level in :data:`SEAM_LEVELS`).
+   of a checkout against removal leases, the data home and its sealed record from it
+   (the functions after :func:`seam`, each at its level in :data:`SEAM_LEVELS`).
    Nothing in the spawned backend binds one, and a gate with no context refuses.
 """
 
@@ -46,10 +46,11 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: (``INSTALL_SANDBOX_MODE``, 69), the app's own thread pool (``blocking_pool``, 68), the
 #: pull-and-build reads (``dep_sync_module_path``, ``edition_configured``,
 #: ``installed_package_origin``, ``locked_console_scripts``, ``venv_not_mapped_to``, 55),
-#: the sandbox tier clamp (``stricter_sandbox_mode``, 48), ``pid_identity_alive`` (27),
-#: the file, git, Node, Python child argv and sandbox tier lookups (22), the no-reparse
-#: open (21), the git hook-name scans and their refusal (17), and the rest of the SDK,
-#: the sandbox preparation among it (7).
+#: the backend's read of the app's sealed record (``read_sealed_record``,
+#: ``SealedRecordUnreadable``, 54), the sandbox tier clamp (``stricter_sandbox_mode``,
+#: 48), ``pid_identity_alive`` (27), the file, git, Node, Python child argv and sandbox
+#: tier lookups (22), the no-reparse open (21), the git hook-name scans and their
+#: refusal (17), and the rest of the SDK, the sandbox preparation among it (7).
 REQUIRED_SDK_LEVEL = 72
 
 #: Keywords this app passes that the SDK published after the name they belong to, with
@@ -68,6 +69,7 @@ SDK_NAMES: tuple[str, ...] = (
     "IS_POSIX",
     "IS_WINDOWS",
     "SandboxUnavailableError",
+    "SealedRecordUnreadable",
     "audit_log",
     "blocking_pool",
     "checkout_filter_reason",
@@ -89,6 +91,7 @@ SDK_NAMES: tuple[str, ...] = (
     "pid_identity_alive",
     "read_bytes_nofollow",
     "read_json_or",
+    "read_sealed_record",
     "reap_stale_tmp_packs",
     "running_package_dir",
     "sandboxed_argv_async",
@@ -164,6 +167,7 @@ SEAM_LEVELS: dict[str, int] = {
     "is_local_internal_caller": 31,
     "checkout_start_reservation": 57,
     "data_home": 26,
+    "sealed_record": 54,
 }
 
 _ctx: Any = None
@@ -328,3 +332,35 @@ def data_home() -> Path:
     from ._vendored import _data_home
 
     return _data_home()
+
+
+def read_record() -> dict[str, Any] | None:
+    """This app's sealed record: ``ctx.sealed_record.read()``, or ``None`` when it has none.
+
+    In the spawned backend, which binds no context, the backend SDK's
+    ``read_sealed_record()``, for the app the gateway named when it spawned it. A record
+    that exists and cannot be read as one (a link, a hardlinked or non-regular file,
+    over 64 KiB, not a JSON object) raises the SDK's ``SealedRecordUnreadable``; a
+    process no gateway named raises ``LookupError``. Blocking: call it off the loop.
+    """
+    read = getattr(seam("sealed_record", level=SEAM_LEVELS["sealed_record"]), "read", None)
+    if not callable(read):
+        read = require_sdk("read_sealed_record")
+    return read()
+
+
+def write_record(record: dict[str, Any]) -> None:
+    """Replace this app's sealed record with *record*: ``ctx.sealed_record.write(record)``.
+
+    GATEWAY ONLY. The gateway names the record after this app, writes it whole without
+    following a link and writes one Security Event Log row per call
+    (``dev-fleet.sealed_record.write``), the ``allowed`` one before the record is
+    published, so a write whose row cannot be recorded raises ``OSError`` and does not
+    land. With no context bound, as in the spawned backend, whose sandbox seals the
+    folder read-only, it raises ``PermissionError`` and writes nothing. Blocking: call
+    it off the loop.
+    """
+    write = getattr(seam("sealed_record", level=SEAM_LEVELS["sealed_record"]), "write", None)
+    if not callable(write):
+        raise PermissionError("only the gateway writes this app's sealed record")
+    write(record)

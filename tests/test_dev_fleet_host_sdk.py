@@ -61,6 +61,22 @@ def _names_taken_from_host(tree: ast.Module) -> set[str]:
     return taken
 
 
+def _names_host_requires() -> set[str]:
+    """The SDK names ``_host`` asks for itself, as ``require_sdk("<name>")`` or ``sdk(...)``."""
+    asked: set[str] = set()
+    for node in ast.walk(_tree(_HOST_FILE)):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in ("require_sdk", "sdk")
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            asked.add(node.args[0].value)
+    return asked
+
+
 def _host_own_names() -> set[str]:
     """The names ``_host`` defines itself, which are not SDK names."""
     own: set[str] = set()
@@ -82,6 +98,9 @@ def test_every_name_the_backend_takes_from_host_is_listed():
         for name in _names_taken_from_host(_tree(path)) - _host_own_names():
             assert name in _host.SDK_NAMES, (name, path.name)
             seen.add(name)
+    for name in _names_host_requires():
+        assert name in _host.SDK_NAMES, (name, _HOST_FILE.name)
+        seen.add(name)
     assert seen == set(_host.SDK_NAMES), "SDK_NAMES lists a name no module uses"
 
 

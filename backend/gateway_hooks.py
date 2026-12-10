@@ -122,8 +122,10 @@ async def on_startup(ctx: Any) -> None:
     enable leaves. A host that had Dev Fleet on before pod trust has the owner's grant
     and no record, and its dashboard pod starts, which run in the backend, read the
     record the gateway writes; so the gateway writes it here, before any of them can
-    run. The backend's pointer reads, which once did this, now reach Kiro Crew's own
-    route instead of one of this app's. Never raises (``pod_trust.adopt_existing``).
+    run, after copying the record the app kept before its sealed record (as the
+    baseline does). The backend's pointer reads, which once did this, now reach Kiro
+    Crew's own route instead of one of this app's. Never raises
+    (``pod_trust.adopt_existing``).
 
     It first builds the gateway process's own thread pool for the app's blocking calls
     (``thread_pool``), which :func:`on_shutdown` shuts down.

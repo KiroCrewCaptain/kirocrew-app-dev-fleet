@@ -52,7 +52,9 @@ from backend import (
 from kiro_crew import _facade_mirror as host_facade_mirror
 from kiro_crew import agent_scratch as host_agent_scratch
 from kiro_crew import platform_compat as host_platform_compat
+from kiro_crew.apps import host_exec_grants as host_grants
 from kiro_crew.apps import proxy_auth as host_proxy_auth
+from kiro_crew.apps import sealed_record_sdk as host_sealed_record
 from kiro_crew.apps import version as host_version
 from kiro_crew.config import paths as host_paths
 from kiro_crew.dashboard.handlers import _shared as host_shared
@@ -79,6 +81,17 @@ def test_the_pod_values_are_the_hosts():
     assert _vendored.SYSTEMCTL_STOP_WAIT_SECS == host_pod_config.SYSTEMCTL_STOP_WAIT_SECS
     assert _vendored.RECLAIMED_MARKER == host_pod_runtime.RECLAIMED_MARKER
     assert worktree_ops_pods._POD_DOWN_TIMEOUT_SECS == host_pod_config.SYSTEMCTL_STOP_WAIT_SECS + 45
+
+
+# ---------------------------------------------------------------------------
+# Values: the sealed folder's
+# ---------------------------------------------------------------------------
+
+
+def test_the_sealed_folder_is_the_hosts():
+    """The pod trust file the sealed record replaced sits in the folder the record does."""
+    assert _vendored.GRANTS_LEAF == host_grants.GRANTS_LEAF
+    assert host_sealed_record._leaf() == host_paths.config_dir() / _vendored.GRANTS_LEAF
 
 
 # ---------------------------------------------------------------------------

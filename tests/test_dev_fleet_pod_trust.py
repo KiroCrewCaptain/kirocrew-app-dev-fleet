@@ -20,6 +20,13 @@ from kiro_crew import platform_compat
 from backend import repository, runtime, worktree_ops
 
 
+@pytest.fixture(autouse=True)
+def _sel_rows(audit_rows):
+    """Each record write leaves a fail-closed Security Event Log row (the sealed record
+    seam's), captured here rather than written to a log another test's home holds."""
+    return audit_rows
+
+
 @pytest.fixture
 def fleet(tmp_path, monkeypatch):
     """A discovered main checkout, worktree ``wt``, a data home, and a stubbed CLI."""
@@ -56,7 +63,9 @@ def _grant(home: Path) -> None:
 
 
 def _record(home: Path) -> Path:
-    return home / "host-exec-grants" / "dev-fleet.pod-trust.json"
+    """The app's sealed record (``ctx.sealed_record``); ``test_app_sealed_record.py`` pins
+    the copy of the file it replaced."""
+    return home / "host-exec-grants" / "dev-fleet.record.json"
 
 
 @pytest.mark.asyncio
