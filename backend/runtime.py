@@ -696,19 +696,21 @@ async def _run_cmd(
 
     ``sandboxed_hook_scan``, ``max_output_bytes`` and ``at_install_tier`` are opt-in and
     each defaults to the behavior every other caller gets, so the shared path is
-    unchanged for them. They exist for the one caller that reaches an agent-selected
+    unchanged for them. They exist for two callers. The first reaches an agent-selected
     REMOTE from the gateway process (``release_worktree``'s network steps, through
-    ``_run_network_git``): ``sandboxed_hook_scan=True`` runs the hook-name scan through
-    the SDK's async form (``_with_config_hooks_off_sandboxed``) and refuses on any
+    ``_run_network_git``) and passes all three. ``sandboxed_hook_scan=True`` runs the hook-name
+    scan through the SDK's async form (``_with_config_hooks_off_sandboxed``) and refuses on any
     error it raises; ``max_output_bytes`` caps and incrementally drains stdout/stderr, killing
     the child and refusing past the cap (``_communicate_capped``) so a hostile
     advertisement cannot fill the gateway; and ``at_install_tier=True`` prepares the
     scan and the child at ``INSTALL_SANDBOX_MODE``, the install's own tier, which the
     gateway resolves and floor-clamps itself and which can be ``cc``. *mode* is then
     the tier the caller read from the same install (``release_worktree._network_tier``),
-    and it decides only the credential helpers. With the defaults the scan is
-    ``_with_config_hooks_off`` on the app's thread pool and the read is
-    ``proc.communicate()``. Both scans list the names through the SDK's sandbox.
+    and it decides only the credential helpers. The second, ``release_worktree._local_git``
+    (the local steps, where the SDK's strict git runner refuses), passes ``sandboxed_hook_scan``
+    alone, because the route runner's scan it stands in for answered any error as a refusal.
+    With the defaults the scan is ``_with_config_hooks_off`` on the app's thread pool and the
+    read is ``proc.communicate()``. Both scans list the names through the SDK's sandbox.
 
     ``pre_spawn`` is a last gate evaluated AFTER sandbox preparation and IMMEDIATELY
     before the child is spawned — the spawn is the only await that follows it. It
