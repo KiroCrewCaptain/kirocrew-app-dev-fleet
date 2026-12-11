@@ -257,9 +257,6 @@ async def test_build_fleet_payload_has_context_fields():
         patch.object(
             fleet_state_mod, "_context_cached", new_callable=AsyncMock, return_value=sentinel
         ),
-        patch.object(
-            live_mod, "_gateway_service_active", new_callable=AsyncMock, return_value=False
-        ),
     ):
         fleet = await mod._build_fleet()
     rows = {w["name"]: w for w in fleet["worktrees"]}
@@ -292,7 +289,6 @@ async def _fleet_with(worktrees, **patches):
         "_pr_status_cached": AsyncMock(return_value=None),
         "_git_ahead": AsyncMock(return_value=0),
         "_context_cached": AsyncMock(return_value={"issues": [], "tickets": [], "summary": None}),
-        "_gateway_service_active": AsyncMock(return_value=False),
         # No test here starts a real pod CLI: a listing must be given to be read.
         "listing": AsyncMock(side_effect=pod_cli_mod.PodCliError("no pod CLI in this test")),
     }
@@ -303,7 +299,6 @@ async def _fleet_with(worktrees, **patches):
         "_pr_status_cached": fleet_state_mod,
         "_git_ahead": repository_mod,
         "_context_cached": fleet_state_mod,
-        "_gateway_service_active": live_mod,
         "_POD_AVAILABLE": runtime_mod,
         "_POD_IMPORTED": runtime_mod,
         "_POD_ERROR": runtime_mod,
@@ -572,6 +567,92 @@ async def test_fleet_payload_staged_cancel_false_without_stage(backend_pointer):
     )
     assert fleet["staged_cancel_available"] is False
     assert backend_pointer.reads == [False]
+
+
+# The service facts: whether Restart shows, why not, and the manual command all come
+# from the service object of the same pointer read as the rows (Kiro Crew's own
+# restart check), never from a probe of the backend's own.
+def _gateway_service(**fields) -> "live_mod.GatewayService":
+    base = {
+        "manager": None,
+        "active": False,
+        "start_id": None,
+        "reason": "the gateway does not run as a systemd --user service",
+        "manual_restart_command": "kirocrew restart",
+    }
+    return live_mod.GatewayService(**{**base, **fields})
+
+
+_HINT = (
+    ". The running gateway does not belong to any known worktree, so "
+    "restarting it would not apply a Pull+Build of the main checkout"
+)
+_UNKNOWN = "the gateway's service state could not be read, so Dev Fleet cannot restart it for you"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("live_path", "service", "expected"),
+    [
+        pytest.param(
+            "/repo",
+            _gateway_service(manager="foreground", active=True, start_id="4242", reason=None),
+            (True, None, "kirocrew restart"),
+            id="active",
+        ),
+        pytest.param(
+            "/repo",
+            _gateway_service(),
+            (False, "the gateway does not run as a systemd --user service", "kirocrew restart"),
+            id="manual-live-known",
+        ),
+        pytest.param(
+            None,
+            _gateway_service(),
+            (
+                False,
+                "the gateway does not run as a systemd --user service" + _HINT,
+                "kirocrew restart",
+            ),
+            id="manual-nothing-live",
+        ),
+        pytest.param("/repo", None, (False, _UNKNOWN, None), id="unread-service"),
+    ],
+)
+async def test_fleet_service_fields_come_from_the_pointer_read(
+    backend_pointer, live_path, service, expected
+):
+    backend_pointer.state = live_mod.PointerState(
+        live=live_path, staged=None, staged_cancel_available=False, service=service
+    )
+    fleet = await _fleet_with(
+        [{"path": "/repo", "branch": "main", "is_main": True}],
+        _load_cfg=lambda: None,
+    )
+    assert (
+        fleet["gateway_service_active"],
+        fleet["gateway_service_reason"],
+        fleet["manual_restart"],
+    ) == expected
+    # One pointer read for the whole payload: the service facts ride on it.
+    assert backend_pointer.reads == [False]
+
+
+@pytest.mark.asyncio
+async def test_fleet_service_fields_while_the_pointer_read_fails():
+    async def _outage(*, fresh=False):
+        raise live_mod.PointerUnavailable("gateway live-target route unreachable")
+
+    with patch.object(live_mod, "pointer_state", _outage):
+        fleet = await _fleet_with(
+            [{"path": "/repo", "branch": "main", "is_main": True}],
+            _load_cfg=lambda: None,
+        )
+    assert fleet["live_state_known"] is False
+    assert fleet["gateway_service_active"] is False
+    # Unknown, not "nothing is live": no worktree hint.
+    assert fleet["gateway_service_reason"] == _UNKNOWN
+    assert fleet["manual_restart"] is None
 
 
 @pytest.mark.asyncio

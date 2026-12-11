@@ -3,8 +3,8 @@
 Complements ``test_dev_fleet_server_coverage.py`` by driving the branches that
 need a *spawn* double rather than a plain helper stub: the sandboxed
 ``_run_cmd`` chokepoint, the ``_start_run`` streaming worker, the gh/git PR
-query layer, trusted-binary resolution, path comparison, and the restart-gateway
-backends.
+query layer, trusted-binary resolution, path comparison, and the service facts the
+fleet view reads from the pointer read.
 
 No real subprocess, no git, no gh, no network, no sleeps beyond a single 10 ms
 ``wait_for`` deadline, and no writes outside ``tmp_path``. Every spawn is
@@ -27,7 +27,6 @@ import pytest
 from kiro_crew import platform_compat
 from backend import (
     fleet_state,
-    gateway_service,
     http_api,
     live,
     repository,
@@ -741,20 +740,6 @@ async def test_find_worktree_by_path_refuses_unknown_path(monkeypatch, tmp_path)
     assert err is not None and err.startswith("path is not a known worktree:")
 
 
-# service-backend probes
-class _FakeBackend:
-    """Service-backend double for the status probes."""
-
-    def __init__(self, *, active: bool = True) -> None:
-        self._active = active
-
-    async def active(self) -> bool:
-        return self._active
-
-    async def status(self) -> str:
-        return gateway_service.STATUS_OK
-
-
 class _NullSel:
     def record(self, *a, **kw) -> None:  # pragma: no cover - sink
         pass
@@ -865,64 +850,62 @@ async def test_pod_name_action_requires_known_worktree(monkeypatch):
     action.assert_not_awaited()
 
 
-# service drivability probes
-@pytest.mark.asyncio
-async def test_gateway_service_reason_none_when_drivable(monkeypatch):
-    monkeypatch.setattr(live, "_gateway_service_active", AsyncMock(return_value=True))
-    assert await live._gateway_service_reason() is None
-
-
-@pytest.mark.asyncio
-async def test_gateway_service_reason_appends_unknown_checkout_hint(monkeypatch):
-    """An unattributable gateway gets the extra Pull+Build caveat."""
-    monkeypatch.setattr(live, "_gateway_service_active", AsyncMock(return_value=False))
-    monkeypatch.setattr(live, "_live_user_unit_status", AsyncMock(return_value="no_agent"))
-    monkeypatch.setattr(live, "_live_worktree_path", AsyncMock(return_value=None))
-
-    reason = await live._gateway_service_reason()
-
-    assert reason is not None
-    assert "does not belong to any known worktree" in reason
-
-
-@pytest.mark.asyncio
-async def test_gateway_service_reason_omits_hint_for_known_checkout(monkeypatch):
-    monkeypatch.setattr(live, "_gateway_service_active", AsyncMock(return_value=False))
-    monkeypatch.setattr(
-        live, "_live_user_unit_status", AsyncMock(return_value="user_unit_inactive")
+# the service facts, from the pointer read
+def _pointer(*, live_path: str | None, service: live.GatewayService | None) -> live.PointerState:
+    return live.PointerState(
+        live=live_path, staged=None, staged_cancel_available=False, service=service
     )
-    monkeypatch.setattr(live, "_live_worktree_path", AsyncMock(return_value="/co"))
-
-    reason = await live._gateway_service_reason()
-
-    assert reason is not None
-    assert "does not belong to any known worktree" not in reason
 
 
-@pytest.mark.asyncio
-async def test_gateway_service_active_accepts_foreground_backend(monkeypatch):
-    """With no drivable manager, an unconfined foreground backend still counts."""
-    monkeypatch.setattr(live, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live, "_gateway_backend", lambda: None)
-    monkeypatch.setattr(live, "_live_user_unit_status", AsyncMock(return_value="no_systemd"))
-    monkeypatch.setattr(live, "_foreground_backend", lambda: _FakeBackend())
-
-    assert await live._gateway_service_active() is True
-    assert live._GATEWAY_SERVICE_ACTIVE is True
-
-
-@pytest.mark.asyncio
-async def test_gateway_service_active_false_when_foreground_confined(monkeypatch):
-    monkeypatch.setattr(live, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live, "_gateway_backend", lambda: _FakeBackend(active=False))
-    monkeypatch.setattr(
-        live, "_live_user_unit_status", AsyncMock(return_value="user_unit_inactive")
+def _service(*, active: bool, reason: str | None = None) -> live.GatewayService:
+    return live.GatewayService(
+        manager="foreground" if active else None,
+        active=active,
+        start_id="4242",
+        reason=reason,
+        manual_restart_command="kirocrew restart",
     )
-    monkeypatch.setattr(live, "_foreground_backend", lambda: pytest.fail("not eligible"))
 
-    assert await live._gateway_service_active() is False
+
+def test_gateway_service_reason_none_when_drivable():
+    pointer = _pointer(live_path=None, service=_service(active=True))
+    assert live._gateway_service_active(pointer) is True
+    assert live._gateway_service_reason(pointer) is None
+
+
+def test_gateway_service_reason_appends_unknown_checkout_hint():
+    """An unattributable gateway gets the extra Pull+Build caveat, on every manual reason."""
+    pointer = _pointer(live_path=None, service=_service(active=False, reason="it is manual"))
+
+    assert live._gateway_service_active(pointer) is False
+    assert live._gateway_service_reason(pointer) == (
+        "it is manual. The running gateway does not belong to any known worktree, so "
+        "restarting it would not apply a Pull+Build of the main checkout"
+    )
+
+
+def test_gateway_service_reason_omits_hint_for_known_checkout():
+    pointer = _pointer(live_path="/co", service=_service(active=False, reason="it is manual"))
+
+    assert live._gateway_service_reason(pointer) == "it is manual"
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [None, _pointer(live_path=None, service=None), _pointer(live_path="/co", service=None)],
+    ids=["outage", "unread-service-no-live", "unread-service-live"],
+)
+def test_an_unknown_service_is_manual_with_its_own_reason_and_no_hint(pointer):
+    assert live._gateway_service_active(pointer) is False
+    assert live._gateway_service_reason(pointer) == (
+        "the gateway's service state could not be read, so Dev Fleet cannot restart it for you"
+    )
+    assert live._manual_restart_command(pointer) is None
+
+
+def test_the_manual_restart_command_is_the_gateways_own():
+    pointer = _pointer(live_path="/co", service=_service(active=False, reason="it is manual"))
+    assert live._manual_restart_command(pointer) == "kirocrew restart"
 
 
 # --- stale sync lock race ---

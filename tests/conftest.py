@@ -131,7 +131,7 @@ def _isolate_xdg_and_launchd(_xdg_config_root: Path, _floor_monkeypatch: pytest.
     Kiro Crew's ``test/conftest_floor_seams.py``: the Make Live drop-in resolves
     under ``$XDG_CONFIG_HOME`` (falling back to ``~/.config``), and the launchd
     paths are module globals bound from ``Path.home()`` at import, so both are
-    pinned under a session temp directory, the backend's own copies included.
+    pinned under a session temp directory.
     """
     import importlib
 
@@ -159,12 +159,6 @@ def _isolate_xdg_and_launchd(_xdg_config_root: Path, _floor_monkeypatch: pytest.
             continue
         for attr, value in attrs.items():
             _floor_monkeypatch.setattr(module, attr, value, raising=False)
-    gateway_service = sys.modules.get("backend.gateway_service")
-    if gateway_service is not None:
-        _floor_monkeypatch.setattr(gateway_service, "PLIST_PATH", plist_path, raising=False)
-        _floor_monkeypatch.setattr(
-            gateway_service, "launchd_live_program", lambda: launcher, raising=False
-        )
 
 
 @pytest.fixture(autouse=True)
@@ -314,23 +308,6 @@ def _forget_sandbox_launch_mark() -> Iterator[None]:
     sandbox_launch_mark._launched_in_sandbox = False
     yield
     sandbox_launch_mark._launched_in_sandbox = False
-
-
-@pytest.fixture(autouse=True)
-def _fresh_dev_fleet_service_reads(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start each test with no cached start identity and no in-flight service read.
-
-    ``live_service`` keeps the health route's start-id cache and the two in-flight
-    tasks (start id, service probe) as process globals. A value one test cached would
-    answer the next test's ``/api/health`` inside the TTL, and a task left in flight
-    belongs to that test's closed event loop. Patched only when the module is already
-    imported, so a test that never loads it pays nothing.
-    """
-    live_service = sys.modules.get("backend.live_service")
-    if live_service is not None:
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_START_ID_CACHE", None)
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_START_ID_INFLIGHT", None)
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_SERVICE_INFLIGHT", None)
 
 
 @pytest.fixture(autouse=True)

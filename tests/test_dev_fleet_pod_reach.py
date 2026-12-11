@@ -23,10 +23,6 @@ _PINNED = {
     "fleet_state.py": {
         "_build_fleet": "prov.has_dist prov.has_venv",
     },
-    "live_service.py": {
-        "_gateway_label": "kiro_crew.pod.config.DEFAULT_UNIT_PREFIX DEFAULT_UNIT_PREFIX "
-        "kiro_crew.pod.launchd.LABEL_PREFIX LABEL_PREFIX",
-    },
     "runtime.py": {
         "<module>": "kiro_crew.pod.provision kiro_crew.pod.runtime "
         "kiro_crew.pod.config.PodConfig rt.win_backend",

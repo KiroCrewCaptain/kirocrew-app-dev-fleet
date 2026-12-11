@@ -1,11 +1,9 @@
-"""Service and process lifecycle tests for the Dev Fleet standalone backend.
+"""Process lifecycle tests for the Dev Fleet standalone backend.
 
-This module pins the live gateway unit, launchd label and pod detection the backend
-derives from its config home, the foreground service backend off POSIX, the systemd
-drop-in rollback and restart start-limit reset, the worktree path lookup that
-make-live relies on, the cleanup hook that kills runs and cancels workers, the app
-factory's hooks and health routes, ``main()``'s loopback bind, and the per-call
-fail-closed refusal that replaced its platform boot. The helper, pod and rebase cases live in
+This module pins the worktree path lookup that make-live relies on, the cleanup hook
+that kills runs and cancels workers, the app factory's hooks and health routes,
+``main()``'s loopback bind, and the per-call fail-closed refusal that replaced its
+platform boot. The helper, pod and rebase cases live in
 ``test_dev_fleet_server_coverage.py`` and the HTTP layer in
 ``test_dev_fleet_server_coverage_http_api.py``.
 """
@@ -24,78 +22,12 @@ from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fix
 import backend.server as mod
 from backend import (
     http_api,
-    live,
     repository,
     runtime,
     worktree_ops,
 )
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until
-
-
-# gateway identity helpers
-def test_gateway_unit_name_defaults_to_live_unit(monkeypatch, tmp_path):
-    monkeypatch.setattr("backend._host.data_home", lambda: tmp_path / "home")
-    assert live._gateway_unit_name() == live._live_gateway_unit()
-
-
-def test_gateway_unit_name_uses_pod_instance(monkeypatch, tmp_path):
-    home = tmp_path / ".kirocrew-pods" / "feat"
-    monkeypatch.setattr("backend._host.data_home", lambda: home)
-    assert live._gateway_unit_name() == "kirocrew-pod@feat.service"
-
-
-def test_gateway_unit_name_falls_back_when_home_unresolvable(monkeypatch):
-    def _boom():
-        raise RuntimeError("no home")
-
-    monkeypatch.setattr("backend._host.data_home", _boom)
-    assert live._gateway_unit_name() == live._live_gateway_unit()
-
-
-def test_gateway_label_defaults_to_live_agent(monkeypatch, tmp_path):
-    monkeypatch.setattr("backend._host.data_home", lambda: tmp_path / "home")
-    assert live._gateway_label() == live._LIVE_GATEWAY_LABEL
-
-
-def test_gateway_label_uses_pod_agent(monkeypatch, tmp_path):
-    launchd = pytest.importorskip("kiro_crew.pod.launchd")
-    pod_config = pytest.importorskip("kiro_crew.pod.config")
-    home = tmp_path / ".kirocrew-pods" / "feat"
-    monkeypatch.setattr("backend._host.data_home", lambda: home)
-    monkeypatch.delenv("KIROCREW_POD_UNIT_PREFIX", raising=False)
-    expected = f"{launchd.LABEL_PREFIX}.{pod_config.DEFAULT_UNIT_PREFIX}.feat"
-    assert live._gateway_label() == expected
-
-
-def test_gateway_label_honours_unit_prefix_override(monkeypatch, tmp_path):
-    launchd = pytest.importorskip("kiro_crew.pod.launchd")
-    home = tmp_path / ".kirocrew-pods" / "feat"
-    monkeypatch.setattr("backend._host.data_home", lambda: home)
-    monkeypatch.setenv("KIROCREW_POD_UNIT_PREFIX", "altplane")
-    assert live._gateway_label() == f"{launchd.LABEL_PREFIX}.altplane.feat"
-
-
-@pytest.mark.parametrize(
-    ("home_parts", "expected"),
-    [((".kirocrew-pods", "feat"), True), (("home", "kirocrew"), False)],
-)
-def test_in_pod_detection(monkeypatch, tmp_path, home_parts, expected):
-    monkeypatch.setattr("backend._host.data_home", lambda: tmp_path.joinpath(*home_parts))
-    assert live._in_pod() is expected
-
-
-def test_in_pod_is_none_when_home_unresolvable(monkeypatch):
-    def _boom():
-        raise RuntimeError("no home")
-
-    monkeypatch.setattr("backend._host.data_home", _boom)
-    assert live._in_pod() is None
-
-
-def test_foreground_backend_is_none_off_posix(monkeypatch):
-    monkeypatch.setattr(live.sys, "platform", "win32")
-    assert live._foreground_backend() is None
 
 
 @pytest.mark.asyncio

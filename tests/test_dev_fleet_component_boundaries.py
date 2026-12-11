@@ -13,9 +13,8 @@ from backend import (
     fleet_state,
     http_api,
     live,
+    live_checkout,
     live_leases,
-    live_plan,
-    live_service,
     repository,
     runtime,
     server,
@@ -36,7 +35,7 @@ _COMPONENTS = (
 _RANK = {component.__name__.rsplit(".", 1)[-1]: rank for rank, component in enumerate(_COMPONENTS)}
 #: The owner modules a component's code moved to, read with it: same rank, same rules.
 _COMPONENT_OWNERS = {
-    live: (live_leases, live_service, live_plan),
+    live: (live_leases, live_checkout),
     worktree_ops: (worktree_ops_sync, worktree_ops_pods, worktree_ops_removal),
 }
 _RANK.update(

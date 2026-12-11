@@ -13,35 +13,25 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 import backend.server as mod
-from backend import live as live_mod
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
 from backend import worktree_ops as worktree_ops_mod
 
 # These Dev Fleet make-live / cancel / sync / build tests assert POSIX-only
 # behaviour that has no Windows equivalent: os.geteuid, the ``.venv/bin`` layout
-# (vs ``.venv\\Scripts\\kirocrew.exe``), systemctl/launchctl service probing, and
-# ``/``-rooted trusted-binary paths. The production code is correct on Windows;
-# only these fixtures/assertions are POSIX-shaped, so they are skipped under the
-# reduced-scope backend CI that runs on Windows.
+# (vs ``.venv\\Scripts\\kirocrew.exe``) and ``/``-rooted trusted-binary paths. The
+# production code is correct on Windows; only these fixtures/assertions are
+# POSIX-shaped, so they are skipped under the reduced-scope backend CI that runs on
+# Windows.
 _POSIX_ONLY = pytest.mark.skipif(
     sys.platform == "win32",
     reason="POSIX-only Dev Fleet make-live/cancel/sync semantics (issue #2041)",
 )
-
-
-def simulate_live_platform(monkeypatch, platform: str) -> None:
-    """Pin the platform the live gateway's service probes see.
-
-    ``live_mod.sys`` is replaced by a mock whose ``platform`` is *platform*; the real
-    ``sys`` module is never mutated.
-    """
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform=platform))
 
 
 @pytest.fixture(autouse=True)
