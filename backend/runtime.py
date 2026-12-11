@@ -34,6 +34,7 @@ from ._host import (
     node_bin_dirs,
     sandboxed_argv_async,
     scrub_outbound,
+    sdk_level,
     trusted_system_bin,
 )
 from ._vendored import PodEnvFiles, env_key_allowed, pod_env_files
@@ -42,6 +43,9 @@ from .loop_lock import LoopBoundLock
 from kiro_crew.sandbox import RLIMIT_PROFILE_BUILD, create_subprocess_limited
 
 logger = logging.getLogger(f"{__package__}.server")
+
+#: The App Kit level whose sandboxed spawn takes ``keep_session_services``.
+KEEP_SESSION_SERVICES_LEVEL = 85
 
 
 def _redact(text: str) -> str:
@@ -690,8 +694,14 @@ async def _run_cmd(
     sandboxed_hook_scan: bool = False,
     max_output_bytes: int | None = None,
     at_install_tier: bool = False,
+    keep_session_services: bool = False,
 ) -> tuple[int, str, str]:
     """Run a subprocess asynchronously, return (returncode, stdout, stderr).
+
+    ``keep_session_services`` is for the pod CLI calls that start, stop or read pod
+    units only. On a gateway at App Kit level 85 or later it asks the SDK to leave the
+    user service manager reachable for that one child, which Kiro Crew's sandbox keeps
+    from every other sandboxed child; a gateway below 85 reaches it anyway.
 
     *mode* is ``standard`` or ``strict``: the tier the hook-name scan and the child are
     prepared at, and the one the credential helpers follow (added at ``standard`` only).
@@ -778,7 +788,14 @@ async def _run_cmd(
     try:
         # Off the loop and shielded from cancellation: the preparation can cold-probe
         # the sandbox backend with a blocking subprocess.
-        cmd, env, cleanup = await sandboxed_argv_async(cmd, mode=spawn_mode, env=base_env)
+        keep = (
+            {"keep_session_services": True}
+            if keep_session_services and sdk_level() >= KEEP_SESSION_SERVICES_LEVEL
+            else {}
+        )
+        cmd, env, cleanup = await sandboxed_argv_async(
+            cmd, mode=spawn_mode, env=base_env, **keep
+        )
     except RuntimeError as exc:
         # Fail closed: no sandbox backend and unsandboxed exec not opted in.
         return -1, "", f"sandbox unavailable: {exc}"

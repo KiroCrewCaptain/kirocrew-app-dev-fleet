@@ -182,6 +182,19 @@ def relayable(args: object, timeout: object) -> bool:
     return False
 
 
+#: The pod verbs that start, stop or read pod units through the user service manager.
+_UNIT_VERBS = frozenset({"up", "restart", "down", "status", "ls"})
+
+
+def keeps_session_services(args: list[str]) -> bool:
+    """Whether ``kirocrew pod <args>`` drives pod units, and so needs the user manager.
+
+    A call that also provisions runs the worktree's own pip and npm steps, which need no
+    user manager, so it does not keep it.
+    """
+    return bool(args) and args[0] in _UNIT_VERBS and "--provision" not in args
+
+
 async def spawn_here(args: list[str], *, timeout: int) -> tuple[int, str, str]:
     """Run ``kirocrew pod <args>`` as this process's own child: ``(rc, stdout, stderr)``."""
     await runtime._warm_build_path()
@@ -190,6 +203,7 @@ async def spawn_here(args: list[str], *, timeout: int) -> tuple[int, str, str]:
         cwd=repository._repo(),
         env=pod_env(),
         timeout=timeout,
+        keep_session_services=keeps_session_services(args),
     )
 
 

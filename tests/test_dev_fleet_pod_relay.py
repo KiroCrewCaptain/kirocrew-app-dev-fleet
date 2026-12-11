@@ -339,3 +339,44 @@ async def test_a_bad_relay_answer_is_no_answer() -> None:
         await broker.aclose()
         await server.close()
     assert rc == -1 and stdout == ""
+
+
+# --- the user manager stays reachable for pod unit calls only ---
+
+
+@pytest.mark.parametrize(
+    "args, keeps",
+    [
+        (["up", "wt-a", "--json"], True),
+        (["restart", "wt-a", "--json"], True),
+        (["down", "wt-a", "--json"], True),
+        (["status", "wt-a", "--json"], True),
+        (["ls", "--json"], True),
+        (["up", "wt-a", "--json", "--provision"], False),
+        (["provision", "wt-a"], False),
+        (["logs", "wt-a"], False),
+        ([], False),
+    ],
+)
+def test_only_pod_unit_calls_keep_the_user_manager(args: list[str], keeps: bool) -> None:
+    assert pod_cli.keeps_session_services(args) is keeps
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level, keep, named", [(85, True, True), (84, True, False), (85, False, False)])
+async def test_the_spawn_asks_for_it_only_on_a_gateway_that_has_it(
+    monkeypatch, level: int, keep: bool, named: bool
+) -> None:
+    from backend import runtime
+
+    seen: list[dict[str, Any]] = []
+
+    async def _prepare(cmd, **kwargs):
+        seen.append(kwargs)
+        raise RuntimeError("stop before the spawn")
+
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
+    monkeypatch.setattr(runtime, "sdk_level", lambda ctx=None: level)
+    rc, _out, err = await runtime._run_cmd(["/bin/true"], keep_session_services=keep)
+    assert rc == -1 and "sandbox unavailable" in err
+    assert ("keep_session_services" in seen[0]) is named
