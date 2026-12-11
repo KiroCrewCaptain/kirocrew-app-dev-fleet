@@ -3456,15 +3456,15 @@ function DevFleetPage() {
 				}
 			} else if (kind === "up") {
 				notify(i18nT("pages.devFleetPage.starting_pod_for_name_can_take_1_min", { name }), { type: "info" });
-				const r = await post("/pod/up", { name });
+				const r = await postGateway("/pod-up", { name });
 				notify(r?.ok ? i18nT("pages.devFleetPage.pod_up_name", { name }) : r?.error || i18nT("pages.devFleetPage.pod_start_failed"), { type: r?.ok ? "success" : "error" });
 				invalidateFleet();
 			} else if (kind === "down") {
-				const r = await post("/pod/down", { name });
+				const r = await postGateway("/pod-down", { name });
 				notify(r?.ok ? i18nT("pages.devFleetPage.stopped_name", { name }) : r?.error || i18nT("pages.devFleetPage.failed"), { type: r?.ok ? "success" : "error" });
 				invalidateFleet();
 			} else if (kind === "restart") {
-				const r = await post("/pod/restart", { name });
+				const r = await postGateway("/pod-restart", { name });
 				notify(r?.ok ? i18nT("pages.devFleetPage.restarted_name", { name }) : r?.error || i18nT("pages.devFleetPage.failed"), { type: r?.ok ? "success" : "error" });
 				invalidateFleet();
 			}

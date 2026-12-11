@@ -219,7 +219,11 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
     if verb == "up":
         cmd += ["--checkout", checkout, "--no-token"]
     rc, stdout, stderr = await runtime._run_cmd(
-        cmd, cwd=repository._repo(), env=_pod_env(), timeout=180
+        cmd,
+        cwd=repository._repo(),
+        env=_pod_env(),
+        timeout=180,
+        keep_session_services=pod_cli.keeps_session_services([verb, *(extra or [])]),
     )
     if rc != 0:
         return {"ok": False, "error": runtime._redact(stderr or stdout)}

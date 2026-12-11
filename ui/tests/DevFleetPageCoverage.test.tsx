@@ -586,7 +586,7 @@ describe('DevFleetPage pod actions', () => {
   it('spins a pod up from the row menu and confirms it came up', async () => {
     const posted: string[] = []
     installFetch(fleetOf(MAIN_ROW, readyRow()), (u, opts) => {
-      if (u.includes('/pod/up') && isPost(opts)) { posted.push(u); return res({ ok: true }) }
+      if (u.includes('/api/apps/dev-fleet/pod-up') && isPost(opts)) { posted.push(u); return res({ ok: true }) }
       return null
     })
     renderPage()
@@ -594,12 +594,12 @@ describe('DevFleetPage pod actions', () => {
     const menu = await openRowMenu()
     fireEvent.click(menu.getByText('Spin up pod'))
     await waitFor(() => expect(screen.getByText('Pod up: wt-a')).toBeInTheDocument())
-    expect(posted).toHaveLength(1)
+    expect(posted).toEqual(['/api/apps/dev-fleet/pod-up'])
   })
 
   it('reports a pod start failure with the server reason', async () => {
     installFetch(fleetOf(MAIN_ROW, readyRow()), (u, opts) => {
-      if (u.includes('/pod/up') && isPost(opts)) return res({ ok: false, error: 'port 7791 in use' })
+      if (u.includes('/api/apps/dev-fleet/pod-up') && isPost(opts)) return res({ ok: false, error: 'port 7791 in use' })
       return null
     })
     renderPage()
@@ -611,7 +611,7 @@ describe('DevFleetPage pod actions', () => {
 
   it('stops a running pod from the row menu', async () => {
     installFetch(fleetOf(MAIN_ROW, readyRow({ running: true, health: 200 })), (u, opts) => {
-      if (u.includes('/pod/down') && isPost(opts)) return res({ ok: true })
+      if (u.includes('/api/apps/dev-fleet/pod-down') && isPost(opts)) return res({ ok: true })
       return null
     })
     renderPage()
@@ -623,7 +623,7 @@ describe('DevFleetPage pod actions', () => {
 
   it('restarts a running pod from the row menu', async () => {
     installFetch(fleetOf(MAIN_ROW, readyRow({ running: true, health: 200 })), (u, opts) => {
-      if (u.includes('/pod/restart') && isPost(opts)) return res({ ok: true })
+      if (u.includes('/api/apps/dev-fleet/pod-restart') && isPost(opts)) return res({ ok: true })
       return null
     })
     renderPage()
@@ -635,7 +635,7 @@ describe('DevFleetPage pod actions', () => {
 
   it('reports a transport failure from a pod action', async () => {
     installFetch(fleetOf(MAIN_ROW, readyRow({ running: true, health: 200 })), (u, opts) => {
-      if (u.includes('/pod/down') && isPost(opts)) return Promise.reject(new Error('socket hang up'))
+      if (u.includes('/api/apps/dev-fleet/pod-down') && isPost(opts)) return Promise.reject(new Error('socket hang up'))
       return null
     })
     renderPage()

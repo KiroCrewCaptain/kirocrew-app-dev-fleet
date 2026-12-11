@@ -41,6 +41,7 @@ from . import (
     fleet_state,
     http_api,
     live,
+    pod_cli,
     pointer_broker,
     repository,
     runtime,
@@ -281,6 +282,7 @@ def main() -> int:
                 broker.release_removal_lease,
             )
         )
+        pod_cli.install_relay(broker.pod_relay)
     else:
         reason = "the Dev Fleet backend was started without KIROCREW_GATEWAY_ORIGIN"
         live.install_pointer_provider(pointer_broker.unconfigured_provider(reason))
@@ -303,6 +305,7 @@ def main() -> int:
         # and must not outlive the server it was installed for.
         live.install_pointer_provider(None)
         live.install_removal_lease_client(None)
+        pod_cli.install_relay(None)
     return 0
 
 

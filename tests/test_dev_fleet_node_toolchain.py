@@ -189,9 +189,10 @@ def test_every_async_build_env_caller_warms_first(fn):
 
 
 def test_every_pod_cli_call_warms_first():
-    """``pod_cli._spawn`` is the one way to the pod CLI (``pod down`` among it), so it
-    warms the build path before building the pod CLI's env."""
-    src = inspect.getsource(pod_cli._spawn)
+    """``pod_cli.spawn_here`` is the one way to start the pod CLI (``pod down`` among
+    it, here or in the gateway's relay), so it warms the build path before building the
+    pod CLI's env."""
+    src = inspect.getsource(pod_cli.spawn_here)
     assert src.index("_warm_build_path()") < src.index("pod_env()")
 
 

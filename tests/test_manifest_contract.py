@@ -70,6 +70,16 @@ _SKILLS_AHEAD = {"pod-e2e/SKILL.md", "pod-e2e/scripts/pod-e2e.sh"}
 #: named here and shrinks as the copy catches up or leaves.
 _TOOLS_AHEAD = {"pod_api", "pod_down", "pod_restart", "pod_up"}
 
+#: The API entries this repository declares ahead of the built-in: the fleet row's pod
+#: buttons and the backend's pod relay run in the gateway, because Kiro Crew's sandbox
+#: does not let the sandboxed backend reach the user service manager pods run under.
+_API_AHEAD = {
+    "/api/apps/dev-fleet/pod-up",
+    "/api/apps/dev-fleet/pod-restart",
+    "/api/apps/dev-fleet/pod-down",
+    "=/api/apps/dev-fleet/pod-relay",
+}
+
 
 def test_identity_and_grants_match_the_builtin():
     m, b = _manifest(), _builtin()
@@ -77,7 +87,7 @@ def test_identity_and_grants_match_the_builtin():
     assert _version(m["version"]) >= _version(b["version"])
     # Fewer API entries is no widening: the built-in still declares the two retired
     # Make live and Restart routes of its own, which this app no longer calls.
-    assert set(m["permissions"]["api"]) <= set(b["permissions"]["api"])
+    assert set(m["permissions"]["api"]) <= set(b["permissions"]["api"]) | _API_AHEAD
     assert {k: v for k, v in m["permissions"].items() if k != "api"} == {
         **{k: v for k, v in b["permissions"].items() if k != "api"},
         **_GRANTS_AHEAD,
