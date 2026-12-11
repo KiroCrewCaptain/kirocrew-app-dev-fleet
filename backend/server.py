@@ -20,7 +20,6 @@ Routes (as seen by the backend after prefix stripping by gateway):
   POST /api/pod/up   {name}
   POST /api/pod/down {name}
   POST /api/pod/restart {name}
-  POST /api/pod/token {name}
   POST /api/pod/provision {name}  -> start async build, returns {run_id}
   POST /api/rebase  {name}
   GET  /api/health            -> {"status": "ok", "start_id": ...}  (restart handshake; proxied)
@@ -236,7 +235,6 @@ def create_app() -> web.Application:
     app.router.add_post("/api/pod/up", http_api.api_dev_fleet_pod_up)
     app.router.add_post("/api/pod/down", http_api.api_dev_fleet_pod_down)
     app.router.add_post("/api/pod/restart", http_api.api_dev_fleet_pod_restart)
-    app.router.add_post("/api/pod/token", http_api.api_dev_fleet_pod_token)
     app.router.add_post("/api/pod/provision", http_api.api_dev_fleet_pod_provision)
     app.router.add_post("/api/pod/provision/dismiss", http_api.api_dev_fleet_pod_provision_dismiss)
     app.router.add_post("/api/rebase", http_api.api_dev_fleet_rebase)

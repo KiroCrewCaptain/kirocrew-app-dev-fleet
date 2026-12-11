@@ -54,7 +54,8 @@ see its branch, its disk use and a **Remove** button.
 A feature is ready to try. Choose **Provision** once to build the worktree, then
 start its pod and open it. The **⋯** menu on each row has the rest: **Rebase onto
 base branch**, **Make live** (switch your everyday Kiro Crew to this checkout) and
-**QA + video**, which asks the agent to test the pod and record a short demo.
+**QA + video**, which asks the agent to test the pod: it reads the pod's API and asks
+you to run the browser check that records a short demo.
 
 ![The actions menu of the dark-charts worktree open over the table, offering Rebase onto base branch, Make live and QA + video](docs/media/use-case-menu-light.png)
 
@@ -129,10 +130,14 @@ found** and tells you how to name one (see [Settings & data](#settings--data)).
    `release-channel-stable`, so you can start a pod on it and compare.
 
 Opening a pod and creating the release worktree call Kiro Crew's routes for this
-app. **Make live** and **Restart gateway** call Kiro Crew's own: Make live answers
-only the person who owns this machine, and Restart gateway is the same restart as
-**Settings → About → Restart gateway**. The manifest declares each of them, the same
-list the copy that comes with Kiro Crew declares.
+app, and only the person who owns this machine can open a signed-in pod. Agents
+read a pod's API through Kiro Crew's pod access for this app, which you approve
+when you install it, or once on the Apps page after an update that adds it. They
+never get a pod's sign-in token, and a change to a pod's config is yours to make
+in your terminal. **Make live** and **Restart gateway** call Kiro Crew's own: Make
+live answers only the person who owns this machine, and Restart gateway is the same
+restart as **Settings → About → Restart gateway**. The manifest declares each of
+them, the same list the copy that comes with Kiro Crew declares.
 
 ## Settings & data
 

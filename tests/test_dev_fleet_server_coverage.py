@@ -41,11 +41,13 @@ from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fix
 
 from backend import (
     fleet_state,
+    pods_seam,
     repository,
     runtime,
     worktree_ops,
     worktree_ops_pods,
 )
+from kiro_crew.apps.pods_sdk import AppPodFailed, AppPodRefused, PodSignIn
 from kiro_crew.testing.wait import async_wait_until
 
 
@@ -761,7 +763,7 @@ async def test_pod_up_json_output_is_merged(monkeypatch, allow_pod):
     run = AsyncMock(return_value=(0, json.dumps({"port": 9999, "checkout": _W}), ""))
     monkeypatch.setattr(runtime, "_run_cmd", run)
     assert await worktree_ops._pod_up("feat") == {"ok": True, "port": 9999, "checkout": _W}
-    assert run.await_args.args[0][-5:] == ["up", "feat", "--json", "--checkout", _W]
+    assert run.await_args.args[0][-6:] == ["up", "feat", "--json", "--checkout", _W, "--no-token"]
 
 
 @pytest.mark.asyncio
@@ -919,72 +921,69 @@ async def test_pod_restart_reports_the_cli_refusal(monkeypatch, allow_pod):
     assert res == {"ok": False, "error": "pod: nothing to restart"}
 
 
+class _MintSeam:
+    """A ``ctx.pods`` double whose ``mint_token`` signs in, or raises *error*."""
+
+    Refused = AppPodRefused
+    Failed = AppPodFailed
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.calls: list[tuple] = []
+
+    async def mint_token(self, name, *, expected_checkout, request):
+        self.calls.append((name, expected_checkout, request))
+        if self.error is not None:
+            raise self.error
+        return PodSignIn("SECRET", "http://127.0.0.1:9123")
+
+
 @pytest.mark.asyncio
 async def test_pod_token_refused_by_guard(monkeypatch):
+    seam = _MintSeam()
+    monkeypatch.setattr(pods_seam, "seam", lambda: seam)
     monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value="denied"))
-    assert await worktree_ops._pod_token("feat") == {"ok": False, "error": "denied"}
+    assert await worktree_ops._pod_token("feat", {}) == {"ok": False, "error": "denied"}
+    assert seam.calls == []
 
 
 @pytest.mark.asyncio
-async def test_pod_token_without_config(monkeypatch, allow_pod):
-    assert await worktree_ops._pod_token("feat") == {"ok": False, "error": "PodConfig unavailable"}
+async def test_pod_token_without_the_seam(monkeypatch, allow_pod):
+    """A gateway that offers no ``ctx.pods`` is named, and nothing is minted."""
+    monkeypatch.setattr(pods_seam, "seam", lambda: None)
+    assert await worktree_ops._pod_token("feat", {}) == {
+        "ok": False,
+        "refused": "pods_unavailable",
+        "error": "Opening a signed-in pod needs a newer Kiro Crew.",
+    }
 
 
 @pytest.mark.asyncio
-async def test_pod_token_mints_url(monkeypatch):
-    monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
-    monkeypatch.setattr(runtime, "_load_cfg", lambda: SimpleNamespace())
+async def test_pod_token_mints_url(monkeypatch, allow_pod):
+    """The seam mints for the worktree's real checkout and the request it was handed."""
+    seam = _MintSeam()
+    monkeypatch.setattr(pods_seam, "seam", lambda: seam)
     monkeypatch.setattr(
-        runtime,
-        "rt",
-        SimpleNamespace(
-            mint_token=lambda cfg, name, ttl: "SECRET",
-            derive_port=lambda cfg, name: 9123,
-        ),
-        raising=False,
+        repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
     )
-    res = await worktree_ops._pod_token("feat")
-    assert res["ok"] is True
-    assert res["url"].endswith("9123/?token=SECRET")
+    request = {"app": ""}
+    res = await worktree_ops._pod_token("feat", request)
+    assert res == {"ok": True, "token": "SECRET", "url": "http://127.0.0.1:9123/?token=SECRET"}
+    assert seam.calls == [("feat", _W, request)]
 
 
 @pytest.mark.asyncio
-async def test_pod_token_reports_mint_failure(monkeypatch):
-    monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
-    monkeypatch.setattr(runtime, "_load_cfg", lambda: SimpleNamespace())
-
-    def _boom(cfg, name, ttl):
-        raise RuntimeError("keyring locked")
-
-    monkeypatch.setattr(runtime, "rt", SimpleNamespace(mint_token=_boom), raising=False)
-    assert await worktree_ops._pod_token("feat") == {"ok": False, "error": "keyring locked"}
-
-
-def test_a_failed_pod_token_audit_names_the_error_class(monkeypatch, caplog):
-    """The audit row is best effort, so its failure is logged, and the log names the
-    class: an error whose message is empty would otherwise leave only a colon."""
-
-    class _Unproven(Exception):
-        pass
-
-    def _mutex(_cfg, _name):
-        raise OSError("pods dir gone")
-
-    class _Audit:
-        def record(self, *_a, **_kw):
-            raise KeyError()
-
+async def test_pod_token_reports_mint_failure(monkeypatch, allow_pod):
+    seam = _MintSeam(AppPodFailed("keyring locked"))
+    monkeypatch.setattr(pods_seam, "seam", lambda: seam)
     monkeypatch.setattr(
-        runtime,
-        "rt",
-        SimpleNamespace(pod_name_mutex=_mutex, PodOwnershipUnproven=_Unproven),
-        raising=False,
+        repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
     )
-    monkeypatch.setattr(runtime, "_audit", lambda: _Audit())
-    with caplog.at_level("WARNING", logger=runtime.logger.name):
-        got = worktree_ops_pods._mint_pod_token_locked(SimpleNamespace(), "feat", "/x")
-    assert got["code"] == "pod_token_mint_failed"
-    assert "SEL audit failed for pod.token: KeyError: " in caplog.text
+    assert await worktree_ops._pod_token("feat", {}) == {
+        "ok": False,
+        "refused": "pod_failed",
+        "error": "The pod call did not complete. (keyring locked)",
+    }
 
 
 @pytest.mark.asyncio

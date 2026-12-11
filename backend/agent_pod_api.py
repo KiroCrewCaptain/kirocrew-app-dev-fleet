@@ -7,8 +7,7 @@ therefore cannot ``connect(2)`` the systemd user-bus socket, and every pod verb
 needs that bus: ``kirocrew pod up`` runs ``systemctl --user daemon-reload`` plus
 ``start``, which fails with a bare ``Permission denied``. Pod-based testing is
 the QA loop for Kiro Crew development, so losing it from agent sessions means a
-human has to boot each pod by hand and paste a ``{base_url, token}`` handle into
-the session.
+human has to boot each pod by hand and paste its ``base_url`` into the session.
 
 The gateway process has no such wall: it is the process the sandbox launcher is a
 CHILD of, so it holds the host namespace and the host bus. These routes are the
@@ -47,17 +46,22 @@ app is known to be on, so without that wrapper an app the operator never turned 
 would still be callable. Each handler additionally re-asserts that the caller is a
 local process holding the internal secret (:func:`_machine_only`).
 
-There is deliberately NO per-operator opt-in on top of that, and no per-call
-approval. A pod runs the code in a git worktree an agent can write, started by the
-user systemd manager, so it executes outside the agent's sandbox -- but that
-reachability is Kiro Crew's DOCUMENTED posture, not something this module invents:
+Reading a pod's API is a capability of its own: ``permissions.pods`` in ``app.json``,
+which the owner approves at install and which an update that adds it holds until they
+approve it once. The gateway's ``ctx.pods`` seam checks that approval and the enable
+on every call, sends only ``GET`` and ``HEAD``, and refuses a route that mints or
+returns a credential (:func:`pod_api_response`). No pod start hands the agent a
+token: the owner opens a signed-in pod from its Dev Fleet card, and a write to a pod
+is the owner's own ``kirocrew pod api --allow-write``.
+
+A pod runs the code in a git worktree an agent can write, started by the user systemd
+manager, so it executes outside the agent's sandbox -- that reachability is Kiro
+Crew's DOCUMENTED posture, not something this module invents:
 ``docs/system-specs/modules/security.md``, under "Scoped user-bus locator forward",
 records that sandboxed agent shells legitimately run ``systemctl --user`` and the
 ``kirocrew pod`` CLI, and names the residual in the same paragraph. The builtin
-``pod-e2e`` skill has always instructed agents to boot pods. An extra gate here
-would not close that residual; it would only stop the agent-driven QA loop this
-module exists to restore, while leaving every other path to the same reachability
-open. Agent pod control is an intended capability, so it is not gated.
+``pod-e2e`` skill has always instructed agents to boot pods, so starting and stopping
+one is not gated further.
 """
 
 from __future__ import annotations
@@ -70,6 +74,7 @@ from typing import Any
 
 from aiohttp import web
 
+from . import pods_seam
 from ._host import IS_WINDOWS, audit, host_exec_granted, is_local_internal_caller
 
 # Bound on a pod name accepted from a caller. `rt.validate_name` is the real
@@ -348,12 +353,10 @@ def _repo_refusal(payload: dict[str, Any]) -> web.Response | None:
 async def handle_pod_up(request: web.Request) -> web.Response:
     """POST /api/apps/dev-fleet/pod/up -- boot a pod, answer with its handle.
 
-    The response carries the ``base_url`` and ``token`` the CLI's ``--json`` prints,
-    which is the whole point: minting happens here, in the gateway, from the pod's
-    own ``.local_secret``. The agent receives a credential scoped to that pod and
-    never touches the secret that produced it. The response also carries
-    ``link_ttl_secs`` and ``session_ttl_secs``: how long the raw token is accepted,
-    and how long the session it opens lasts.
+    The response carries the ``base_url``, ``port`` and ``checkout`` the CLI's
+    ``--json`` prints, and no token: every boot passes ``--no-token``. The agent reads
+    the pod's API with ``pod_api``, and the owner opens a signed-in pod from its Dev
+    Fleet card.
 
     Provisioning is deliberately NOT part of this call. A cold venv plus an SPA
     build is minutes of work, and holding one request -- and one MCP tool call --
@@ -409,7 +412,7 @@ async def handle_pod_restart(request: web.Request) -> web.Response:
 
     The agent's way to apply a new ``memory`` / ``cpu`` ceiling, or to revive a
     crashed pod, without the ``pod_down`` that deletes sessions, config, apps and
-    models. Answers with the same handle as ``pod/up``, token minted here.
+    models. Answers with the same handle as ``pod/up``, with no token in it.
     """
     body, err = await _body(request)
     if err is not None:
@@ -534,9 +537,8 @@ async def pod_list_response() -> web.Response:
     return web.json_response(result)
 
 
-#: Longest request body ``pod_api`` forwards. A test request is small; the bound
-#: only stops an unbounded string reaching the pod.
-_MAX_POD_API_DATA = 256 * 1024
+#: Longest method name ``pod_api`` accepts; the seam sends only ``GET`` and ``HEAD``.
+_MAX_POD_API_METHOD = 16
 
 #: Longest request path ``pod_api`` accepts.
 _MAX_POD_API_PATH = 2048
@@ -549,78 +551,47 @@ def _pod_api_refusal(code: str, error: str) -> web.Response:
 async def pod_api_response(body: dict[str, Any]) -> web.Response:
     """What a ``pod_api`` call answers for *body*, past its caller and enablement gates.
 
-    The request is ``rt.pod_api``'s: the token is minted in this process and spent
-    on one request over the pod's own socket, and the reply is the status and the
-    scrubbed body. A method other than GET/HEAD needs ``allow_write``, and every
-    call is audited.
-
-    This is not a security boundary, so it refuses no route: ``pod_up`` hands the
-    agent a token for the same pod, which reaches every route. The boundary is
-    the operator turning Dev Fleet on (``app.json``'s description says what that
-    grants).
+    One read through the gateway's ``ctx.pods.api`` (``worktree_ops._pod_api``): the
+    gateway mints the pod's credential, spends it on that one request and scrubs it
+    from the answer, so the agent never holds it. The seam sends only ``GET`` and
+    ``HEAD``, refuses a route that mints or returns a credential or that only the
+    pod's owner may read, and writes one Security Event Log row per call. Its refusal
+    is answered as ``pod_api_<code>``, with the status :mod:`pods_seam` gives it, and a
+    call that did not complete as ``pod_api_failed``.
     """
-    from kiro_crew.pod import runtime as rt
-
     name, err = _clean_name(body.get("worktree"))
     if err is not None:
         return err
     method = body.get("method")
-    if not isinstance(method, str) or method.upper() not in rt.API_METHODS:
-        return _pod_api_refusal(
-            "invalid_method", f"'method' must be one of: {', '.join(rt.API_METHODS)}"
-        )
-    method = method.upper()
-    raw_path = body.get("path")
-    if not isinstance(raw_path, str) or not raw_path.strip() or len(raw_path) > _MAX_POD_API_PATH:
+    if not isinstance(method, str) or not method or len(method) > _MAX_POD_API_METHOD:
+        return _pod_api_refusal("invalid_method", "'method' must be GET or HEAD")
+    path = body.get("path")
+    if not isinstance(path, str) or not path.strip() or len(path) > _MAX_POD_API_PATH:
         return _pod_api_refusal(
             "invalid_path", f"'path' must be a non-empty string of at most {_MAX_POD_API_PATH}"
         )
-    data = body.get("data", "")
-    if data is None:
-        data = ""
-    if not isinstance(data, str) or len(data) > _MAX_POD_API_DATA:
-        return _pod_api_refusal(
-            "invalid_data", f"'data' must be a string of at most {_MAX_POD_API_DATA} characters"
-        )
-    allow_write = body.get("allow_write") is True
-    try:
-        path = rt.api_path(raw_path)
-    except rt.PodError as exc:
-        return _pod_api_refusal("invalid_path", str(exc))
-    target = f"name={name} method={method} path={path.split('?', 1)[0][:200]}"
-    if method not in rt.API_READ_METHODS and not allow_write:
-        _audit("pod_api", target, "denied", error="write without allow_write")
-        return web.json_response(
-            {
-                "ok": False,
-                "code": "pod_api_write_not_allowed",
-                "error": (
-                    f"pod_api sends only {', '.join(rt.API_READ_METHODS)} unless "
-                    "allow_write is true; retry with allow_write: true to send "
-                    f"{method}"
-                ),
-            },
-            status=403,
-        )
-    result = await _run_op(
-        functools.partial(_ops()._pod_api, name, method, path, data, allow_write=allow_write)
-    )
+    result = await _run_op(functools.partial(_ops()._pod_api, name, method, path))
     refusal = _repo_refusal(result)
     if refusal is not None:
         return refusal
-    status = result.get("status")
-    _audit(
-        "pod_api",
-        f"{target} status={status}" + ("" if method in rt.API_READ_METHODS else " write=1"),
-        "granted" if result.get("ok") else "failed",
-        error=str(result.get("error") or ""),
-    )
     if not result.get("ok"):
+        code = result.get("refused")
+        if isinstance(code, str) and code != pods_seam.POD_FAILED:
+            return web.json_response(
+                {"ok": False, "code": f"pod_api_{code}", "error": _error_text(result)},
+                status=pods_seam.status(code),
+            )
         return web.json_response(
             {"ok": False, "code": "pod_api_failed", "error": _error_text(result)}, status=409
         )
     return web.json_response(
-        {"ok": True, "status": status, "method": method, "path": path, "body": result["body"]}
+        {
+            "ok": True,
+            "status": result.get("status"),
+            "method": method,
+            "path": path,
+            "body": result.get("body", ""),
+        }
     )
 
 

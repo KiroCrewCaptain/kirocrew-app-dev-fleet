@@ -125,6 +125,7 @@ def test_every_sdk_name_is_published_at_the_required_level():
         *_host.SDK_KEYWORD_LEVELS.values(),
         *_host.CLI_LEVELS.values(),
         *_host.ROUTE_LEVELS.values(),
+        *_host.SEAM_LEVELS.values(),
     ]
     assert max(published + stated) == _host.REQUIRED_SDK_LEVEL
     assert backend_sdk.SDK_LEVEL >= _host.REQUIRED_SDK_LEVEL
@@ -405,6 +406,21 @@ def test_seam_reads_the_bound_context_at_its_level(monkeypatch):
 
     _host.bind(_Raising())
     assert _host.seam("broken") is None
+
+
+def test_the_pods_seam_is_read_at_its_level(monkeypatch, gateway_ctx):
+    """``ctx.pods`` is the bound context's own at level 79, and nothing below it."""
+    assert _host.SEAM_LEVELS["pods"] == 79
+    assert gateway_ctx.pods is not None, "the manifest declares permissions.pods"
+    assert _host.pods() is gateway_ctx.pods
+
+    offered = object()
+    monkeypatch.setattr(_host, "_ctx", _own(sdk_level=78, pods=offered))
+    assert _host.pods() is None, "a gateway below level 79 offers no pod seam"
+    monkeypatch.setattr(_host, "_ctx", _own(sdk_level=79, pods=offered))
+    assert _host.pods() is offered
+    monkeypatch.setattr(_host, "_ctx", None)
+    assert _host.pods() is None, "the spawned backend has no context bound"
 
 
 @pytest.mark.parametrize(

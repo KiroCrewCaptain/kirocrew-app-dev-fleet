@@ -40,9 +40,11 @@ from typing import Any, AsyncIterator
 SDK = "kiro_crew.apps.backend_sdk"
 
 #: The App Kit seam level that publishes every name in :data:`SDK_NAMES`, every
-#: keyword in :data:`SDK_KEYWORD_LEVELS`, every pod CLI form in :data:`CLI_LEVELS` and
-#: every route field in :data:`ROUTE_LEVELS`. The newest is the ``service`` object of
-#: ``GET /api/gateway/live-target`` (78); below it the route's strict git runner
+#: keyword in :data:`SDK_KEYWORD_LEVELS`, every pod CLI form in :data:`CLI_LEVELS`,
+#: every route field in :data:`ROUTE_LEVELS` and every context seam in
+#: :data:`SEAM_LEVELS`. The newest is ``ctx.pods`` (79), the gateway's reads of a
+#: pinned pod and the owner's sign-in mint; below it the ``service`` object of
+#: ``GET /api/gateway/live-target`` (78), the route's strict git runner
 #: ``run_git_isolated`` (77), ``pod down --json --expect-checkout
 #: --expect-missing`` and ``pod ls --json --usage`` (76), ``pod ls --json --orphans`` and
 #: ``pod up --checkout`` (73), the install's own package folder and frontend build argv
@@ -58,7 +60,7 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: tier lookups (22), the no-reparse open (21), the fixed-folder git lookup
 #: (``trusted_git_bin``, 18), the git hook-name scans and their refusal (17), and the rest
 #: of the SDK, the sandbox preparation among it (7).
-REQUIRED_SDK_LEVEL = 78
+REQUIRED_SDK_LEVEL = 79
 
 #: Keywords this app passes that the SDK published after the name they belong to, with
 #: the level of each. The SDK's own ``_KEYWORD_LEVELS`` leaves out ``git`` (every tree
@@ -195,6 +197,7 @@ SEAM_LEVELS: dict[str, int] = {
     "checkout_start_reservation": 57,
     "data_home": 26,
     "sealed_record": 54,
+    "pods": 79,
 }
 
 _ctx: Any = None
@@ -424,3 +427,14 @@ def write_record(record: dict[str, Any]) -> None:
     if not callable(write):
         raise PermissionError("only the gateway writes this app's sealed record")
     write(record)
+
+
+def pods() -> Any | None:
+    """``ctx.pods``: the gateway's reads of a pinned pod and the owner's sign-in mint.
+
+    ``None`` with no context bound (the spawned backend), on a gateway below level 79,
+    or when the manifest does not declare ``permissions.pods``. The seam checks the
+    declaration, the owner's approval and the enable on every call, and raises its
+    ``Refused`` or ``Failed`` class (``pods_seam`` reads them).
+    """
+    return seam("pods", level=SEAM_LEVELS["pods"])

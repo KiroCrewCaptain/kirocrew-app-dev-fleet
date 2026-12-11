@@ -14,7 +14,8 @@ Routes, both under ``/api/apps/dev-fleet/`` (the in-gateway namespace; the sandb
 backend is reverse-proxied at ``/apps/dev-fleet/api/``):
 
 ``POST pod-token``
-    Mint a pod's 2h dashboard token for the fleet's Open button. The pod certifies
+    Mint a pod's 2h dashboard token for the fleet's Open button, through the
+    gateway's ``ctx.pods.mint_token``, for the machine owner alone. The pod certifies
     only a caller in the gateway's own namespaces, so a mint from the sandboxed
     backend is always refused (``member_owner_token_refused``).
 ``POST create-release-worktree``
@@ -40,7 +41,7 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
-from . import pod_trust, repository, runtime
+from . import pod_trust, pods_seam, repository, runtime
 from ._host import audit, is_enabled, require_owner
 from .request_body import read_bounded_json
 
@@ -148,15 +149,19 @@ _MAX_POD_NAME_LEN = 200
 async def handle_pod_token(request: web.Request) -> web.Response:
     """POST /api/apps/dev-fleet/pod-token — body ``{name}``; answers ``{ok, token, url}``.
 
-    Mints a pod's 2h dashboard token for the fleet row's Open button. It runs here
-    because the pod's ``/api/token/local`` certifies only a caller sharing the pod
-    gateway's user + mount namespaces, and the sandboxed backend does not, so a mint
-    from there is always refused (``member_owner_token_refused``).
+    Mints a pod's 2h dashboard token for the fleet row's Open button, through
+    ``ctx.pods.mint_token`` (``worktree_ops._pod_token``). It runs here because the
+    pod's ``/api/token/local`` certifies only a caller sharing the pod gateway's user +
+    mount namespaces, and the sandboxed backend does not, so a mint from there is
+    always refused (``member_owner_token_refused``).
 
     OWNER-ONLY and refused for every app principal, Dev Fleet's own included: that
     token is readable by every build child in the backend's namespace, and a pod
     runs outside the sandbox, so a backend-token mint would hand a build child a
-    credential for code it cannot otherwise reach.
+    credential for code it cannot otherwise reach. The seam gates the request again
+    and mints for the machine owner alone, so a Shared Crew member who is not the host
+    owner is refused too. A refusal of the seam answers with the status
+    :mod:`pods_seam` gives its code.
     """
     body, err = await read_bounded_json(request)
     if err is not None:
@@ -182,7 +187,7 @@ async def handle_pod_token(request: web.Request) -> web.Response:
     from . import worktree_ops
 
     try:
-        result = await worktree_ops._pod_token(name)
+        result = await worktree_ops._pod_token(name, request)
     except repository.RepoUnavailable as exc:
         return web.json_response(
             {
@@ -194,6 +199,12 @@ async def handle_pod_token(request: web.Request) -> web.Response:
         )
     # ``_audit`` records the outcome and the redacted error only, never the token.
     _audit("dev_fleet_pod_token", result, target=name)
+    code = result.get("refused")
+    if not result.get("ok") and isinstance(code, str):
+        return web.json_response(
+            {"ok": False, "code": code, "error": str(result.get("error") or "")},
+            status=pods_seam.status(code),
+        )
     return web.json_response(result)
 
 

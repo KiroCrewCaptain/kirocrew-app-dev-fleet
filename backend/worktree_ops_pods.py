@@ -1,8 +1,10 @@
 """Pod actions for one Dev Fleet worktree, and the per-worktree mutation lock.
 
-Start, stop, restart, token, logs, status and provisioning of the pod a worktree runs
-as -- the actions that reach a pod run behind the pin guard that refuses a pod pinned
-to another checkout -- and the host-wide pod listing. ``_wt_lock`` is the lock a pod
+Start, stop, restart, the owner's sign-in token, API reads, logs, status and
+provisioning of the pod a worktree runs as -- the actions that reach a pod run behind
+the pin guard that refuses a pod pinned to another checkout -- and the host-wide pod
+listing. The token and the reads go through the gateway's ``ctx.pods`` seam
+(``pods_seam``), so no pod credential is held here. ``_wt_lock`` is the lock a pod
 start, a removal and a rebase each take for their worktree; it lives here, in the
 lowest layer that takes it. Reached through ``worktree_ops``, its facade.
 """
@@ -10,24 +12,22 @@ lowest layer that takes it. Reached through ``worktree_ops``, its facade.
 from __future__ import annotations
 
 import asyncio
-import base64
-import functools
 import json
-import os
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import Any
 
-from . import fleet_state, live, pod_cli, pod_trust, repository, runtime
+from . import fleet_state, live, pod_cli, pod_trust, pods_seam, repository, runtime
 from ._host import IS_WINDOWS, read_bytes_nofollow, sandboxed_argv_async
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
-from ._vendored import SYSTEMCTL_STOP_WAIT_SECS
+from ._vendored import POD_HOLD_BUDGET_SECS, SYSTEMCTL_STOP_WAIT_SECS
 from .pod_cli import pod_env as _pod_env
 
-#: How long ``kirocrew pod down`` may run: the ``systemctl stop`` wait, plus the
-#: unit refresh and state queries before it, the cgroup drain after it, and the
-#: CLI's own start. Shorter than that, a pod still stopping is reported as failed.
-_POD_DOWN_TIMEOUT_SECS = SYSTEMCTL_STOP_WAIT_SECS + 45
+#: How long ``kirocrew pod down`` may run: the wait for the pod's lock while a
+#: ``ctx.pods`` read or mint holds it, the ``systemctl stop`` wait, plus the unit
+#: refresh and state queries before it, the cgroup drain after it, and the CLI's own
+#: start. Shorter than that, a pod still stopping is reported as failed.
+_POD_DOWN_TIMEOUT_SECS = POD_HOLD_BUDGET_SECS + SYSTEMCTL_STOP_WAIT_SECS + 45
 
 
 def _read_pin_strict(cfg: Any, name: str) -> tuple[bool, str | None]:
@@ -138,96 +138,6 @@ async def _pod_checkout_guard(name: str) -> str | None:
     return None
 
 
-def _is_number(value: object) -> TypeGuard[int | float]:
-    """True for an int or a float claim; a bool (an int subclass) is not a number here."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def _token_windows(token: str) -> dict[str, int]:
-    """How long a pod token's link and the session it opens last, in seconds.
-
-    A pod token carries two limits: ``exp``, the link window inside which the raw
-    token is accepted, and ``session_exp``, the lifetime of the session cookie the
-    first request that carries it is given. They differ by design (minutes versus
-    hours), so a caller that is told only one of them is told the wrong thing
-    about the other.
-
-    The claims are read WITHOUT verifying the signature: the token is signed with
-    the pod's own secret, which this gateway never holds. That is sound because the
-    numbers are display-only -- they tell the agent when to use the token, and the
-    pod enforces the real limits whatever is reported here. Anything malformed
-    yields an empty dict, so the caller reports no window rather than a wrong one.
-    """
-    try:
-        encoded = token.split(".", 1)[0]
-        data = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
-    except (ValueError, TypeError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    iat, exp, session_exp = data.get("iat"), data.get("exp"), data.get("session_exp")
-    if not (_is_number(iat) and _is_number(exp) and _is_number(session_exp)):
-        return {}
-    try:
-        link_secs = round(exp - iat)
-        session_secs = round(session_exp - iat)
-    except (ValueError, OverflowError):
-        return {}
-    if link_secs <= 0 or session_secs <= 0:
-        return {}
-    return {"link_ttl_secs": link_secs, "session_ttl_secs": session_secs}
-
-
-def _mint_pod_token_locked(cfg, name: str, expected_checkout: str) -> dict:
-    """Revalidate the boot's checkout and mint under one pod-name lock off-loop."""
-    outcome, audit_error = "failure", "mint failed"
-    resources = f"name={name} ttl=2h"
-    try:
-        with runtime.rt.pod_name_mutex(cfg, name):
-            env_exists, pinned = _read_pin_strict(cfg, name)
-            if not env_exists or not pinned:
-                error = f"pod {name!r} has no verifiable checkout pin — token withheld"
-            elif Path(pinned).resolve() != Path(expected_checkout).resolve():
-                error = f"pod {name!r} is pinned to a different checkout — token withheld"
-            else:
-                error = ""
-            if error:
-                outcome, audit_error = "denied", "checkout pin mismatch; credential withheld"
-                return {"ok": False, "code": "pod_checkout_mismatch", "error": error}
-            port = runtime.rt.derive_port(cfg, name)
-            resources = f"name={name} port={port} ttl=2h"
-            token = runtime.rt.mint_token(cfg, name, "2h")
-            outcome, audit_error = "allowed", ""
-            return {"ok": True, "token": token}
-    except runtime.rt.PodOwnershipUnproven as exc:
-        outcome, audit_error = "denied", "ownership unprovable; credential withheld"
-        return {
-            "ok": True,
-            "token": "",
-            "warning": f"pod is up but token withheld: {runtime._redact(str(exc))}",
-        }
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "ok": False,
-            "code": "pod_token_mint_failed",
-            "error": f"pod is up but token mint failed: {runtime._redact(str(exc))}",
-        }
-    finally:
-        try:
-            runtime._audit().record(
-                "pod.token",
-                outcome,
-                resources=resources,
-                error=audit_error,
-            )
-        except Exception as exc:  # noqa: BLE001
-            runtime.logger.warning(
-                "SEL audit failed for pod.token: %s: %s",
-                type(exc).__name__,
-                runtime._redact(str(exc)),
-            )
-
-
 #: What a pod start answers while its worktree is being removed or rebased.
 _POD_START_REFUSAL = (
     "refusing: this worktree is being removed or rebased -- start its pod once that finishes"
@@ -297,27 +207,17 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
     # Resolve the node toolchain off the loop before building the pod env:
     # `pod up` runs the provision chain (npm ci + vite) when asked to.
     await runtime._warm_build_path()
-    cfg = runtime._load_cfg()
     target, ferr = await repository._find_worktree(name)
     if target is None:
         return {"ok": False, "error": ferr or f"unknown worktree: {name!r}"}
-    expected_checkout = target["path"]
     # `pod up --checkout` pins and boots this path under the lock; the handle names it back.
-    checkout = await asyncio.to_thread(os.path.realpath, expected_checkout)
+    checkout = await pods_seam.checkout(target["path"])
     cmd = runtime._find_cli() + ["pod", verb, name, "--json", *(extra or [])]
-    if verb == "up":
-        cmd += ["--checkout", checkout]
-    # A sandboxed child has its own user namespace, which the pod refuses to
-    # certify as the local owner. Let the gateway mint only when it has config;
-    # otherwise the CLI owns the whole operation (including Windows pods).
-    # The Dev Fleet BACKEND is itself sandboxed, so a mint from there is refused
-    # the same way: when the dashboard's Up/Restart buttons run this in the
-    # backend, boot with --no-token and leave the token to the gateway's
-    # owner-only POST /api/apps/dev-fleet/pod-token (the Open button).
-    mint_here = not live.running_in_backend()
+    # Every boot mints nothing: the handle an agent gets carries no credential, and the
+    # owner's sign-in is the Open button's (``_pod_token``, through ``ctx.pods``).
     # `pod restart` never mints, so it takes no --no-token.
-    if cfg is not None and verb == "up":
-        cmd.append("--no-token")
+    if verb == "up":
+        cmd += ["--checkout", checkout, "--no-token"]
     rc, stdout, stderr = await runtime._run_cmd(
         cmd, cwd=repository._repo(), env=_pod_env(), timeout=180
     )
@@ -348,19 +248,8 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
             }
         if name not in active:
             return {"ok": False, "error": "pod not active after start"}
-    # Use the same config that selects --no-token, so boot and mint cannot
-    # disagree about which process supplies the credential.
-    if cfg is not None and mint_here:
-        minted = await asyncio.get_running_loop().run_in_executor(
-            blocking_executor(), _mint_pod_token_locked, cfg, name, expected_checkout
-        )
-        if not minted["ok"]:
-            return minted
-        handle.update(minted)
-    # Both mint paths (the gateway's and the CLI's own) hand back the same token
-    # shape, so the windows are read from whichever token the handle carries.
-    if isinstance(handle.get("token"), str) and handle["token"]:
-        handle.update(_token_windows(handle["token"]))
+    # A CLI that still printed a token key (empty under --no-token) hands on nothing.
+    handle.pop("token", None)
     handle["ok"] = True
     return handle
 
@@ -463,8 +352,8 @@ async def _pod_restart(name: str, memory: str = "", cpu: str = "") -> dict:
 
     The pod's sessions, config, installed apps and downloaded models survive, and
     a new *memory* / *cpu* ceiling takes effect. Reclaiming the home is
-    ``pod down``'s job alone. Same lock, reservation and gateway-side mint as
-    :func:`_pod_up`, so the caller gets the same handle shape back.
+    ``pod down``'s job alone. Same lock and reservation as :func:`_pod_up`, so the
+    caller gets the same handle shape back, with no token in it.
 
     On Windows ``pod restart`` refuses (a Windows pod cannot start again over the
     state its stop keeps), so there the button keeps its down-then-up behaviour
@@ -483,99 +372,64 @@ async def _pod_restart(name: str, memory: str = "", cpu: str = "") -> dict:
     return await _pod_start(name, "restart", _limit_argv(memory, cpu))
 
 
-async def _pod_token(name: str) -> dict:
-    if live.running_in_backend():
-        # The pod's /api/token/local refuses a caller outside the gateway's
-        # namespaces (member_owner_token_refused), and this backend is sandboxed.
-        return {
-            "ok": False,
-            "code": "wrong_process",
-            "error": (
-                "the pod token must be minted in the gateway process (POST "
-                "/api/apps/dev-fleet/pod-token), not in the Dev Fleet backend"
-            ),
-        }
-    guard = await _pod_checkout_guard(name)
-    if guard:
-        return {"ok": False, "error": guard}
-    cfg = runtime._load_cfg()
-    if cfg is None:
-        return {"ok": False, "error": "PodConfig unavailable"}
-    try:
-        loop = asyncio.get_running_loop()
-        token = await loop.run_in_executor(
-            blocking_executor(), runtime.rt.mint_token, cfg, name, "2h"
-        )
-        port = await loop.run_in_executor(blocking_executor(), runtime.rt.derive_port, cfg, name)
-        return {"ok": True, "token": token, "url": f"http://127.0.0.1:{port}/?token={token}"}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": str(exc)}
-
-
-async def _pod_api(
-    name: str, method: str, path: str, data: str = "", *, allow_write: bool = False
-) -> dict:
-    """One authenticated request to the pod, as ``kirocrew pod api`` makes it.
-
-    The token is minted here, in the gateway, and spent on that one request over
-    the pod's private socket (``rt.pod_api``); the answer is the status and the
-    body with every form of the token scrubbed out, so the caller never holds it.
-    A method other than GET/HEAD is refused unless *allow_write* is set, the CLI's
-    own rule. Like :func:`_pod_token`, only the gateway can mint.
-    """
-    if live.running_in_backend():
-        return {
-            "ok": False,
-            "code": "wrong_process",
-            "error": "pod api must run in the gateway process, not in the Dev Fleet backend",
-        }
-    guard = await _pod_checkout_guard(name)
-    if guard:
-        return {"ok": False, "error": guard}
-    cfg = runtime._load_cfg()
-    if cfg is None:
-        return {"ok": False, "error": "PodConfig unavailable"}
+async def _pinned_checkout(name: str) -> tuple[str, str]:
+    """``(checkout, "")`` for the worktree *name*, or ``("", why)`` when there is none."""
     target, ferr = await repository._find_worktree(name)
     if target is None:
-        return {"ok": False, "error": ferr or f"unknown worktree: {name!r}"}
-    return await asyncio.get_running_loop().run_in_executor(
-        blocking_executor(),
-        functools.partial(
-            _pod_api_locked, cfg, name, target["path"], method, path, data, allow_write
-        ),
-    )
+        return "", ferr or f"unknown worktree: {name!r}"
+    return await pods_seam.checkout(target["path"]), ""
 
 
-def _pod_api_locked(
-    cfg: Any,
-    name: str,
-    expected_checkout: str,
-    method: str,
-    path: str,
-    data: str,
-    allow_write: bool,
-) -> dict:
-    """Revalidate the pod's checkout pin and send the request under one name lock.
+async def _pod_token(name: str, request: Any) -> dict:
+    """The owner's sign-in link for worktree *name*'s pod: ``{ok, token, url}``.
 
-    The guard above ran before this, so a pod taken down and brought up again from
-    another checkout under the same name in between would otherwise answer. Held
-    across the mint and the send, as :func:`_mint_pod_token_locked` holds it.
+    Minted by ``ctx.pods.mint_token`` for the owner's own dashboard *request*, which
+    the seam passes through the owner gate and then admits for the machine owner alone,
+    so an app token and a Shared Crew member are each refused. The seam compares the
+    pod's pin with this worktree's checkout under the pod's lock, in the hold the mint
+    runs in; the guard before it gives the same refusals the other pod verbs give.
     """
+    pods = pods_seam.seam()
+    if pods is None:
+        return {
+            "ok": False,
+            "refused": pods_seam.UNAVAILABLE,
+            "error": pods_seam.SIGN_IN_UNAVAILABLE,
+        }
+    guard = await _pod_checkout_guard(name)
+    if guard:
+        return {"ok": False, "error": guard}
+    checkout, error = await _pinned_checkout(name)
+    if error:
+        return {"ok": False, "error": error}
     try:
-        with runtime.rt.pod_name_mutex(cfg, name):
-            env_exists, pinned = _read_pin_strict(cfg, name)
-            if not env_exists or not pinned:
-                return {"ok": False, "error": f"pod {name!r} has no verifiable checkout pin"}
-            if Path(pinned).resolve() != Path(expected_checkout).resolve():
-                return {"ok": False, "error": f"pod {name!r} is pinned to a different checkout"}
-            status, body = runtime.rt.pod_api(
-                cfg, name, method, path, data=data, allow_write=allow_write
-            )
-    except runtime.rt.PodError as exc:
-        return {"ok": False, "error": runtime._redact(str(exc))}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": f"pod api failed ({type(exc).__name__})"}
-    return {"ok": True, "status": status, "body": body}
+        signed = await pods.mint_token(name, expected_checkout=checkout, request=request)
+    except (pods.Refused, pods.Failed) as exc:
+        return pods_seam.failure(exc)
+    return {"ok": True, "token": signed.token, "url": f"{signed.base_url}/?token={signed.token}"}
+
+
+async def _pod_api(name: str, method: str, path: str) -> dict:
+    """One read of worktree *name*'s pod API, through ``ctx.pods.api``.
+
+    The gateway mints the pod's credential, spends it on this one request and drops
+    it, and scrubs it from the answer, so nothing here holds it. Only ``GET`` and
+    ``HEAD`` are sent; a route that mints or returns a credential, or a read only the
+    pod's owner may make, is refused with nothing sent. The pod must be pinned to this
+    worktree's checkout, compared under the pod's lock. The seam writes the call's one
+    Security Event Log row.
+    """
+    pods = pods_seam.seam()
+    if pods is None:
+        return {"ok": False, "refused": pods_seam.UNAVAILABLE, "error": pods_seam.READ_UNAVAILABLE}
+    checkout, error = await _pinned_checkout(name)
+    if error:
+        return {"ok": False, "error": error}
+    try:
+        answer = await pods.api(name, method, path, expected_checkout=checkout)
+    except (pods.Refused, pods.Failed) as exc:
+        return pods_seam.failure(exc)
+    return {"ok": True, "status": answer.status, "body": answer.body}
 
 
 async def _pod_logs(name: str, n: int = 120) -> dict:

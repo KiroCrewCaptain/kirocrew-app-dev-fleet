@@ -1083,7 +1083,6 @@ def test_audited_decorator_applied_to_mutations():
         "api_dev_fleet_pod_up",
         "api_dev_fleet_pod_down",
         "api_dev_fleet_pod_restart",
-        "api_dev_fleet_pod_token",
         "api_dev_fleet_pod_provision",
         "api_dev_fleet_pod_provision_dismiss",
         "api_dev_fleet_rebase",

@@ -20,6 +20,7 @@ from pathlib import Path
 
 __all__ = [
     "GRANTS_LEAF",
+    "POD_HOLD_BUDGET_SECS",
     "POD_NAME_RE",
     "SYSTEMCTL_STOP_WAIT_SECS",
     "env_key_allowed",
@@ -28,13 +29,17 @@ __all__ = [
 ]
 
 # ---------------------------------------------------------------------------
-# Pods: ``kiro_crew.pod.config`` and ``kiro_crew.pod.runtime``
+# Pods: ``kiro_crew.pod.config``, ``kiro_crew.pod.runtime`` and ``kiro_crew.apps.pods_sdk``
 # ---------------------------------------------------------------------------
 
 #: How long ``systemctl --user stop`` is waited on: twice the pod unit's
 #: ``TimeoutStopSec`` (a 20-second gateway shutdown budget), for the SIGTERM and the
 #: SIGKILL after it, plus a 5-second margin.
 SYSTEMCTL_STOP_WAIT_SECS = 2 * 20 + 5
+
+#: The longest one ``ctx.pods`` call holds a pod's lock (``pods_sdk.HOLD_BUDGET_SECS``):
+#: a ``pod down`` that queues behind a read or the Open mint waits this long first.
+POD_HOLD_BUDGET_SECS = 60.0
 
 #: Every name the pod CLI's ``validate_name`` takes. ``pod up`` refuses others: no pod has one.
 POD_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,60}\Z")

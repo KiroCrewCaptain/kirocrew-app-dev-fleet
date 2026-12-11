@@ -404,7 +404,6 @@ async def test_pod_name_action_rejects_ambiguous_basename(monkeypatch):
         ("api_dev_fleet_pod_up", "_pod_up"),
         ("api_dev_fleet_pod_down", "_pod_down"),
         ("api_dev_fleet_pod_restart", "_pod_restart"),
-        ("api_dev_fleet_pod_token", "_pod_token"),
         ("api_dev_fleet_pod_provision", "_pod_provision"),
         ("api_dev_fleet_rebase", "_rebase"),
     ],

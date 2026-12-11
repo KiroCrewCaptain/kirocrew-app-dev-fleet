@@ -19,6 +19,7 @@ of that floor they rely on:
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -177,14 +178,19 @@ def gateway_ctx(
 
     Kiro Crew's own factory builds it for ``dev-fleet``, so a gate under test reads the
     real seam (the owner gate, the local-caller gate, the enable state, the audit
-    writer, the scrubber), each of which reads the data home at call time. A test that
-    drives a hook with another context rebinds; the floor's patch restores the module.
+    writer, the scrubber), each of which reads the data home at call time. It is built
+    from the manifest's own permissions, as the gateway builds it, so ``ctx.pods`` is
+    there. A test that drives a hook with another context rebinds; the floor's patch
+    restores the module.
     """
     from kiro_crew.apps.context import build_app_context
 
     from backend import _host
 
-    ctx = build_app_context(_host.APP_NAME, tmp_path / "_app_data")
+    manifest = json.loads((ROOT / "app.json").read_text(encoding="utf-8"))
+    ctx = build_app_context(
+        _host.APP_NAME, tmp_path / "_app_data", permissions=manifest["permissions"]
+    )
     _floor_monkeypatch.setattr(_host, "_ctx", ctx)
     return ctx
 
