@@ -42,7 +42,8 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: The App Kit seam level that publishes every name in :data:`SDK_NAMES`, every
 #: keyword in :data:`SDK_KEYWORD_LEVELS`, every pod CLI form in :data:`CLI_LEVELS` and
 #: every route field in :data:`ROUTE_LEVELS`. The newest is the ``service`` object of
-#: ``GET /api/gateway/live-target`` (78); below it ``pod down --json --expect-checkout
+#: ``GET /api/gateway/live-target`` (78); below it the route's strict git runner
+#: ``run_git_isolated`` (77), ``pod down --json --expect-checkout
 #: --expect-missing`` and ``pod ls --json --usage`` (76), ``pod ls --json --orphans`` and
 #: ``pod up --checkout`` (73), the install's own package folder and frontend build argv
 #: (``running_package_dir``, ``frontend_build_argv``) and the ``refresh=`` keyword of
@@ -54,8 +55,9 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: the backend's read of the app's sealed record (``read_sealed_record``,
 #: ``SealedRecordUnreadable``, 54), the sandbox tier clamp (``stricter_sandbox_mode``,
 #: 48), ``pid_identity_alive`` (27), the file, git, Node, Python child argv and sandbox
-#: tier lookups (22), the no-reparse open (21), the git hook-name scans and their
-#: refusal (17), and the rest of the SDK, the sandbox preparation among it (7).
+#: tier lookups (22), the no-reparse open (21), the fixed-folder git lookup
+#: (``trusted_git_bin``, 18), the git hook-name scans and their refusal (17), and the rest
+#: of the SDK, the sandbox preparation among it (7).
 REQUIRED_SDK_LEVEL = 78
 
 #: Keywords this app passes that the SDK published after the name they belong to, with
@@ -115,10 +117,12 @@ SDK_NAMES: tuple[str, ...] = (
     "read_json_or",
     "read_sealed_record",
     "reap_stale_tmp_packs",
+    "run_git_isolated",
     "running_package_dir",
     "sandboxed_argv_async",
     "scrub_outbound",
     "stricter_sandbox_mode",
+    "trusted_git_bin",
     "venv_not_mapped_to",
 )
 

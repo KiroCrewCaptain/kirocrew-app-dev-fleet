@@ -257,6 +257,18 @@ def test_the_backend_reads_no_service_internals():
         assert "agent_confinement_evidence" not in path.read_text(encoding="utf-8"), path.name
 
 
+def test_the_backend_imports_no_dashboard_module():
+    """The dashboard's handlers are private Kiro Crew code that a release may move: the
+    worktree route's git runner is reached through the backend SDK's ``run_git_isolated``,
+    so no backend module imports a ``kiro_crew.dashboard`` module."""
+    for path in sorted(BACKEND.glob("*.py")):
+        for node in ast.walk(_tree(path)):
+            for module in _imported_modules(node):
+                assert not (
+                    module == "kiro_crew.dashboard" or module.startswith("kiro_crew.dashboard.")
+                ), (module, path.name)
+
+
 #: What the grant card read before the gateway asked for it
 #: (``ctx.lifecycle.request_host_exec_grant``): the grant writer, the record lock and
 #: governance read, the dashboard's tab key, the event log and the shared decisions.

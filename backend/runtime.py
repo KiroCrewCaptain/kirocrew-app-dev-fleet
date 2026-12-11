@@ -585,7 +585,7 @@ async def _with_config_hooks_off_sandboxed(
     git call reaches an agent-selected remote from the gateway process. *mode* may be
     ``INSTALL_SANDBOX_MODE``, which the gateway resolves to the install's own tier for
     the listing as it does for the real call, so the scan is confined like the call it
-    protects (``dashboard/handlers/worktree.py``'s ``_run_git`` does the same). Non-git
+    protects (the backend SDK's ``run_git_isolated`` does the same). Non-git
     ``cmd`` is returned unchanged. Raises as :func:`_with_config_hooks_off` does.
     """
     target = _hook_scan_target(cmd, cwd)
