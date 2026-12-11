@@ -54,6 +54,7 @@ from kiro_crew import _facade_mirror as host_facade_mirror
 from kiro_crew import agent_scratch as host_agent_scratch
 from kiro_crew import platform_compat as host_platform_compat
 from kiro_crew.apps import host_exec_grants as host_grants
+from kiro_crew.apps import pods_sdk as host_pods_sdk
 from kiro_crew.apps import proxy_auth as host_proxy_auth
 from kiro_crew.apps import sealed_record_sdk as host_sealed_record
 from kiro_crew.apps import version as host_version
@@ -81,9 +82,12 @@ def _outcome(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> tuple[str, An
 
 def test_the_pod_values_are_the_hosts():
     assert _vendored.SYSTEMCTL_STOP_WAIT_SECS == host_pod_config.SYSTEMCTL_STOP_WAIT_SECS
+    assert _vendored.POD_HOLD_BUDGET_SECS == host_pods_sdk.HOLD_BUDGET_SECS
     name_re, pinned = _vendored.POD_NAME_RE, host_pod_runtime._NAME_RE
     assert (name_re.pattern, name_re.flags) == (pinned.pattern, pinned.flags)
-    assert worktree_ops_pods._POD_DOWN_TIMEOUT_SECS == host_pod_config.SYSTEMCTL_STOP_WAIT_SECS + 45
+    assert worktree_ops_pods._POD_DOWN_TIMEOUT_SECS == (
+        host_pods_sdk.HOLD_BUDGET_SECS + host_pod_config.SYSTEMCTL_STOP_WAIT_SECS + 45
+    )
 
 
 # ---------------------------------------------------------------------------

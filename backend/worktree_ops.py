@@ -794,11 +794,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _POD_START_REFUSAL,
         _PROVISION_TAIL_LINES,
         _WT_LOCKS,
-        _is_number,
         _limit_argv,
-        _mint_pod_token_locked,
+        _pinned_checkout,
         _pod_api,
-        _pod_api_locked,
         _pod_checkout_guard,
         _pod_down,
         _pod_env,
@@ -817,7 +815,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_another_checkout,
         _same_checkout,
         _same_checkout_or_false,
-        _token_windows,
     )
     from .worktree_ops_removal import (  # noqa: F401
         _GIT_MUTATION_LOCK,

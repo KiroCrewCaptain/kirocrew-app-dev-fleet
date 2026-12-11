@@ -14,7 +14,11 @@ pinned commit, so the tree must be something it can take over unchanged:
   ``backend.hooks.on_startup`` and the gateway thread pool's shutdown as
   ``backend.hooks.on_shutdown``, each a ``module:callable`` inside the tree;
 - the bundled skills byte for byte (``tests/fixtures/builtin-skills.sha256``), so
-  an agent that uses ``pod-e2e`` or ``feature-demo-recording`` reads what it read;
+  an agent that uses ``pod-e2e`` or ``feature-demo-recording`` reads what it read,
+  save the ``pod-e2e`` files that now leave the config, sign-in and browser phases to
+  the owner;
+- the agent tools as the wheel's built-in copy declares them, save the pod tools
+  named as ahead of it;
 - no symlinks or file names a Windows checkout cannot hold, and no hardcoded
   model id.
 """
@@ -26,6 +30,8 @@ import json
 import os
 import re
 from pathlib import Path
+
+import pytest
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = APP_ROOT / "tests" / "fixtures"
@@ -47,6 +53,24 @@ def _version(v: str) -> tuple[int, ...]:
     return tuple(int(p) for p in v.split("."))
 
 
+#: The grants this repository declares ahead of the built-in. ``pods`` is a staged
+#: grant: shown at install, and held on an update that adds it until the owner
+#: approves it once on the Apps page.
+_GRANTS_AHEAD = {"pods": True}
+
+#: The skill files this repository changed ahead of the built-in: the agent reads a pod
+#: through ``pod_api``, and the config, sign-in and browser phases are the owner's.
+_SKILLS_AHEAD = {"pod-e2e/SKILL.md", "pod-e2e/scripts/pod-e2e.sh"}
+
+#: The agent tools this repository declares ahead of the wheel's built-in copy: no pod
+#: start answers with a credential, ``pod_api`` sends only GET and HEAD, and
+#: ``pod_down`` waits out a hold of the pod's lock. An adopted host serves a tool only
+#: while it equals that copy (see
+#: ``test_lifecycle_declarations_stay_compatible_with_adopted_hosts``), so the set is
+#: named here and shrinks as the copy catches up or leaves.
+_TOOLS_AHEAD = {"pod_api", "pod_down", "pod_restart", "pod_up"}
+
+
 def test_identity_and_grants_match_the_builtin():
     m, b = _manifest(), _builtin()
     assert m["name"] == b["name"] == "dev-fleet"
@@ -55,7 +79,8 @@ def test_identity_and_grants_match_the_builtin():
     # Make live and Restart routes of its own, which this app no longer calls.
     assert set(m["permissions"]["api"]) <= set(b["permissions"]["api"])
     assert {k: v for k, v in m["permissions"].items() if k != "api"} == {
-        k: v for k, v in b["permissions"].items() if k != "api"
+        **{k: v for k, v in b["permissions"].items() if k != "api"},
+        **_GRANTS_AHEAD,
     }
     assert m["platform"] == b["platform"]
     assert m["defaultEnabled"] == b["defaultEnabled"] is False
@@ -101,7 +126,25 @@ def test_bundled_skills_are_the_builtins_byte_for_byte():
         for p in skills.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
     }
-    assert actual == expected
+    assert set(actual) == set(expected)
+    assert {name for name in actual if actual[name] != expected[name]} == _SKILLS_AHEAD
+
+
+def test_agent_tools_are_the_wheels_builtin_but_the_pod_tools_ahead():
+    import kiro_crew
+
+    wheel = Path(kiro_crew.__file__).resolve().parent / "apps" / "builtins" / "dev_fleet"
+    if not (wheel / "app.json").is_file():
+        pytest.skip("the pinned Kiro Crew ships no built-in Dev Fleet")
+    mine = _manifest()["agentTools"]
+    theirs = json.loads((wheel / "app.json").read_text(encoding="utf-8"))["agentTools"]
+    assert {k: v for k, v in mine.items() if k != "tools"} == {
+        k: v for k, v in theirs.items() if k != "tools"
+    }
+    tools = {tool["name"]: tool for tool in mine["tools"]}
+    wheel_tools = {tool["name"]: tool for tool in theirs["tools"]}
+    assert set(tools) == set(wheel_tools)
+    assert {name for name in tools if tools[name] != wheel_tools[name]} == _TOOLS_AHEAD
 
 
 def test_tree_is_cloneable_everywhere():

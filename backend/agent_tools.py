@@ -17,17 +17,16 @@ response is first read the way the core's gateway client read it (a refusal beco
 
 The tools are declared ``result: "text"``, and each answer is the text the core tool
 rendered, scrubbed here where the core tool scrubbed it, by the app context's outbound
-pass (``_host.scrub``). The core redacts it again as it relays it. The token a pod
-start returns is the deliverable, so a pod start's answer names it as its
-``credential`` (:func:`_answer`): the core keeps that one string verbatim and redacts
-the rest. It is a credential for that pod's own gateway, not the live one.
+pass (``_host.scrub``). The core redacts it again as it relays it. No answer carries a
+credential: a pod start hands back the pod's address and no token, and ``pod_api``
+reads go through the gateway's ``ctx.pods`` seam, which keeps the pod's token to itself.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from typing import Any, TypeGuard
+from typing import Any
 
 from aiohttp import web
 
@@ -86,46 +85,9 @@ def _pod_failure(payload: dict[str, Any], verb: str) -> str | None:
     return None
 
 
-def _answer(text: str, credential: str = "") -> dict[str, Any]:
-    """The wire answer for *text*: ``{"text": <str>}``, or the text cut at *credential*.
-
-    A *credential* the text carries is named so the core keeps it verbatim:
-    ``{"text": [<the pieces around it>], "credential": <it>}``.
-    """
-    if credential and credential in text:
-        return {"text": text.split(credential), "credential": credential}
+def _answer(text: str) -> dict[str, Any]:
+    """The wire answer for *text*: ``{"text": <str>}``."""
     return {"text": text}
-
-
-def _positive_int(value: object) -> TypeGuard[int]:
-    """True for a real positive int; a bool, a float or a numeric string is not one."""
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
-
-
-def _format_window(secs: int) -> str:
-    """A token window as a person reads it: '5 min', '2h', or seconds."""
-    if secs >= 3600 and secs % 3600 == 0:
-        return f"{secs // 3600}h"
-    if secs >= 60 and secs % 60 == 0:
-        return f"{secs // 60} min"
-    return f"{secs}s"
-
-
-def _pod_token_limits(resp: dict[str, Any]) -> str:
-    """Both limits of a pod token, as the route read them from its claims.
-
-    The link window and the session lifetime differ by design (minutes versus
-    hours), and naming only one of them tells the agent the wrong thing about the
-    other. When the route sent no usable window the line says to use the token
-    at once and names no duration, because a guessed one is the defect itself.
-    """
-    link, session = resp.get("link_ttl_secs"), resp.get("session_ttl_secs")
-    if _positive_int(link) and _positive_int(session):
-        return (
-            f"use within {_format_window(link)}; "
-            f"the session it opens lasts {_format_window(session)}"
-        )
-    return "use it straight away: the link window is short"
 
 
 def _pod_limit_body(args: dict[str, Any]) -> dict[str, str]:
@@ -134,18 +96,17 @@ def _pod_limit_body(args: dict[str, Any]) -> dict[str, str]:
 
 
 def _pod_start_reply(args: dict[str, Any], _pu_resp: dict[str, Any], verb: str) -> dict[str, Any]:
-    """The answer for a pod that ``up`` or ``restart`` brought up: its prose handle."""
+    """The answer for a pod that ``up`` or ``restart`` brought up: its prose handle.
+
+    The handle names the pod's address and no credential. The agent reads the pod's
+    API through ``pod_api``, and the owner opens a signed-in pod from its Dev Fleet card.
+    """
     _pu_worktree = args["worktree"]
     _pu_err = _pod_failure(_pu_resp, f"pod {verb} {_pu_worktree!r}")
     if _pu_err:
         return _answer(_pu_err)
-    # The token is the DELIVERABLE, so it is the one string here that must survive
-    # verbatim -- redacting it would return a handle that cannot be used. Scope is
-    # what makes that safe: it is a credential for this pod's own gateway, not the
-    # live one. The answer names it, so the core redacts everything else.
     _pu_port = _pu_resp.get("port")
     _pu_base = _pu_resp.get("base_url") or (f"http://127.0.0.1:{_pu_port}" if _pu_port else "")
-    _pu_token = _pu_resp.get("token") or ""
     _pu_state = "restarted with its data kept" if verb == "restart" else "up"
     _pu_lines = [
         f"Pod `{_pu_worktree}` is {_pu_state} on port {_pu_port}.",
@@ -155,26 +116,12 @@ def _pod_start_reply(args: dict[str, Any], _pu_resp: dict[str, Any], verb: str) 
         _pu_lines.append(f"checkout: {_pu_resp['checkout']}")
     if _pu_resp.get("memory") or _pu_resp.get("cpu"):
         _pu_lines.append(f"limits: memory={_pu_resp.get('memory')} cpu={_pu_resp.get('cpu')}")
-    if _pu_token:
-        _pu_lines.append(f"token: {_pu_token}  ({_pod_token_limits(_pu_resp)})")
-        # The link is printed without the token, so the token stands in the reply
-        # once and a copied link carries no credential. The pod takes it only as
-        # this query, for one short window, then keeps a cookie.
-        _pu_lines.append(f"open: {_pu_base}/?token=<token>  (the token above)")
-        _pu_lines.append(
-            "Past its window the pod refuses the token as expired; call pod_up "
-            "again (the pod keeps running) for a fresh one."
-        )
-    else:
-        # `pod up --json` emits an empty token when it could not PROVE it owns the
-        # port, and withholding the credential is the correct outcome there. Say so:
-        # a missing token read as an oversight sends the agent hunting for a bug.
-        _pu_lines.append(
-            "token: (withheld -- the CLI could not prove this port belongs to the "
-            "pod it just started; check `pod_status` before trusting the port)"
-        )
+    _pu_lines.append(
+        "Read its API with pod_api (GET and HEAD). The owner opens a signed-in pod from "
+        "its Dev Fleet card."
+    )
     _pu_lines.append(f"Stop it with pod_down when you are done: {_pu_worktree}")
-    return _answer("\n".join(_pu_lines), str(_pu_token))
+    return _answer("\n".join(_pu_lines))
 
 
 async def pod_up(args: dict[str, Any]) -> dict[str, Any]:
@@ -208,13 +155,7 @@ _POD_API_BODY_CHARS = 50_000
 
 async def pod_api(args: dict[str, Any]) -> dict[str, Any]:
     _pa_worktree = args["worktree"]
-    body = {
-        "worktree": _pa_worktree,
-        "method": args.get("method"),
-        "path": args.get("path"),
-        "data": args.get("data") or "",
-        "allow_write": args.get("allow_write") is True,
-    }
+    body = {"worktree": _pa_worktree, "method": args.get("method"), "path": args.get("path")}
     _pa_resp = _client_view(await agent_pod_api.pod_api_response(body))
     _pa_err = _pod_failure(_pa_resp, f"pod api {_pa_worktree!r}")
     if _pa_err:

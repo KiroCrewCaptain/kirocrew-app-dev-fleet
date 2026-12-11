@@ -17,8 +17,6 @@ _PINNED = {
     "agent_pod_api.py": {
         "_clean_env": "kiro_crew.pod.env_overrides env_overrides.EnvOverrideError "
         "env_overrides.parse_assignments",
-        "pod_api_response": "kiro_crew.pod.runtime rt.API_METHODS rt.API_READ_METHODS "
-        "rt.PodError rt.api_path",
     },
     "fleet_state.py": {
         "_build_fleet": "prov.has_dist prov.has_venv",
@@ -29,14 +27,8 @@ _PINNED = {
         "_load_cfg": "PodConfig.load",
     },
     "worktree_ops_pods.py": {
-        "_mint_pod_token_locked": "rt.PodOwnershipUnproven rt.derive_port rt.mint_token "
-        "rt.pod_name_mutex",
-        "_pod_api_locked": "rt.PodError rt.pod_api rt.pod_name_mutex",
-        "_pod_token": "_load_cfg rt.derive_port rt.mint_token",
         "_read_pin_strict": "cfg.env_file cfg.pods_dir",
-        "_pod_api": "_load_cfg",
         "_pod_checkout_guard": "_load_cfg",
-        "_pod_up_locked": "_load_cfg",
     },
 }
 

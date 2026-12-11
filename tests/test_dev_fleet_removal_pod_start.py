@@ -160,7 +160,6 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock(return_value=None))
     monkeypatch.setattr(runtime, "_find_cli", lambda: ["kirocrew"])
     monkeypatch.setattr(worktree_ops, "_read_pin_strict", lambda c, n: (False, None))
-    monkeypatch.setattr(worktree_ops, "_mint_pod_token_locked", lambda c, n, p: {"ok": True})
 
     world = SimpleNamespace(
         monkeypatch=monkeypatch,

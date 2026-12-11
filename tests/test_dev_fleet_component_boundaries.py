@@ -228,7 +228,6 @@ def test_route_manifest_and_http_adapter_ownership_are_stable() -> None:
         ("POST", "/api/pod/up", "api_dev_fleet_pod_up"),
         ("POST", "/api/pod/down", "api_dev_fleet_pod_down"),
         ("POST", "/api/pod/restart", "api_dev_fleet_pod_restart"),
-        ("POST", "/api/pod/token", "api_dev_fleet_pod_token"),
         ("POST", "/api/pod/provision", "api_dev_fleet_pod_provision"),
         ("POST", "/api/pod/provision/dismiss", "api_dev_fleet_pod_provision_dismiss"),
         ("POST", "/api/rebase", "api_dev_fleet_rebase"),

@@ -197,11 +197,12 @@ class TestADisabledApp:
 
 
 class TestThePodTokenRoute:
-    """``POST pod-token`` mints in the gateway, for the dashboard owner only.
+    """``POST pod-token`` mints through the gateway's ``ctx.pods``, for the machine
+    owner only.
 
-    The pod's ``/api/token/local`` refuses a caller outside the gateway's own
-    namespaces, so the sandboxed backend can never mint; and the backend's app
-    token is readable by its build children, so it must buy no mint here either.
+    The backend's app token is readable by its build children, so the app's owner gate
+    refuses every app token; the seam gates the request again and mints for the host
+    owner alone, so a Shared Crew member who is not the host owner is refused as well.
     """
 
     @pytest.fixture
@@ -210,7 +211,7 @@ class TestThePodTokenRoute:
 
         calls: list[str] = []
 
-        async def _pod_token(name):
+        async def _pod_token(name, request):
             calls.append(name)
             return {"ok": True, "token": "SECRET", "url": "http://127.0.0.1:9/?token=SECRET"}
 
@@ -282,7 +283,7 @@ class TestThePodTokenRoute:
     async def test_an_unconfigured_checkout_is_a_409(self, enabled, recorded, monkeypatch) -> None:
         from backend import worktree_ops
 
-        async def _raise(name):
+        async def _raise(name, request):
             raise gateway_routes.repository.RepoNotConfigured("no checkout configured")
 
         monkeypatch.setattr(worktree_ops, "_pod_token", _raise)
@@ -291,6 +292,95 @@ class TestThePodTokenRoute:
             resp = await client.post("/api/apps/dev-fleet/pod-token", json={"name": "feat"})
             assert resp.status == 409
             assert (await resp.json())["code"] == "repo_not_configured"
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_pod_token_refuses_a_shared_crew_member(
+        self, enabled, recorded, monkeypatch, tmp_path
+    ) -> None:
+        """A member the app's owner gate lets in is still no host owner: the real seam
+        refuses with no pod config read and nothing minted."""
+        from unittest.mock import AsyncMock
+
+        from backend import repository, worktree_ops
+        from kiro_crew.apps import pods_sdk
+        from kiro_crew.pod import runtime as rt
+        from kiro_crew.pod.config import PodConfig
+        from kiro_crew.shared_crew import teammate_access
+
+        reached: list[str] = []
+
+        def _never(*_a: Any, **_k: Any) -> Any:
+            reached.append("mint")
+            raise AssertionError("the seam reached the mint")
+
+        monkeypatch.setattr(teammate_access, "teammate_passes_owner_gate", lambda _r: True)
+        monkeypatch.setattr(pods_sdk, "grant_refusal", lambda _app: "")
+        monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            repository, "_find_worktree", AsyncMock(return_value=({"path": str(tmp_path)}, None))
+        )
+        monkeypatch.setattr(PodConfig, "load", _never)
+        monkeypatch.setattr(rt, "mint_token", _never)
+        client = await _client(_make_app(principal_app="", user="member", owner_id="owner"))
+        try:
+            resp = await client.post("/api/apps/dev-fleet/pod-token", json={"name": "feat"})
+            assert resp.status == 403
+            body = await resp.json()
+            assert body["ok"] is False and body["code"] == "not_owner"
+            assert "token" not in body
+        finally:
+            await client.close()
+        assert reached == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("code", "status"),
+        [
+            ("not_declared", 403),
+            ("not_approved", 403),
+            ("not_enabled", 403),
+            ("invalid_argument", 400),
+            ("checkout_mismatch", 409),
+            ("no_request", 403),
+            ("app_token", 403),
+            ("not_owner", 403),
+            ("ownership_unproven", 409),
+            ("pod_failed", 409),
+        ],
+    )
+    async def test_each_mint_refusal_answers_its_code_and_status(
+        self, enabled, recorded, monkeypatch, tmp_path, code, status
+    ) -> None:
+        """The seam's code reaches the page as it is, with the status ``pods_seam`` gives."""
+        from unittest.mock import AsyncMock
+
+        from backend import pods_seam, repository, worktree_ops
+        from kiro_crew.apps.pods_sdk import AppPodFailed, AppPodRefused
+
+        error = AppPodFailed("no answer") if code == "pod_failed" else AppPodRefused(code)
+
+        class _Seam:
+            Refused, Failed = AppPodRefused, AppPodFailed
+
+            async def mint_token(self, name, *, expected_checkout, request):
+                raise error
+
+        monkeypatch.setattr(pods_seam, "seam", lambda: _Seam())
+        monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            repository, "_find_worktree", AsyncMock(return_value=({"path": str(tmp_path)}, None))
+        )
+        client = await _client(_make_app(principal_app=""))
+        try:
+            resp = await client.post("/api/apps/dev-fleet/pod-token", json={"name": "feat"})
+            assert resp.status == status
+            assert await resp.json() == {
+                "ok": False,
+                "code": code,
+                "error": pods_seam.failure(error)["error"],
+            }
         finally:
             await client.close()
 

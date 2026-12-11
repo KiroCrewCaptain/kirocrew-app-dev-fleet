@@ -448,11 +448,6 @@ async def api_dev_fleet_pod_restart(request: web.Request) -> web.Response:
     return await _pod_name_action(request, worktree_ops._pod_restart)
 
 
-@_audited("dev_fleet_pod_token")
-async def api_dev_fleet_pod_token(request: web.Request) -> web.Response:
-    return await _pod_name_action(request, worktree_ops._pod_token)
-
-
 @_audited("dev_fleet_pod_provision")
 async def api_dev_fleet_pod_provision(request: web.Request) -> web.Response:
     return await _pod_name_action(request, worktree_ops._pod_provision)
@@ -645,7 +640,6 @@ __all__ = (
     "api_dev_fleet_pod_provision",
     "api_dev_fleet_pod_provision_dismiss",
     "api_dev_fleet_pod_restart",
-    "api_dev_fleet_pod_token",
     "api_dev_fleet_pod_up",
     "api_dev_fleet_prune_candidates",
     "api_dev_fleet_prune_run",
