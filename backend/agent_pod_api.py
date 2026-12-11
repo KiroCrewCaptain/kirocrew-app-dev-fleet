@@ -76,8 +76,9 @@ from aiohttp import web
 
 from . import pods_seam
 from ._host import IS_WINDOWS, audit, host_exec_granted, is_local_internal_caller
+from ._vendored import EnvOverrideError, parse_env_overrides
 
-# Bound on a pod name accepted from a caller. `rt.validate_name` is the real
+# Bound on a pod name accepted from a caller. The pod CLI's `validate_name` is the real
 # authority (and runs inside the CLI), but a name also reaches `git worktree
 # list` matching and a filesystem path before that, so an unbounded string is
 # rejected here rather than carried further.
@@ -241,19 +242,18 @@ def _clean_limits(body: dict[str, Any]) -> tuple[dict[str, str], web.Response | 
 def _clean_env(body: dict[str, Any]) -> tuple[dict[str, str], web.Response | None]:
     """The optional ``env`` overrides (``KEY=VALUE`` strings) from a body, or a 400.
 
-    Checked here with the CLI's own allowlist so a refused key never reaches
-    argv; ``kirocrew pod up --env`` checks the same rules again.
+    Checked here with this app's copy of the CLI's allowlist and checks
+    (``_vendored.parse_env_overrides``), so a refused key never reaches argv;
+    ``kirocrew pod up --env`` checks the same rules again.
     """
-    from kiro_crew.pod import env_overrides
-
     raw = body.get("env")
     if raw is None or raw == []:
         return {}, None
     try:
         if not isinstance(raw, list):
-            raise env_overrides.EnvOverrideError("'env' must be a list of KEY=VALUE strings")
-        return env_overrides.parse_assignments(raw), None
-    except env_overrides.EnvOverrideError as exc:
+            raise EnvOverrideError("'env' must be a list of KEY=VALUE strings")
+        return parse_env_overrides(raw), None
+    except EnvOverrideError as exc:
         return {}, web.json_response(
             {"ok": False, "code": "invalid_env", "error": str(exc)}, status=400
         )

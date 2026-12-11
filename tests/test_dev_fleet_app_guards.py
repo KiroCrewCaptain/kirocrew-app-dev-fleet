@@ -26,6 +26,7 @@ from kiro_crew import platform_compat
 from backend import fleet_state as fleet_state_mod
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
+from kiro_crew.pod import runtime as pinned_rt
 from backend import worktree_ops as worktree_ops_mod
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -302,7 +303,7 @@ async def test_pod_guard_allows_matching_or_unpinned(monkeypatch, tmp_path):
         ),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(worktree_ops_mod, "_read_pin_strict", return_value=(False, None)),
-        patch.object(runtime_mod.rt, "active_names", return_value=set()),
+        patch.object(pinned_rt, "active_names", return_value=set()),
     ):
         assert await mod._pod_checkout_guard("kirocrew-wt-feature") is None
 
@@ -657,7 +658,7 @@ async def test_pod_guard_denies_active_unpinned_pod(tmp_path):
         ),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(worktree_ops_mod, "_read_pin_strict", return_value=(False, None)),
-        patch.object(runtime_mod.rt, "active_names", return_value={"kirocrew-wt-feature"}),
+        patch.object(pinned_rt, "active_names", return_value={"kirocrew-wt-feature"}),
     ):
         err = await mod._pod_checkout_guard("kirocrew-wt-feature")
     assert err is not None
@@ -673,7 +674,7 @@ async def test_pod_guard_denies_active_unpinned_pod(tmp_path):
         ),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(worktree_ops_mod, "_read_pin_strict", return_value=(False, None)),
-        patch.object(runtime_mod.rt, "active_names", return_value=set()),
+        patch.object(pinned_rt, "active_names", return_value=set()),
     ):
         assert await mod._pod_checkout_guard("kirocrew-wt-feature") is None
 

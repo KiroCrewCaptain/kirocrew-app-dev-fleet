@@ -27,8 +27,9 @@ from backend import live as live_mod
 from backend import pod_cli as pod_cli_mod
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
+from kiro_crew.pod import runtime as pinned_rt
 from backend import worktree_ops as worktree_ops_mod
-from kiro_crew.pod import windows as pod_windows
+from kiro_crew.apps import backend_sdk
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 # The fleet payload is the backend's: its pointer read goes to Kiro Crew's route.
@@ -328,11 +329,11 @@ async def test_fleet_pod_health_is_identity_gated_not_a_bare_port_probe():
     that name (``test_the_pod_listing_health_is_the_identity_gated_probe`` pins the
     CLI's side). The app never probes the port itself.
     """
-    foreign = runtime_mod.rt.HEALTH_FOREIGN
+    foreign = pinned_rt.HEALTH_FOREIGN
     rows = {"repo-wt-x": _pod_row("repo-wt-x", 7811, foreign)}
     listing = AsyncMock(return_value=pod_cli_mod.PodListing(rows, ()))
     bare_probe = MagicMock()
-    with patch.object(runtime_mod.rt, "health", bare_probe):
+    with patch.object(pinned_rt, "health", bare_probe):
         fleet = await _fleet_with(
             [{"path": "/repo-wt-x", "branch": "feat/x", "is_main": False}],
             _POD_AVAILABLE=True,
@@ -456,11 +457,14 @@ async def test_fleet_payload_reports_no_reason_when_pods_work():
 
 @pytest.mark.parametrize("schtasks", [r"C:\Windows\System32\schtasks.exe", None])
 def test_pod_gate_admits_windows_when_task_scheduler_resolves(monkeypatch, schtasks):
-    """Windows pods are Task Scheduler tasks. With the gate false, ``_load_cfg`` is
-    None and the pod identity and removal checks are skipped. The gate runs at
-    import, so the test loads a private copy of the module."""
+    """Windows pods are Task Scheduler tasks, and ``schtasks.exe`` is looked up the way the
+    pod CLI looks it up: the backend SDK's fixed-folder ``trusted_system_bin``. With the
+    gate false, ``_load_cfg`` is None and the pod identity and removal checks are
+    skipped. The gate runs at import, so the test loads a private copy of the module."""
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(pod_windows, "schtasks_bin", lambda: schtasks)
+    monkeypatch.setattr(
+        backend_sdk, "trusted_system_bin", lambda name: schtasks if name == "schtasks" else None
+    )
     # A private copy inside the ``backend`` package, so its relative imports resolve.
     name = f"backend._dev_fleet_runtime_gate_{uuid.uuid4().hex}"
     spec = importlib.util.spec_from_file_location(name, runtime_mod.__file__)
@@ -818,7 +822,7 @@ def _pod_down_stubs(answer, **active):
         patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=answer),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", **active),
+        patch.object(pinned_rt, "active_names", **active),
     ]
 
 
