@@ -23,8 +23,9 @@ a public surface comes through this module, from two of them:
    ``gateway_hooks`` binds it (:func:`bind`) at the routes hook, the startup hook
    and each route call, so the app's gateway-side code reads its owner gate, its
    local-caller gate, its enable state, its audit writer, its scrubber, its hold
-   of a checkout against removal leases, the data home and its sealed record from it
-   (the functions after :func:`seam`, each at its level in :data:`SEAM_LEVELS`).
+   of a checkout against removal leases, the data home and its sealed record from it,
+   and asks the owner for a missing host-exec grant through it (the functions after
+   :func:`seam`, each at its level in :data:`SEAM_LEVELS`).
    Nothing in the spawned backend binds one, and a gate with no context refuses.
 """
 
@@ -177,14 +178,15 @@ def __getattr__(attr: str) -> Any:
 
 #: The App Kit seam level that publishes each context seam this app reads, as Kiro
 #: Crew's ``scripts/adoption_pin.py`` lists them (``audit``, ``scrub`` and
-#: ``require_owner`` came before that list starts, and ``host_exec_granted`` after the
-#: ``lifecycle`` seam it is read off).
+#: ``require_owner`` came before that list starts, and ``host_exec_granted`` and
+#: ``request_host_exec_grant`` after the ``lifecycle`` seam they are read off).
 SEAM_LEVELS: dict[str, int] = {
     "audit": 0,
     "scrub": 0,
     "require_owner": 1,
     "lifecycle": 2,
     "lifecycle.host_exec_granted": 26,
+    "lifecycle.request_host_exec_grant": 74,
     "is_local_internal_caller": 31,
     "checkout_start_reservation": 57,
     "data_home": 26,
@@ -254,6 +256,39 @@ def host_exec_granted() -> bool:
     ``asyncio.to_thread``. ``False`` with no context bound, or when it cannot be read.
     """
     return _lifecycle_answer("host_exec_granted", SEAM_LEVELS["lifecycle.host_exec_granted"])
+
+
+async def request_host_exec_grant(
+    request: Any, *, text: str, purpose: str, wait_secs: float
+) -> str:
+    """``ctx.lifecycle.request_host_exec_grant``: ask the owner for this app's missing grant.
+
+    For an install that turned this app on before its host-exec grant existed. The
+    gateway asks for this app's own name and no other, on one person-only card in the
+    dashboard tab of *request*'s session, while the record says on and governance
+    permits activating the app. It writes the grant only on an answer the card's
+    shared-decision record names the owner as giving, after reading both again under
+    the record lock, and writes one Security Event Log row per decision
+    (``dev-fleet.host_exec_grant``). *text* is the card's question and *purpose* the
+    first half of its detail line; the gateway writes the title and the rest.
+
+    ``"granted"`` when the grant stands now; ``"asked"`` while the card waits past
+    *wait_secs*; ``""`` when nobody is asked or the owner did not allow it, and with no
+    context bound, below level 74 or when the seam raises. GATEWAY ONLY: awaited on the
+    gateway's event loop, with the request the gateway handed this app's route.
+    """
+    ask = getattr(
+        seam("lifecycle", level=SEAM_LEVELS["lifecycle.request_host_exec_grant"]),
+        "request_host_exec_grant",
+        None,
+    )
+    if not callable(ask):
+        return ""
+    try:
+        answer = await ask(request, text=text, purpose=purpose, wait_secs=wait_secs)
+    except Exception:  # noqa: BLE001 - an unanswered ask is no grant
+        return ""
+    return answer if answer in ("granted", "asked") else ""
 
 
 async def require_owner(request: Any, operation: str) -> Any | None:

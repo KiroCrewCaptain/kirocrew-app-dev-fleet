@@ -31,7 +31,7 @@ from typing import Any, TypeGuard
 
 from aiohttp import web
 
-from . import agent_pod_api
+from . import agent_pod_api, grant_card
 from ._host import scrub as redact
 
 #: The route ``app.json`` names in ``agentTools.route``, relative to the app's namespace.
@@ -378,10 +378,9 @@ async def handle_agent_tool(request: web.Request) -> web.Response:
     refusal = await agent_pod_api.enabled_refusal()
     asked = ""
     if refusal is not None:
-        # An install enabled before the grant existed: ask the owner on the
-        # dashboard (``grant_card``). Only the owner's own yes writes the grant.
-        from . import grant_card
-
+        # An install enabled before the grant existed: the gateway asks the owner on
+        # a card in the calling chat (``grant_card``, through the app's context).
+        # Only the owner's own yes writes the grant.
         asked = await grant_card.ask_owner_for_grant(request)
         if asked == "granted":
             refusal = await agent_pod_api.enabled_refusal()

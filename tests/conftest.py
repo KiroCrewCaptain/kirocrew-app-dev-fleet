@@ -301,6 +301,24 @@ def _drop_live_config_snapshot() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _forget_host_exec_grant_cards() -> Iterator[None]:
+    """Give every test no open host-exec grant card and no owner's no remembered.
+
+    Kiro Crew's card (``ctx.lifecycle.request_host_exec_grant``) keeps each app's one
+    open card task and the apps whose owner said no for the gateway's life; left set,
+    the next test on the worker would find the card already open, or none raised at
+    all. Kiro Crew's own floor clears it the same way (``test/conftest_resets_apps.py``).
+    """
+    card = sys.modules.get("kiro_crew.apps.host_exec_grant_card")
+    if card is not None:
+        card.reset()
+    yield
+    card = sys.modules.get("kiro_crew.apps.host_exec_grant_card")
+    if card is not None:
+        card.reset()
+
+
+@pytest.fixture(autouse=True)
 def _forget_sandbox_launch_mark() -> Iterator[None]:
     """Forget that an entry point saw the sandbox marker."""
     from kiro_crew import sandbox_launch_mark
