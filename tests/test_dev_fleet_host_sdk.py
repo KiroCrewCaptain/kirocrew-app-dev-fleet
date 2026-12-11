@@ -118,8 +118,14 @@ def test_every_sdk_name_is_published_at_the_required_level():
         assert backend_sdk._KEYWORD_LEVELS.get(keyword, level) == level, keyword
     for form, level in _host.CLI_LEVELS.items():
         assert level <= _host.REQUIRED_SDK_LEVEL, form
+    for field, level in _host.ROUTE_LEVELS.items():
+        assert level <= _host.REQUIRED_SDK_LEVEL, field
     published = [levels.get(n, default) for n in _host.SDK_NAMES]
-    stated = [*_host.SDK_KEYWORD_LEVELS.values(), *_host.CLI_LEVELS.values()]
+    stated = [
+        *_host.SDK_KEYWORD_LEVELS.values(),
+        *_host.CLI_LEVELS.values(),
+        *_host.ROUTE_LEVELS.values(),
+    ]
     assert max(published + stated) == _host.REQUIRED_SDK_LEVEL
     assert backend_sdk.SDK_LEVEL >= _host.REQUIRED_SDK_LEVEL
 
@@ -196,9 +202,9 @@ def test_the_install_reads_are_the_sdks():
     """
     from kiro_crew.apps import backend_sdk
 
-    from backend import fleet_state, live_service, repository, runtime, worktree_ops_sync
+    from backend import fleet_state, live_checkout, repository, runtime, worktree_ops_sync
 
-    for module in (fleet_state, live_service, repository):
+    for module in (fleet_state, live_checkout, repository):
         assert module.running_package_dir is backend_sdk.running_package_dir, module.__name__
     assert worktree_ops_sync.frontend_build_argv is backend_sdk.frontend_build_argv
     assert runtime.isolated_python_argv is backend_sdk.isolated_python_argv
@@ -214,6 +220,41 @@ def test_the_install_reads_are_the_sdks():
                     assert not {"env", "frontend"} & {a.name for a in node.names}, path
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                 assert "kiro_crew.frontend" not in node.value, path
+
+
+#: The Kiro Crew modules behind the gateway's service facts. The backend reads those
+#: facts from the ``service`` object of the pointer read (level 78), so it imports none
+#: of them, and nothing in it asks the sandbox whether it is confined.
+_SERVICE_INTERNALS = (
+    "kiro_crew.cli_server_stop",
+    "kiro_crew.config.loader",
+    "kiro_crew.gateway_cutover.plan",
+    "kiro_crew.gateway_cutover.service",
+    "kiro_crew.gateway_service_facts",
+    "kiro_crew.instances",
+    "kiro_crew.pod.launchd",
+    "kiro_crew.service",
+)
+
+
+def _imported_modules(node: ast.AST) -> list[str]:
+    """Every dotted module (or module member) an import *node* names; none for others."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+        return [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
+    return []
+
+
+def test_the_backend_reads_no_service_internals():
+    for path in sorted(BACKEND.glob("*.py")):
+        for node in ast.walk(_tree(path)):
+            for module in _imported_modules(node):
+                assert not any(
+                    module == banned or module.startswith(banned + ".")
+                    for banned in _SERVICE_INTERNALS
+                ), (module, path.name)
+        assert "agent_confinement_evidence" not in path.read_text(encoding="utf-8"), path.name
 
 
 def test_the_checkout_layout_is_the_running_packages():

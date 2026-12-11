@@ -7,7 +7,9 @@ three facts for the fleet view and the removal guards: which checkout is live, w
 is staged, and whether a staged cutover can be cancelled. Kiro Crew answers those at
 its own route ``GET /api/gateway/live-target``, and holds the removal leases at
 ``POST``/``PUT``/``DELETE /api/gateway/live-target/removal-lease`` (App Kit seam
-level 34); this module is the client of both, installed as
+level 34). The same answer carries the gateway's service facts, its ``service``
+object (level 78), which the fleet view and the restart handshake read. This module
+is the client of both routes, installed as
 :func:`live.install_pointer_provider` and :func:`live.install_removal_lease_client`
 by ``server.main``.
 
@@ -260,6 +262,38 @@ class GatewayPointerBroker:
         raise live.PointerUnavailable("gateway refused the dev-fleet app token")
 
 
+def _parse_service(raw: object) -> live.GatewayService | None:
+    """The answer's ``service`` object, or ``None`` when it is absent or of another shape.
+
+    Read apart from the pointer fields and never raised: a service object this client
+    cannot read leaves the service state unknown (Restart hidden), while the live and
+    staged rows, which the removal guards depend on, keep working.
+    """
+    if not isinstance(raw, dict):
+        return None
+    manager = raw.get("manager")
+    active = raw.get("active")
+    start_id = raw.get("start_id")
+    reason = raw.get("reason")
+    command = raw.get("manual_restart_command")
+    if not (
+        (manager is None or isinstance(manager, str))
+        and isinstance(active, bool)
+        and (start_id is None or isinstance(start_id, str))
+        and (reason is None or isinstance(reason, str))
+        and isinstance(command, str)
+    ):
+        logger.warning("gateway live-target route: 'service' is not the expected shape")
+        return None
+    return live.GatewayService(
+        manager=manager,
+        active=active,
+        start_id=start_id,
+        reason=reason,
+        manual_restart_command=command,
+    )
+
+
 def _parse_state(payload: dict[str, Any]) -> live.PointerState:
     live_path = payload.get("live")
     staged = payload.get("staged")
@@ -280,6 +314,7 @@ def _parse_state(payload: dict[str, Any]) -> live.PointerState:
         staged_cancel_available=bool(cancel),
         previous=previous or None,
         live_verified=verified,
+        service=_parse_service(payload.get("service")),
     )
 
 

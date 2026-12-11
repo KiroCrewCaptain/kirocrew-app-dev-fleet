@@ -295,6 +295,23 @@ class TestThePodTokenRoute:
             await client.close()
 
 
+#: A ``service`` object as Kiro Crew's ``GET /api/gateway/live-target`` answers it.
+_SERVICE = {
+    "manager": "systemd",
+    "active": True,
+    "start_id": "123456789",
+    "reason": None,
+    "manual_restart_command": "kirocrew restart",
+}
+_PARSED_SERVICE = live.GatewayService(
+    manager="systemd",
+    active=True,
+    start_id="123456789",
+    reason=None,
+    manual_restart_command="kirocrew restart",
+)
+
+
 class TestTheBackendClient:
     """``GatewayPointerBroker`` against a fake gateway: token exchange, caching,
     re-exchange on a refused token, and loud failure."""
@@ -316,7 +333,13 @@ class TestTheBackendClient:
             if request.query.get("token") not in tokens:
                 return web.json_response({"error": "bad"}, status=403)
             return web.json_response(
-                {"ok": True, "live": "/wt/live", "staged": None, "staged_cancel_available": False}
+                {
+                    "ok": True,
+                    "live": "/wt/live",
+                    "staged": None,
+                    "staged_cancel_available": False,
+                    "service": _SERVICE,
+                }
             )
 
         app = web.Application()
@@ -334,7 +357,8 @@ class TestTheBackendClient:
             )
             first = await broker(False)
             second = await broker(False)
-            assert first == second == live.PointerState("/wt/live", None, False)
+            expected = live.PointerState("/wt/live", None, False, service=_PARSED_SERVICE)
+            assert first == second == expected
             assert seen["exchanges"] == 1
             assert len(seen["gets"]) == 1, "the second read must come from the cache"
             fresh = await broker(True)
@@ -411,6 +435,116 @@ class TestTheBackendClient:
         with pytest.raises(live.PointerUnavailable, match="live_verified"):
             pointer_broker._parse_state({"live": "/wt/live", "live_verified": "no"})
 
+    def test_parse_state_reads_the_service_object(self) -> None:
+        state = pointer_broker._parse_state({"live": "/wt/live", "service": dict(_SERVICE)})
+        assert state.service == _PARSED_SERVICE
+
+        manual = {
+            **_SERVICE,
+            "manager": None,
+            "active": False,
+            "start_id": None,
+            "reason": "the gateway does not run as a systemd --user service",
+        }
+        state = pointer_broker._parse_state({"live": None, "service": manual})
+        assert state.service == live.GatewayService(
+            manager=None,
+            active=False,
+            start_id=None,
+            reason="the gateway does not run as a systemd --user service",
+            manual_restart_command="kirocrew restart",
+        )
+
+    def test_parse_state_without_a_service_object(self) -> None:
+        assert pointer_broker._parse_state({"live": "/wt/live"}).service is None
+
+    @pytest.mark.parametrize(
+        "service",
+        [
+            None,
+            "active",
+            ["systemd"],
+            {**_SERVICE, "manager": 1},
+            {**_SERVICE, "active": "yes"},
+            {**_SERVICE, "active": None},
+            {**_SERVICE, "start_id": 123456789},
+            {**_SERVICE, "reason": ["manual"]},
+            {**_SERVICE, "manual_restart_command": None},
+            {k: v for k, v in _SERVICE.items() if k != "active"},
+        ],
+    )
+    def test_parse_state_with_a_malformed_service_object(self, service: object) -> None:
+        """A service object of another shape is an unknown service, never an outage: the
+        live and staged rows the removal guards read keep working."""
+        state = pointer_broker._parse_state(
+            {"live": "/wt/live", "staged": "/wt/next", "service": service}
+        )
+        assert state.service is None
+        assert (state.live, state.staged) == ("/wt/live", "/wt/next")
+
+
+class TestThePinnedGatewaysServiceObject:
+    """The ``service`` object of the pinned Kiro Crew crosses the broker as it answers it.
+
+    Calls the pinned gateway's own ``gateway_service_facts.facts()``, the function its
+    pointer route answers ``service`` with, with its probes stubbed, and reads the dict
+    through ``_parse_state``. The stubs name private names of the pinned commit on
+    purpose: a pin move that renames them fails here first.
+    """
+
+    @staticmethod
+    def _stub_probes(monkeypatch, *, backend: object, status: str, start_id: str | None) -> None:
+        from kiro_crew import gateway_service_facts
+        from kiro_crew.gateway_cutover import service
+
+        async def _status() -> str:
+            return status
+
+        async def _start_id() -> str | None:
+            return start_id
+
+        monkeypatch.setattr(gateway_service_facts, "_VERDICT", None)
+        monkeypatch.setattr(gateway_service_facts, "_VERDICT_INFLIGHT", None)
+        monkeypatch.setattr(service, "_gateway_backend", lambda: backend)
+        monkeypatch.setattr(service, "_foreground_backend", lambda: None)
+        monkeypatch.setattr(service, "_live_user_unit_status", _status)
+        monkeypatch.setattr(service, "_cached_gateway_start_id", _start_id)
+
+    @pytest.mark.asyncio
+    async def test_a_manual_restart_crosses_with_its_reason(self, monkeypatch) -> None:
+        from kiro_crew import gateway_service_facts
+
+        self._stub_probes(monkeypatch, backend=None, status="no_systemd", start_id="123")
+        facts = await gateway_service_facts.facts()
+
+        state = pointer_broker._parse_state({"live": None, "service": facts})
+        assert state.service is not None
+        assert state.service.active is False
+        assert state.service.manager is None
+        assert state.service.start_id == "123"
+        assert state.service.reason == facts["reason"]
+        assert isinstance(state.service.reason, str) and state.service.reason
+        assert state.service.manual_restart_command == "kirocrew restart"
+
+    @pytest.mark.asyncio
+    async def test_an_automatic_restart_crosses_with_its_manager(self, monkeypatch) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew import gateway_service_facts
+
+        backend = SimpleNamespace(kind="systemd")
+        self._stub_probes(monkeypatch, backend=backend, status="ok", start_id="987654321")
+        facts = await gateway_service_facts.facts()
+
+        state = pointer_broker._parse_state({"live": "/wt/main", "service": facts})
+        assert state.service == live.GatewayService(
+            manager="systemd",
+            active=True,
+            start_id="987654321",
+            reason=None,
+            manual_restart_command="kirocrew restart",
+        )
+
 
 class TestLiveModuleSeam:
     """``live`` reads the pointer through the backend's provider, and refuses without one."""
@@ -476,6 +610,7 @@ def test_pointer_state_payload_is_json_shaped() -> None:
         "staged_cancel_available": False,
         "previous": None,
         "live_verified": True,
+        "service": None,
     }
 
 
@@ -992,31 +1127,15 @@ class TestThePreSpawnGate:
 
 
 class TestFleetViewDegradesWithRowsDuringAnOutage:
-    @pytest.mark.asyncio
-    async def test_gateway_service_reason_treats_an_unavailable_pointer_as_unknown(
-        self, monkeypatch
-    ) -> None:
-        """The advisory hint must not raise out of a payload field: an outage would
-        otherwise collapse `/api/fleet` to an error instead of rows without badges."""
-
-        async def _inactive():
-            return False
-
-        async def _status():
-            return "no_user_unit"
-
-        async def provider(fresh: bool) -> live.PointerState:
-            raise live.PointerUnavailable("down")
-
-        monkeypatch.setattr(live, "_gateway_service_active", _inactive)
-        monkeypatch.setattr(live, "_live_user_unit_status", _status)
-        live.install_pointer_provider(provider)
-        try:
-            reason = await live._gateway_service_reason()
-        finally:
-            live.install_pointer_provider(None)
+    def test_gateway_service_reason_treats_an_unavailable_pointer_as_unknown(self) -> None:
+        """An outage is "unknown", not "no worktree": it reads as manual with its own
+        reason and no hint, and no payload field raises out of it."""
+        reason = live._gateway_service_reason(None)
         assert isinstance(reason, str) and reason
+        assert "could not be read" in reason
         assert "does not belong to any known worktree" not in reason
+        assert live._gateway_service_active(None) is False
+        assert live._manual_restart_command(None) is None
 
     @pytest.mark.asyncio
     async def test_fleet_payload_takes_one_pointer_snapshot(self, monkeypatch) -> None:
@@ -1044,6 +1163,14 @@ class TestFleetViewDegradesWithRowsDuringAnOutage:
         # and the cancel flag is taken from that snapshot rather than probed again.
         assert src.count("live.pointer_state()") == 1
         assert "pointer.staged_cancel_available" in src
+        # The service facts come from that snapshot too, and from no stand-in.
+        assert "read_pointer = pointer if live_state_known else None" in src
+        for field in (
+            "_gateway_service_active",
+            "_gateway_service_reason",
+            "_manual_restart_command",
+        ):
+            assert f"live.{field}(read_pointer)" in src, field
         assert "await live._staged_cancel_available()" not in src
         assert "await live._live_worktree_path()" not in src
         assert "await live._staged_target_resolved()" not in src

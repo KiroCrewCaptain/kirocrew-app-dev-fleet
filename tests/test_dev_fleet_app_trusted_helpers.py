@@ -1,19 +1,18 @@
-"""Dev Fleet trusted helpers and binaries, and the service-state fields of the fleet.
+"""Dev Fleet trusted helpers and binaries.
 
-Covers ``gateway_service_active``, re-injecting the operator's trusted git credential
-helpers, trusted-binary resolution, the build steps' credential isolation and the
-smaller handler hardening around them.
+Covers re-injecting the operator's trusted git credential helpers, trusted-binary
+resolution, the build steps' credential isolation and the smaller handler hardening
+around them.
 """
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import sys
 import time
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -27,102 +26,10 @@ import backend.server as mod
 from kiro_crew import platform_compat
 from backend import fleet_state as fleet_state_mod
 from backend import http_api as http_api_mod
-from backend import live as live_mod
-from backend import live_service as live_service_mod
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
 from backend import worktree_ops as worktree_ops_mod
 from kiro_crew.testing.wait import async_wait_until
-
-# =============================================================================
-# Task 2b: fleet gateway_service_active
-# =============================================================================
-
-
-@pytest.mark.asyncio
-async def test_fleet_includes_gateway_service_active(monkeypatch):
-    """_gateway_service_active probes via the sandboxed _run_cmd chokepoint."""
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="linux"))
-    monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
-    )
-    calls: list = []
-
-    async def fake_run_cmd(cmd, **kw):
-        calls.append(cmd)
-        return 0, "active", ""
-
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    assert await mod._gateway_service_active() is True
-    assert calls and calls[0][:3] == ["systemctl", "--user", "is-active"]
-
-
-@pytest.mark.asyncio
-async def test_gateway_service_active_no_manager(monkeypatch):
-    """A platform with neither systemd nor launchd -> False, and NO spawn.
-
-    ``platform="darwin"`` is a SUPPORTED backend, so the "no manager at all"
-    case has to be expressed with
-    a platform that really has none -- mirroring
-    ``test_live_user_unit_status_no_manager``. Asserting darwin here made the
-    verdict depend on whether the *host* happened to have the agent loaded,
-    because neither ``shutil`` nor ``_run_cmd`` was faked.
-    """
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="win32"))
-    run = AsyncMock(return_value=(0, "", ""))
-    monkeypatch.setattr(runtime_mod, "_run_cmd", run)
-    assert await mod._gateway_service_active() is False
-    # The "without spawning" half of the original intent, now actually verified:
-    # backend() returns None for win32, so nothing may be probed.
-    run.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_gateway_service_active_darwin_live_agent(monkeypatch):
-    """macOS with a loaded agent reporting a live pid -> True.
-
-    The only other ``is True`` case in this area runs under ``platform="linux"``.
-    """
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
-    monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
-    )
-    calls: list = []
-
-    async def fake_run_cmd(cmd, **kw):
-        calls.append(cmd)
-        return 0, "  pid = 4242\n", ""
-
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    assert await mod._gateway_service_active() is True
-    assert calls and calls[0][:2] == ["launchctl", "print"]
-
-
-@pytest.mark.asyncio
-async def test_gateway_service_active_darwin_loaded_without_pid(monkeypatch):
-    """macOS agent loaded but not running (no pid line) -> False.
-
-    ``LaunchdBackend.active`` treats only a live pid as active, mirroring
-    ``systemctl is-active``; a zero exit from ``launchctl print`` alone is not
-    enough.
-    """
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_ACTIVE", None)
-    monkeypatch.setattr(live_mod, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
-    monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
-    )
-    monkeypatch.setattr(
-        runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "  state = waiting\n", ""))
-    )
-    assert await mod._gateway_service_active() is False
-
 
 # ---- trusted global credential helper re-injection ----
 
@@ -921,210 +828,6 @@ async def test_sync_refuses_when_target_repo_has_no_venv(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
     res = await mod._sync_start_locked()
     assert res.get("ok") is False and "venv" in res.get("error", "")
-
-
-def test_gateway_unit_resolves_pod_instance(monkeypatch, tmp_path):
-    """Inside a pod HOME the restart target is the pod unit, never the live one."""
-    pod_home = tmp_path / ".kirocrew-pods" / "kirocrew-wt-feature"
-    pod_home.mkdir(parents=True)
-    monkeypatch.setenv("KIROCREW_HOME", str(pod_home))
-    from kiro_crew.config import loader as cfg_loader
-
-    if hasattr(cfg_loader, "_config_dir_cache"):
-        monkeypatch.setattr(cfg_loader, "_config_dir_cache", None, raising=False)
-    assert mod._gateway_unit_name() == "kirocrew-pod@kirocrew-wt-feature.service"
-
-
-def test_gateway_unit_resolves_live_outside_pods(monkeypatch, tmp_path):
-    home = tmp_path / ".kirocrew"
-    home.mkdir(parents=True)
-    monkeypatch.setenv("KIROCREW_HOME", str(home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    assert mod._gateway_unit_name() == "kirocrew.service"
-
-
-def _unit_dir_host(monkeypatch, tmp_path: Path) -> Path:
-    """A Linux host outside a pod with an empty user unit directory, which it returns.
-
-    No probe has recorded a running unit, and ``systemctl`` resolves."""
-    home = tmp_path / ".kirocrew"
-    home.mkdir(parents=True)
-    monkeypatch.setenv("KIROCREW_HOME", str(home))
-    unit_dir = tmp_path / "xdg" / "systemd" / "user"
-    unit_dir.mkdir(parents=True)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setattr(live_service_mod, "_LIVE_GATEWAY_UNIT_RUNNING", None)
-    monkeypatch.setattr(live_service_mod, "_read_cgroup", lambda pid: _OUTSIDE_BOTH_UNITS)
-    monkeypatch.setattr(live_service_mod, "_parent_pid", lambda pid: None)
-    monkeypatch.setattr(live_service_mod.sys, "platform", "linux")
-    monkeypatch.setattr(live_service_mod.shutil, "which", lambda name: "/bin/systemctl")
-    return unit_dir
-
-
-# A ``/proc/self/cgroup`` of a gateway that runs outside both user units.
-_OUTSIDE_BOTH_UNITS = "0::/user.slice/user-1000.slice/session-2.scope\n"
-_USER_APP_SLICE = "/user.slice/user-1000.slice/user@1000.service/app.slice"
-
-
-def _systemctl_states(monkeypatch, states: dict[str, str]) -> list[list[str]]:
-    """Answer each ``systemctl --user is-active`` with *states*, in argument order.
-
-    A unit absent from *states* is ``inactive``. rc is 0 when one unit is running,
-    else 3, as systemctl does. Every other command answers rc 0. Returns the argv log."""
-    seen: list[list[str]] = []
-
-    async def _fake(cmd, **kwargs):
-        seen.append(list(cmd))
-        if cmd[:3] == ["systemctl", "--user", "is-active"]:
-            got = [states.get(unit, "inactive") for unit in cmd[3:]]
-            running = {"active", "reloading", "refreshing"}.intersection(got)
-            return (0 if running else 3, "".join(f"{g}\n" for g in got), "")
-        return (0, "", "")
-
-    monkeypatch.setattr(runtime_mod, "_run_cmd", _fake)
-    return seen
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["activating", "deactivating"])
-async def test_a_relaunching_unit_file_does_not_hide_the_running_unit(monkeypatch, tmp_path, state):
-    """A ``kirocrew.service`` that is between relaunch attempts is not the running
-    unit: ``kirocrew-gateway.service``, which is active, answers."""
-    unit_dir = _unit_dir_host(monkeypatch, tmp_path)
-    for name in ("kirocrew.service", "kirocrew-gateway.service"):
-        (unit_dir / name).write_text("[Service]\n")
-    seen = _systemctl_states(
-        monkeypatch, {"kirocrew.service": state, "kirocrew-gateway.service": "active"}
-    )
-
-    assert await live_service_mod._live_user_unit_status() == "ok"
-    assert ["systemctl", "--user", "is-active", "kirocrew-gateway.service"] in seen
-    assert mod._gateway_unit_name() == "kirocrew-gateway.service"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("running", ["reloading", "refreshing"])
-async def test_a_reloading_unit_is_the_running_one(monkeypatch, tmp_path, running):
-    """``is-active`` exits 0 for ``reloading`` and ``refreshing`` too, so a unit in
-    either state is the running one."""
-    unit_dir = _unit_dir_host(monkeypatch, tmp_path)
-    for name in ("kirocrew.service", "kirocrew-gateway.service"):
-        (unit_dir / name).write_text("[Service]\n")
-    _systemctl_states(
-        monkeypatch, {"kirocrew.service": "activating", "kirocrew-gateway.service": running}
-    )
-
-    assert await live_service_mod._settle_live_gateway_unit() == "kirocrew-gateway.service"
-
-
-@pytest.mark.parametrize(
-    ("text", "unit"),
-    [
-        (f"0::{_USER_APP_SLICE}/kirocrew.service\n", "kirocrew.service"),
-        (f"0::{_USER_APP_SLICE}/kirocrew-gateway.service/payload\n", "kirocrew-gateway.service"),
-        (f"0::{_USER_APP_SLICE}/kirocrew-cl-0a1b.scope\n", None),
-        ("0::/system.slice/kirocrew.service\n", None),
-        (
-            "11:pids:/user.slice/user-1000.slice/user@1000.service\n"
-            f"1:name=systemd:{_USER_APP_SLICE}/kirocrew-gateway.service\n",
-            "kirocrew-gateway.service",
-        ),
-        (_OUTSIDE_BOTH_UNITS, None),
-        ("", None),
-        ("no fields here\n", None),
-    ],
-    ids=[
-        "unit",
-        "delegated",
-        "client-scope",
-        "system-unit",
-        "cgroup-v1-controller-first",
-        "session",
-        "empty",
-        "malformed",
-    ],
-)
-def test_user_unit_in_cgroup_reads_the_path_under_the_user_manager(text, unit):
-    """Only a path component equal to a unit name, below ``user@<uid>.service``,
-    picks that unit."""
-    present = ["kirocrew.service", "kirocrew-gateway.service"]
-    assert live_service_mod._user_unit_in_cgroup(text, present) == unit
-
-
-def test_own_gateway_unit_walks_from_the_backend_scope_to_the_gateway(monkeypatch):
-    """The gateway starts the Dev Fleet backend in a transient scope through a
-    wrapper, so the gateway two parents up names the unit."""
-    scope = f"0::{_USER_APP_SLICE}/run-r0a1b.scope\n"
-    cgroups = {
-        "self": scope,
-        "200": scope,
-        "100": f"0::{_USER_APP_SLICE}/kirocrew-gateway.service\n",
-    }
-    parents = {"self": "200", "200": "100", "100": "1"}
-    monkeypatch.setattr(live_service_mod, "_read_cgroup", lambda pid: cgroups.get(pid, ""))
-    monkeypatch.setattr(live_service_mod, "_parent_pid", lambda pid: parents.get(pid))
-    present = ["kirocrew.service", "kirocrew-gateway.service"]
-    assert live_service_mod._own_gateway_unit(present) == "kirocrew-gateway.service"
-
-
-def test_own_gateway_unit_stops_after_the_walk_limit(monkeypatch):
-    """A chain of parents with no unit ends after ``_CGROUP_WALK`` reads."""
-    reads: list[str] = []
-
-    def _read(pid):
-        reads.append(pid)
-        return _OUTSIDE_BOTH_UNITS
-
-    monkeypatch.setattr(live_service_mod, "_read_cgroup", _read)
-    monkeypatch.setattr(live_service_mod, "_parent_pid", lambda pid: "7")
-    assert live_service_mod._own_gateway_unit(["kirocrew.service"]) is None
-    assert len(reads) == live_service_mod._CGROUP_WALK
-
-
-def test_parent_pid_reads_the_field_after_the_command_name(monkeypatch):
-    """A command name can hold ``) `` and spaces, so the parse starts after the last ``)``."""
-    stats = {"/proc/42/stat": b"42 (a) b c) S 7 42 42 0 -1\n", "/proc/1/stat": b"1 (init) S 0 1\n"}
-    monkeypatch.setattr(
-        live_service_mod, "open", lambda path, *_a, **_k: io.BytesIO(stats[path]), raising=False
-    )
-    assert live_service_mod._parent_pid("42") == "7"
-    assert live_service_mod._parent_pid("1") is None
-
-
-def test_an_unreadable_proc_file_reads_as_empty(monkeypatch):
-    """A read that fails gives "" and no parent, so the ``is-active`` probe decides."""
-
-    def _refuse(*_args, **_kwargs):
-        raise PermissionError("denied")
-
-    monkeypatch.setattr(live_service_mod, "open", _refuse, raising=False)
-    assert live_service_mod._read_cgroup("self") == ""
-    assert live_service_mod._parent_pid("self") is None
-
-
-@pytest.mark.asyncio
-async def test_both_stopped_unit_files_give_the_first_name(monkeypatch, tmp_path):
-    """With both unit files and neither running, ``kirocrew.service`` answers and is
-    reported as not running."""
-    unit_dir = _unit_dir_host(monkeypatch, tmp_path)
-    for name in ("kirocrew.service", "kirocrew-gateway.service"):
-        (unit_dir / name).write_text("[Service]\n")
-    seen = _systemctl_states(monkeypatch, {})
-
-    assert await live_service_mod._live_user_unit_status() == "user_unit_inactive"
-    assert ["systemctl", "--user", "cat", "kirocrew.service"] in seen
-    assert mod._gateway_unit_name() == "kirocrew.service"
-
-
-@pytest.mark.asyncio
-async def test_gateway_unit_with_one_unit_file_asks_the_manager_nothing(monkeypatch, tmp_path):
-    """A stat decides when only one unit file exists, so no ``is-active`` probe runs."""
-    unit_dir = _unit_dir_host(monkeypatch, tmp_path)
-    (unit_dir / "kirocrew-gateway.service").write_text("[Service]\n")
-    seen = _systemctl_states(monkeypatch, {"kirocrew.service": "active"})
-
-    assert await live_service_mod._settle_live_gateway_unit() == "kirocrew-gateway.service"
-    assert seen == []
 
 
 @pytest.mark.asyncio

@@ -1,22 +1,20 @@
 """Dev Fleet's view of the live gateway: Make live and Restart are Kiro Crew's routes.
 
-Covers the worktree detail view, that neither Dev Fleet process serves a restart or
-a cutover of its own, the pod guard and the user-unit status probes.
+Covers the worktree detail view and that neither Dev Fleet process serves a restart or
+a cutover of its own.
 """
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import simulate_live_platform
 
 import backend.server as mod
 from backend import fleet_state as fleet_state_mod
-from backend import live as live_mod
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
 
@@ -164,145 +162,3 @@ def test_make_live_is_kiro_crews_cutover_route_not_one_of_this_apps():
     gw_paths = [getattr(r.resource, "canonical", None) for r in gw.router.routes()]
     assert "/api/apps/dev-fleet/make-live" not in gw_paths
     assert not hasattr(gateway_routes, "handle_make_live")
-
-
-# --- the pod guard ---
-def test_in_pod_tristate(monkeypatch, tmp_path):
-    """_in_pod is tri-state: True inside a pod home, False outside, and None
-    when the config home cannot be resolved (fail-closed: a False there would
-    let a pod cut the live gateway)."""
-    from backend import _host
-
-    pod_home = tmp_path / ".kirocrew-pods" / "kirocrew-wt-x"
-    pod_home.mkdir(parents=True)
-    monkeypatch.setattr(_host, "data_home", lambda: pod_home)
-    assert mod._in_pod() is True
-
-    live_home = tmp_path / ".kirocrew"
-    live_home.mkdir()
-    monkeypatch.setattr(_host, "data_home", lambda: live_home)
-    assert mod._in_pod() is False
-
-    monkeypatch.setattr(_host, "data_home", MagicMock(side_effect=RuntimeError("boom")))
-    assert mod._in_pod() is None
-
-
-@pytest.mark.asyncio
-async def test_live_user_unit_status_no_manager(monkeypatch):
-    """A platform with neither systemd nor launchd -> no_systemd, no spawn.
-
-    ``darwin`` has a backend, so this case needs a platform with none.
-    """
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="win32"))
-    assert await mod._live_user_unit_status() == "no_systemd"
-
-
-@pytest.mark.asyncio
-async def test_live_user_unit_status_darwin_no_agent(monkeypatch):
-    """macOS with launchctl but no such agent loaded -> no_agent."""
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
-    monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
-    )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(1, "", "no such")))
-    assert await mod._live_user_unit_status() == "no_agent"
-
-
-@pytest.mark.asyncio
-async def test_live_user_unit_status_darwin_agent_not_indirected(monkeypatch, tmp_path):
-    """Agent loaded, but its plist does not go through the live-gateway symlink.
-
-    Swapping the symlink would then be a silent no-op, so make-live must refuse
-    with an actionable code instead of reporting a cutover that did nothing.
-    """
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
-    monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
-    )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "  pid = 7\n", "")))
-    plist = tmp_path / "agent.plist"
-    plist.write_text("<string>/usr/local/bin/kirocrew</string>")
-    monkeypatch.setattr(
-        live_mod.gateway_service.LaunchdBackend, "plist_path", staticmethod(lambda: plist)
-    )
-    assert await mod._live_user_unit_status() == "agent_not_indirected"
-
-
-@pytest.mark.asyncio
-async def test_live_user_unit_status_darwin_ok(monkeypatch, tmp_path):
-    """Agent loaded AND indirected through the live-gateway symlink -> ok."""
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
-    monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
-    )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "  pid = 7\n", "")))
-    link = tmp_path / "live-gateway"
-    link.write_text("#!/bin/sh\nexec '/usr/local/bin/kirocrew' \"$@\"\n")
-    plist = tmp_path / "agent.plist"
-    plist.write_text(f"<string>{link}</string>")
-    monkeypatch.setattr(
-        live_mod.gateway_service.LaunchdBackend, "plist_path", staticmethod(lambda: plist)
-    )
-    monkeypatch.setattr(
-        live_mod.gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: link)
-    )
-    monkeypatch.setattr(live_mod.gateway_service, "restart_contract_current", lambda _path: True)
-    monkeypatch.setattr(
-        live_mod.gateway_service, "loaded_restart_contract_current", lambda _out: True
-    )
-    assert await mod._live_user_unit_status() == "ok"
-
-
-@pytest.mark.asyncio
-async def test_live_user_unit_status_darwin_loaded_contract_outdated(monkeypatch, tmp_path):
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="darwin"))
-    monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/bin/launchctl"))
-    )
-    link = tmp_path / "live-gateway"
-    link.write_text("#!/bin/sh\n")
-    plist = tmp_path / "agent.plist"
-    plist.write_text(f"<string>{link}</string>")
-    monkeypatch.setattr(
-        live_mod.gateway_service.LaunchdBackend, "plist_path", staticmethod(lambda: plist)
-    )
-    monkeypatch.setattr(
-        live_mod.gateway_service.LaunchdBackend, "live_program", staticmethod(lambda: link)
-    )
-    monkeypatch.setattr(live_mod.gateway_service, "restart_contract_current", lambda _path: True)
-    monkeypatch.setattr(
-        live_mod.gateway_service, "loaded_restart_contract_current", lambda _out: False
-    )
-    monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "pid = 7\n", "")))
-
-    assert await mod._live_user_unit_status() == "agent_restart_contract_outdated"
-
-
-@pytest.mark.asyncio
-async def test_live_user_unit_status_ok_and_missing(monkeypatch):
-    """`systemctl --user cat` rc==0 AND the unit running -> ok; rc!=0 (system unit
-    / not installed) -> no_user_unit.
-
-    Loadedness alone is not enough: `ok` means a restart replaces the gateway we
-    are in, so the classifier also requires `is-active`.
-    """
-    simulate_live_platform(monkeypatch, "linux")
-    monkeypatch.setattr(
-        live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
-    )
-
-    async def loaded_and_running(cmd, **kw):
-        assert cmd[:2] == ["systemctl", "--user"]
-        if "is-active" in cmd:
-            return (0, "active", "")
-        assert "cat" in cmd
-        return (0, "# unit contents", "")
-
-    monkeypatch.setattr(runtime_mod, "_run_cmd", loaded_and_running)
-    assert await mod._live_user_unit_status() == "ok"
-
-    async def cat_missing(cmd, **kw):
-        return (1, "", "No files found for kirocrew.service.")
-
-    monkeypatch.setattr(runtime_mod, "_run_cmd", cat_missing)
-    assert await mod._live_user_unit_status() == "no_user_unit"

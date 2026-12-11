@@ -1258,6 +1258,9 @@ async def _build_fleet() -> dict:
         # live": the two invite opposite actions (check the gateway vs. stage a
         # cutover). The badges below stay unset; this one field says why.
         live_state_known = False
+    # The snapshot as read, or None for the outage stand-in: the service facts must not
+    # read a stand-in's missing service object as an answer.
+    read_pointer = pointer if live_state_known else None
     live_path = pointer.live
     staged_path = pointer.staged
     previous_path = Path(pointer.previous) if pointer.previous is not None else None
@@ -1505,7 +1508,10 @@ async def _build_fleet() -> dict:
         "main_repo_inferred": repository.MAIN_REPO_INFERRED,
         "base_branch": repository.BASE_BRANCH,
         "build_pending": _build_pending(),
-        "gateway_service_active": await live._gateway_service_active(),
+        # The service facts come from the same pointer read as the rows: whether a
+        # restart from here runs by itself is Kiro Crew's own restart check. Unknown
+        # (not active) while that read failed.
+        "gateway_service_active": live._gateway_service_active(read_pointer),
         # Non-null while a cutover is staged but not yet running: the UI renders a
         # persistent pending-restart state from this, so the instruction outlives
         # the toast that announced it.
@@ -1525,13 +1531,13 @@ async def _build_fleet() -> dict:
         # packaged gateway cannot confirm it runs that checkout, so the row shows
         # "live?". An outage is live_state_known above, not this field.
         "live_verified": live_path is None or pointer.live_verified,
-        "manual_restart": live._manual_restart_command(),
+        "manual_restart": live._manual_restart_command(read_pointer),
         # WHY the gateway cannot be restarted/repointed from here, when it
         # cannot. Same lesson as pods_unavailable_reason below: the previous
         # behaviour was to hide Restart and Make live with no explanation, so a
         # macOS user saw a Pull+Build succeed with no way to apply it and
         # nothing on screen saying why. ``None`` when the service is drivable.
-        "gateway_service_reason": await live._gateway_service_reason(),
+        "gateway_service_reason": live._gateway_service_reason(read_pointer),
         # Non-null when the backend answering this request is NOT the checkout
         # below. Reported for the same reason as gateway_service_reason: the
         # controls stay clickable and keep succeeding, so nothing else on screen

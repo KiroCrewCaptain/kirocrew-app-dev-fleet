@@ -39,13 +39,15 @@ from typing import Any, AsyncIterator
 SDK = "kiro_crew.apps.backend_sdk"
 
 #: The App Kit seam level that publishes every name in :data:`SDK_NAMES`, every
-#: keyword in :data:`SDK_KEYWORD_LEVELS` and every pod CLI form in :data:`CLI_LEVELS`.
-#: The newest are ``pod down --json --expect-checkout --expect-missing`` and ``pod ls --json
-#: --usage`` (76); below them ``pod ls --json --orphans`` and ``pod up --checkout`` (73), the
-#: install's own package folder and frontend build argv (``running_package_dir``,
-#: ``frontend_build_argv``) and the ``refresh=`` keyword of ``node_bin_dirs`` (72), the ``git=``
-#: keyword of the git hook-name scans (70), the install's own sandbox tier
-#: (``INSTALL_SANDBOX_MODE``, 69), the app's own thread pool (``blocking_pool``, 68), the
+#: keyword in :data:`SDK_KEYWORD_LEVELS`, every pod CLI form in :data:`CLI_LEVELS` and
+#: every route field in :data:`ROUTE_LEVELS`. The newest is the ``service`` object of
+#: ``GET /api/gateway/live-target`` (78); below it ``pod down --json --expect-checkout
+#: --expect-missing`` and ``pod ls --json --usage`` (76), ``pod ls --json --orphans`` and
+#: ``pod up --checkout`` (73), the install's own package folder and frontend build argv
+#: (``running_package_dir``, ``frontend_build_argv``) and the ``refresh=`` keyword of
+#: ``node_bin_dirs`` (72), the ``git=`` keyword of the git hook-name scans (70), the
+#: install's own sandbox tier (``INSTALL_SANDBOX_MODE``, 69), the app's own thread pool
+#: (``blocking_pool``, 68), the
 #: pull-and-build reads (``dep_sync_module_path``, ``edition_configured``,
 #: ``installed_package_origin``, ``locked_console_scripts``, ``venv_not_mapped_to``, 55),
 #: the backend's read of the app's sealed record (``read_sealed_record``,
@@ -53,7 +55,7 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: 48), ``pid_identity_alive`` (27), the file, git, Node, Python child argv and sandbox
 #: tier lookups (22), the no-reparse open (21), the git hook-name scans and their
 #: refusal (17), and the rest of the SDK, the sandbox preparation among it (7).
-REQUIRED_SDK_LEVEL = 76
+REQUIRED_SDK_LEVEL = 78
 
 #: Keywords this app passes that the SDK published after the name they belong to, with
 #: the level of each. The SDK's own ``_KEYWORD_LEVELS`` leaves out ``git`` (every tree
@@ -72,6 +74,11 @@ CLI_LEVELS: dict[str, int] = {
     "pod ls --json --usage": 76,
     "pod up --checkout": 73,
 }
+
+#: The fields of Kiro Crew's own routes this app reads that an App Kit level added, with
+#: the level of each. A gateway older than that answers without them, so the level is how
+#: this app says it needs them; like the CLI forms, they are stated here.
+ROUTE_LEVELS: dict[str, int] = {"GET /api/gateway/live-target service": 78}
 
 #: The name the gateway knows this app by, which its audit rows are attributed to.
 APP_NAME = "dev-fleet"

@@ -88,58 +88,6 @@ async def test_run_endpoint_exposes_step_label():
 
 
 @pytest.mark.asyncio
-async def test_gateway_start_id_reads_monotonic():
-    """_gateway_start_id reads the unit's ExecMainStartTimestampMonotonic."""
-
-    async def fake_run_cmd(cmd, **kw):
-        assert "show" in cmd and "--value" in cmd
-        assert any("ExecMainStartTimestampMonotonic" in c for c in cmd)
-        return (0, "123456789\n", "")
-
-    with (
-        patch.object(runtime_mod, "_run_cmd", side_effect=fake_run_cmd),
-        patch.object(live_mod, "sys", MagicMock(platform="linux")),
-        patch.object(
-            live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
-        ),
-    ):
-        assert await mod._gateway_start_id() == "123456789"
-
-
-@pytest.mark.asyncio
-async def test_gateway_start_id_none_on_non_linux():
-    """Non-Linux / no systemctl degrades to None (no hang in 'restarting')."""
-    with (
-        patch.object(live_mod, "sys", MagicMock(platform="darwin")),
-        patch.object(live_mod, "shutil", MagicMock(which=MagicMock(return_value=None))),
-    ):
-        assert await mod._gateway_start_id() is None
-
-
-@pytest.mark.asyncio
-async def test_gateway_start_id_none_on_zero_empty_or_error():
-    """A '0'/empty stamp or a failed probe all normalise to None."""
-    with (
-        patch.object(live_mod, "sys", MagicMock(platform="linux")),
-        patch.object(
-            live_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
-        ),
-    ):
-        with patch.object(
-            runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "0\n", "")
-        ):
-            assert await mod._gateway_start_id() is None
-        with patch.object(
-            runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "\n", "")
-        ):
-            assert await mod._gateway_start_id() is None
-        with patch.object(
-            runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(1, "", "err")
-        ):
-            assert await mod._gateway_start_id() is None
-
-
-@pytest.mark.asyncio
 async def test_api_health_includes_start_id():
     """/api/health carries the current start identity for the restart handshake."""
     with patch.object(live_mod, "_gateway_start_id", new_callable=AsyncMock, return_value="98765"):
@@ -648,20 +596,6 @@ def test_kill_tree_survives_an_already_dead_descendant():
 
     # 333 is still attempted after 222's ProcessLookupError.
     assert [c.args[0] for c in km.call_args_list] == [111, 222, 333]
-
-
-def test_live_program_missing_reason_names_the_non_destructive_repairs():
-    """`service install` rewrites the whole plist, discarding operator env.
-
-    Naming it as THE repair would contradict the reason this reconcile exists, so
-    the guidance points at the two routes that leave the agent definition alone.
-    """
-    reason = mod._make_live_status_error("live_program_missing")
-
-    assert "Make live" in reason
-    assert "source checkout" in reason
-    # The destructive route may be mentioned as a contrast, never as the remedy.
-    assert "discard" in reason
 
 
 # --- serving install vs managed checkout --------------------------------------

@@ -24,6 +24,11 @@ Every pointer-derived read (:func:`pointer_state`, ``_live_worktree_path``,
 ``_staged_target_resolved``) therefore goes through that provider. A process with
 none installed is refused with :class:`PointerUnavailable`; nothing here reads the
 pointer file.
+
+The gateway's service, whether a restart from the dashboard runs by itself and why
+not, comes in the same answer (its ``service`` object, App Kit level 78): Kiro Crew
+asks its own restart check, the one its cutover acts on, so nothing here probes a
+service manager.
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable
 
-from . import _facade_mirror, _host, gateway_service
+from . import _facade_mirror, _host
 from .live_leases import (
     _LEASE_CONFIRMS,
     _LEASE_LOSS_EVENTS,
@@ -44,21 +49,25 @@ from .live_leases import (
     _REMOVAL_LEASE_TTL_SECS,
     LeaseOutcome,
 )
-from .live_plan import (
-    _make_live_status_error,
-    _manual_restart_command,
-)
-from .live_service import (
-    _foreground_backend,
-    _foreground_eligible,
-    _gateway_backend,
-    _gateway_service_active,
-    _gateway_start_id,
-    _in_pod,
-    _live_gateway_unit,
-    _live_user_unit_status,
-)
 from .loop_lock import LoopBoundLock
+
+
+@dataclass(frozen=True)
+class GatewayService:
+    """The ``service`` object of Kiro Crew's ``GET /api/gateway/live-target`` answer.
+
+    ``manager`` is ``"systemd"``, ``"launchd"`` or ``"foreground"`` while a restart from
+    the dashboard runs by itself, else ``None``, and ``active`` is whether one does.
+    ``start_id`` is the running gateway's start identity (digits) or ``None``;
+    ``reason`` is ``None`` while ``active``, else Kiro Crew's remedy for why a restart is
+    manual; ``manual_restart_command`` is the command that finishes one by hand.
+    """
+
+    manager: str | None
+    active: bool
+    start_id: str | None
+    reason: str | None
+    manual_restart_command: str
 
 
 @dataclass(frozen=True)
@@ -77,6 +86,9 @@ class PointerState:
     runs from a packaged / site-packages install, so it cannot confirm the pointer's
     checkout is the code being executed. The fleet view shows that row as "live?"
     rather than "live".
+
+    ``service`` is the answer's service object, or ``None`` when it carried none the
+    broker could read: the service state is then unknown, which hides Restart.
     """
 
     live: str | None
@@ -84,6 +96,7 @@ class PointerState:
     staged_cancel_available: bool
     previous: str | None = None
     live_verified: bool = True
+    service: GatewayService | None = None
 
 
 class PointerUnavailable(RuntimeError):
@@ -280,72 +293,89 @@ async def _live_worktree_path(*, fresh: bool = False) -> str | None:
     return (await pointer_state(fresh=fresh)).live
 
 
-# --- gateway service detection ---
+# --- the gateway's service, as the pointer read reports it ---
 
 # Serialises this process's worktree removals: ``worktree_ops_removal`` holds it from
 # the protection re-check through ``git worktree remove``.
 _MAKE_LIVE_LOCK = LoopBoundLock()
 
+#: The reason shown while the pointer read, and with it the service object, could not
+#: be read: whether a restart would run by itself is then unknown.
+_SERVICE_UNKNOWN_REASON = (
+    "the gateway's service state could not be read, so Dev Fleet cannot restart it for you"
+)
+#: Appended to a manual reason while the pointer names no live worktree.
+_UNKNOWN_WORKTREE_HINT = (
+    ". The running gateway does not belong to any known worktree, so "
+    "restarting it would not apply a Pull+Build of the main checkout"
+)
 
-async def _gateway_service_reason() -> str | None:
-    """Human-readable reason the gateway service cannot be driven, or ``None``.
 
-    Reuses the make-live eligibility codes so one probe explains both controls.
-    The live-checkout hint is appended for the case that motivated this field:
-    on a packaged desktop app the gateway runs from inside the bundle, so even a
-    successful restart would not pick up a Pull+Build of the main checkout — and
-    the previous UI said nothing at all.
+def _gateway_service_active(pointer: PointerState | None) -> bool:
+    """Whether a restart from the dashboard runs by itself, per *pointer*'s service.
+
+    ``None`` (the pointer read failed) and a service object the broker could not read
+    are both "unknown", which is not active.
     """
-    if await _gateway_service_active():
+    return pointer is not None and pointer.service is not None and pointer.service.active
+
+
+def _gateway_service_reason(pointer: PointerState | None) -> str | None:
+    """Human-readable reason a restart from the dashboard is manual, or ``None``.
+
+    *pointer* is the one snapshot the fleet view reads, ``None`` when that read failed.
+    The reason is Kiro Crew's own, from the service object. The live-checkout hint is
+    appended while the pointer names no live worktree, the case that motivated this
+    field: on a packaged desktop app the gateway runs from inside the bundle, so even a
+    successful restart would not pick up a Pull+Build of the main checkout. An outage
+    is "unknown", not "no worktree", so it gets no hint.
+    """
+    if _gateway_service_active(pointer):
         return None
-    status = await _live_user_unit_status()
-    # The message names the live unit, which a stat picks: render it off the loop.
-    reason = await gateway_service._off_loop(_make_live_status_error, status)
-    if status in {"no_agent", "no_user_unit"}:
-        # The pointer read goes through the broker in the backend. An outage there
-        # is "unknown", not "no worktree": the hint below is advisory, and raising
-        # out of a payload field would collapse the whole fleet view to an error
-        # when the rows themselves are fine.
-        try:
-            unknown_worktree = await _live_worktree_path() is None
-        except PointerUnavailable:
-            unknown_worktree = False
-        if unknown_worktree:
-            reason += (
-                ". The running gateway does not belong to any known worktree, so "
-                "restarting it would not apply a Pull+Build of the main checkout"
-            )
+    if pointer is None or pointer.service is None:
+        return _SERVICE_UNKNOWN_REASON
+    reason = pointer.service.reason or _SERVICE_UNKNOWN_REASON
+    if pointer.live is None:
+        reason += _UNKNOWN_WORKTREE_HINT
     return reason
 
 
+def _manual_restart_command(pointer: PointerState | None) -> str | None:
+    """The command that finishes a restart by hand, as Kiro Crew names it, or ``None``."""
+    if pointer is None or pointer.service is None:
+        return None
+    return pointer.service.manual_restart_command
+
+
+async def _gateway_start_id() -> str | None:
+    """The live gateway's start identity, from the pointer read, or ``None``.
+
+    Read from the broker's cached answer, never ``fresh``: a restart's successor reaps
+    every app backend, so the backend that answers after one starts with no cache and
+    reads the new identity, while the old one can only report the old identity, which
+    the page reads as "not back yet". An outage, or no identity, is ``None``.
+    """
+    try:
+        pointer = await pointer_state()
+    except PointerUnavailable:
+        return None
+    return None if pointer.service is None else pointer.service.start_id
+
+
 __all__ = (
+    "GatewayService",
     "PointerProvider",
     "LeaseOutcome",
     "PointerState",
     "PointerUnavailable",
     "RemovalLeaseClient",
-    "_GATEWAY_SERVICE_ACTIVE",
-    "_GATEWAY_SERVICE_CHECK_AT",
-    "_GATEWAY_SERVICE_TTL",
-    "_LIVE_GATEWAY_LABEL",
-    "_LIVE_GATEWAY_UNITS",
     "_MAKE_LIVE_LOCK",
-    "_foreground_backend",
-    "_foreground_eligible",
-    "_gateway_backend",
-    "_gateway_label",
     "_gateway_service_active",
     "_gateway_service_reason",
     "_gateway_start_id",
-    "_gateway_unit_name",
-    "_in_pod",
-    "_live_gateway_unit",
-    "_live_user_unit_status",
     "_live_worktree_path",
-    "_make_live_status_error",
     "_manual_restart_command",
     "_own_checkout_path",
-    "_settle_live_gateway_unit",
     "_staged_target_resolved",
     "confirm_removal_lease",
     "install_removal_lease_client",
@@ -366,16 +396,12 @@ __all__ = (
 # the owner of its responsibility:
 #   ``live_leases`` -- the holder's side of a removal lease: its outcome, loss events,
 #     confirmations and timings
-#   ``live_service`` -- the own-package probe the removal guard uses, and the live
-#     gateway as a service: unit, backend, probes
-#   ``live_plan`` -- the operator-facing text for a service that cannot be driven and the
-#     manual restart command
+#   ``live_checkout`` -- the own-package probe the removal guard uses
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     f"{__package__}.live_leases",
-    f"{__package__}.live_service",
-    f"{__package__}.live_plan",
+    f"{__package__}.live_checkout",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
@@ -385,46 +411,9 @@ _EXPORTS.update(_facade_mirror.install(sys.modules[__name__], _OWNERS, excluded=
 sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from .live_checkout import _own_checkout_path  # noqa: F401
     from .live_leases import (  # noqa: F401
         _REMOVAL_LEASE_GRACE_SECS,
         confirm_removal_lease,
         removal_lease_lost,
-    )
-    from .live_service import (  # noqa: F401
-        _CGROUP_WALK,
-        _GATEWAY_SERVICE_ACTIVE,
-        _GATEWAY_SERVICE_CHECK_AT,
-        _GATEWAY_SERVICE_INFLIGHT,
-        _GATEWAY_SERVICE_TTL,
-        _GATEWAY_START_ID_CACHE,
-        _GATEWAY_START_ID_INFLIGHT,
-        _GATEWAY_START_ID_TTL,
-        _LIVE_GATEWAY_LABEL,
-        _LIVE_GATEWAY_UNIT_RUNNING,
-        _LIVE_GATEWAY_UNITS,
-        _PROC_READ_LIMIT,
-        _UNIT_RUNNING_STATES,
-        _cached_gateway_start_id,
-        _gateway_label,
-        _gateway_service_probe,
-        _gateway_start_id_read,
-        _gateway_unit_name,
-        _joinable,
-        _own_checkout_path,
-        _own_gateway_unit,
-        _parent_pid,
-        _present_gateway_units,
-        _read_cgroup,
-        _settle_gateway_unit,
-        _settle_live_gateway_unit,
-        _user_unit_dir,
-        _user_unit_in_cgroup,
-    )
-
-if TYPE_CHECKING:  # names it serves from outside the owner family, from their homes
-    from kiro_crew import (  # noqa: F401
-        platform_compat,
-    )
-    from kiro_crew.instances import (  # noqa: F401
-        run_marker,
     )
