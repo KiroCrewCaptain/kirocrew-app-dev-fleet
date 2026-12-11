@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import re
@@ -34,7 +35,6 @@ from ._host import (
     node_bin_dirs,
     sandboxed_argv_async,
     scrub_outbound,
-    sdk_level,
     trusted_system_bin,
 )
 from ._vendored import PodEnvFiles, env_key_allowed, pod_env_files
@@ -44,8 +44,19 @@ from kiro_crew.sandbox import RLIMIT_PROFILE_BUILD, create_subprocess_limited
 
 logger = logging.getLogger(f"{__package__}.server")
 
-#: The App Kit level whose sandboxed spawn takes ``keep_session_services``.
-KEEP_SESSION_SERVICES_LEVEL = 85
+
+def _spawn_takes_keep_session_services() -> bool:
+    """Whether this gateway's ``sandboxed_argv_async`` accepts ``keep_session_services``.
+
+    Decided on the function itself, not on an App Kit level: a level says how many seams
+    have shipped, not that this keyword is one of them. A signature that cannot be read
+    leaves the keyword out, which is the behaviour before it existed.
+    """
+    try:
+        params = inspect.signature(sandboxed_argv_async).parameters
+    except (TypeError, ValueError):
+        return False
+    return "keep_session_services" in params
 
 
 def _redact(text: str) -> str:
@@ -699,9 +710,10 @@ async def _run_cmd(
     """Run a subprocess asynchronously, return (returncode, stdout, stderr).
 
     ``keep_session_services`` is for the pod CLI calls that start, stop or read pod
-    units only. On a gateway at App Kit level 85 or later it asks the SDK to leave the
-    user service manager reachable for that one child, which Kiro Crew's sandbox keeps
-    from every other sandboxed child; a gateway below 85 reaches it anyway.
+    units only. On a gateway whose sandboxed spawn takes that keyword it asks the SDK to
+    leave the user service manager reachable for that one child, which Kiro Crew's
+    sandbox keeps from every other sandboxed child; a gateway without it reaches the
+    manager anyway.
 
     *mode* is ``standard`` or ``strict``: the tier the hook-name scan and the child are
     prepared at, and the one the credential helpers follow (added at ``standard`` only).
@@ -790,7 +802,7 @@ async def _run_cmd(
         # the sandbox backend with a blocking subprocess.
         keep = (
             {"keep_session_services": True}
-            if keep_session_services and sdk_level() >= KEEP_SESSION_SERVICES_LEVEL
+            if keep_session_services and _spawn_takes_keep_session_services()
             else {}
         )
         cmd, env, cleanup = await sandboxed_argv_async(

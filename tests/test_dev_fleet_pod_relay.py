@@ -362,21 +362,64 @@ def test_only_pod_unit_calls_keep_the_user_manager(args: list[str], keeps: bool)
     assert pod_cli.keeps_session_services(args) is keeps
 
 
+def _spawn_with_the_keyword(seen: list[dict[str, Any]]):
+    """A stand-in with the exact signature of a core whose spawn takes the keyword."""
+
+    async def sandboxed_argv_async(cmd, mode="standard", *, env=None, keep_session_services=False):
+        seen.append({"mode": mode, "env": env, "keep_session_services": keep_session_services})
+        raise RuntimeError("stop before the spawn")
+
+    return sandboxed_argv_async
+
+
+def _spawn_without_the_keyword(seen: list[dict[str, Any]]):
+    """A stand-in with the exact signature of a core whose spawn has no such keyword.
+
+    It accepts no other keyword, so a call that passes one raises ``TypeError`` here as
+    it would on that core.
+    """
+
+    async def sandboxed_argv_async(cmd, mode="standard", *, env=None):
+        seen.append({"mode": mode, "env": env})
+        raise RuntimeError("stop before the spawn")
+
+    return sandboxed_argv_async
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("level, keep, named", [(85, True, True), (84, True, False), (85, False, False)])
-async def test_the_spawn_asks_for_it_only_on_a_gateway_that_has_it(
-    monkeypatch, level: int, keep: bool, named: bool
+@pytest.mark.parametrize("keep", [True, False])
+async def test_a_core_whose_spawn_takes_the_keyword_is_asked_only_on_a_pod_unit_call(
+    monkeypatch, keep: bool
 ) -> None:
     from backend import runtime
 
     seen: list[dict[str, Any]] = []
-
-    async def _prepare(cmd, **kwargs):
-        seen.append(kwargs)
-        raise RuntimeError("stop before the spawn")
-
-    monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
-    monkeypatch.setattr(runtime, "sdk_level", lambda ctx=None: level)
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _spawn_with_the_keyword(seen))
     rc, _out, err = await runtime._run_cmd(["/bin/true"], keep_session_services=keep)
     assert rc == -1 and "sandbox unavailable" in err
-    assert ("keep_session_services" in seen[0]) is named
+    assert seen[0]["keep_session_services"] is keep
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep", [True, False])
+async def test_a_core_whose_spawn_lacks_the_keyword_is_never_passed_it(
+    monkeypatch, keep: bool
+) -> None:
+    """Whatever App Kit level it reports: a level is no proof the keyword shipped."""
+    from backend import runtime
+
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(runtime, "sandboxed_argv_async", _spawn_without_the_keyword(seen))
+    rc, _out, err = await runtime._run_cmd(["/bin/true"], keep_session_services=keep)
+    assert rc == -1 and "sandbox unavailable" in err
+    assert seen == [{"mode": seen[0]["mode"], "env": seen[0]["env"]}]
+
+
+def test_an_unreadable_signature_leaves_the_keyword_out(monkeypatch) -> None:
+    from backend import runtime
+
+    def _unreadable(obj):
+        raise ValueError("no signature")
+
+    monkeypatch.setattr(runtime.inspect, "signature", _unreadable)
+    assert runtime._spawn_takes_keep_session_services() is False
