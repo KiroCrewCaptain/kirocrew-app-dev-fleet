@@ -257,6 +257,36 @@ def test_the_backend_reads_no_service_internals():
         assert "agent_confinement_evidence" not in path.read_text(encoding="utf-8"), path.name
 
 
+#: What the grant card read before the gateway asked for it
+#: (``ctx.lifecycle.request_host_exec_grant``): the grant writer, the record lock and
+#: governance read, the dashboard's tab key, the event log and the shared decisions.
+_GRANT_CARD_INTERNALS = (
+    "kiro_crew.apps.host_exec_grants",
+    "kiro_crew.apps.manager",
+    "kiro_crew.dashboard.chat_utils_slots",
+    "kiro_crew.sel",
+    "kiro_crew.shared_crew",
+)
+
+
+def test_the_backend_asks_for_its_grant_through_the_context_only():
+    """No module writes the grant, raises a card or reads the dashboard state itself."""
+    for path in sorted(BACKEND.glob("*.py")):
+        for node in ast.walk(_tree(path)):
+            for module in _imported_modules(node):
+                assert not any(
+                    module == banned or module.startswith(banned + ".")
+                    for banned in _GRANT_CARD_INTERNALS
+                ), (module, path.name)
+            if isinstance(node, ast.Attribute):
+                assert node.attr != "request_approval", path.name
+                assert not (
+                    node.attr == "app"
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "request"
+                ), path.name
+
+
 def test_the_checkout_layout_is_the_running_packages():
     """A managed checkout's package folder is named after the running package's own."""
     from kiro_crew.apps import backend_sdk
@@ -418,8 +448,8 @@ async def test_each_hook_binds_the_context_the_gateway_hands_it(monkeypatch, tmp
     assert seen == [handed, None]
 
 
-def _pinned_context_seam_levels() -> dict[str, int]:
-    """``_CONTEXT_SEAMS`` of the pinned Kiro Crew's ``scripts/adoption_pin.py``."""
+def _pinned_context_seam_levels(table: str = "_CONTEXT_SEAMS") -> dict[str, int]:
+    """*table* of the pinned Kiro Crew's ``scripts/adoption_pin.py``."""
     import kiro_crew
 
     script = Path(kiro_crew.__file__).resolve().parents[2] / "scripts" / "adoption_pin.py"
@@ -428,16 +458,17 @@ def _pinned_context_seam_levels() -> dict[str, int]:
     for node in _tree(script).body:
         if (
             isinstance(node, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == "_CONTEXT_SEAMS" for t in node.targets)
+            and any(isinstance(t, ast.Name) and t.id == table for t in node.targets)
         ):
             return ast.literal_eval(node.value)
-    raise AssertionError("adoption_pin.py has no _CONTEXT_SEAMS table")
+    raise AssertionError(f"adoption_pin.py has no {table} table")
 
 
 def test_each_context_seam_is_published_at_its_level(gateway_ctx):
     """Every seam the gateway side reads is on a real context, at the level the pin's
     adoption tool lists, and at or below the app's required level."""
     pinned = _pinned_context_seam_levels()
+    pinned_methods = _pinned_context_seam_levels("_CONTEXT_SEAM_METHODS")
     for name, level in _host.SEAM_LEVELS.items():
         assert level <= _host.REQUIRED_SDK_LEVEL, name
         owner, _, method = name.partition(".")
@@ -445,6 +476,8 @@ def test_each_context_seam_is_published_at_its_level(gateway_ctx):
         assert seam is not None, name
         if method:
             assert callable(getattr(seam, method)), name
+            if name in pinned_methods:
+                assert pinned_methods[name] == level, name
         elif owner in pinned:
             assert pinned[owner] == level, name
         else:
@@ -501,18 +534,44 @@ async def test_with_no_context_every_gate_refuses(monkeypatch):
     }
     async with _host.checkout_start_reservation("/wt/a") as reserved:
         assert reserved is False
+    asked = await _host.request_host_exec_grant(request, text="t", purpose="p", wait_secs=0)
+    assert asked == ""
 
 
-def test_a_gate_whose_seam_raises_refuses(monkeypatch, gateway_ctx):
+@pytest.mark.asyncio
+async def test_a_gate_whose_seam_raises_refuses(monkeypatch, gateway_ctx):
     def _boom(*_a, **_k):
         raise RuntimeError("seam failed")
 
     monkeypatch.setattr(gateway_ctx, "is_local_internal_caller", _boom)
     monkeypatch.setattr(gateway_ctx.lifecycle, "is_enabled", _boom)
     monkeypatch.setattr(gateway_ctx.lifecycle, "host_exec_granted", _boom)
+    monkeypatch.setattr(gateway_ctx.lifecycle, "request_host_exec_grant", _boom)
     assert _host.is_local_internal_caller(object()) is False
     assert _host.is_enabled() is False
     assert _host.host_exec_granted() is False
+    asked = await _host.request_host_exec_grant(object(), text="t", purpose="p", wait_secs=0)
+    assert asked == ""
+
+
+@pytest.mark.asyncio
+async def test_the_grant_ask_is_the_contexts(monkeypatch, gateway_ctx):
+    """The ask is the context's own, and only its two answers come back."""
+    seen: list[tuple[object, str, str, float]] = []
+    answers: list[object] = ["granted", "asked", True, "x"]
+
+    async def _ask(request, *, text, purpose, wait_secs):
+        seen.append((request, text, purpose, wait_secs))
+        return answers[len(seen) - 1]
+
+    monkeypatch.setattr(gateway_ctx.lifecycle, "request_host_exec_grant", _ask)
+    request = object()
+    got = [
+        await _host.request_host_exec_grant(request, text="t", purpose="p", wait_secs=5)
+        for _ in answers
+    ]
+    assert got == ["granted", "asked", "", ""]
+    assert seen == [(request, "t", "p", 5)] * 4
 
 
 @pytest.mark.asyncio
