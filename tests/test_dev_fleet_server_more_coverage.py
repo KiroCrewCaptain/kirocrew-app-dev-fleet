@@ -798,15 +798,14 @@ def test_kill_tree_sync_tolerates_primary_kill_failure(monkeypatch):
 
 # pod config + request-body validation
 def test_load_cfg_none_when_pod_config_unloadable(monkeypatch):
-    """A pod config that will not load degrades to None, never an exception."""
+    """A pod env-file location that cannot be worked out degrades to None, never an
+    exception."""
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
 
-    class _Boom:
-        @staticmethod
-        def load():
-            raise RuntimeError("no pods dir")
+    def _boom():
+        raise RuntimeError("no home directory")
 
-    monkeypatch.setattr(runtime, "PodConfig", _Boom, raising=False)
+    monkeypatch.setattr(runtime, "pod_env_files", _boom)
     assert runtime._load_cfg() is None
 
 

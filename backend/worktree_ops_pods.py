@@ -33,8 +33,8 @@ _POD_DOWN_TIMEOUT_SECS = POD_HOLD_BUDGET_SECS + SYSTEMCTL_STOP_WAIT_SECS + 45
 def _read_pin_strict(cfg: Any, name: str) -> tuple[bool, str | None]:
     """Read the pod's pinned CHECKOUT with failures PROPAGATED.
 
-    Returns ``(env_file_exists, checkout_or_none)``. Unlike
-    ``rt.read_env_file`` (which swallows OSError and returns ``{}``), a read
+    Returns ``(env_file_exists, checkout_or_none)``. Unlike the pod runtime's
+    ``read_env_file`` (which swallows OSError and returns ``{}``), a read
     failure raises — the caller must treat "file exists but cannot be
     positively read" as deny, never as "unpinned". The pin file must be a
     regular non-symlink file resolving inside the pods dir and must not be a
@@ -54,7 +54,7 @@ def _read_pin_strict(cfg: Any, name: str) -> tuple[bool, str | None]:
         raise OSError(f"pin file refused by hooks read gate: {env_path}")
     # A leading UTF-8 byte-order mark (a Windows editor's "UTF-8") would
     # otherwise ride on the first key, so a CHECKOUT pin on line one reads as
-    # absent -- the same mark ``rt._parse_env_text`` drops.
+    # absent -- the same mark the pod runtime's ``_parse_env_text`` drops.
     text = data.decode("utf-8", errors="replace").removeprefix("\ufeff")
     for ln in text.splitlines():
         ln = ln.strip()
@@ -450,8 +450,8 @@ async def _pod_logs(name: str, n: int = 120) -> dict:
 async def _pod_status(name: str) -> dict:
     """One pod's unit state, port and health, as ``kirocrew pod status`` reports it.
 
-    Delegated to the CLI rather than recomposed from ``rt.is_active`` +
-    ``rt.derive_port`` + ``rt.health`` so there is ONE definition of what a pod's
+    Delegated to the CLI rather than recomposed from the pod runtime's ``is_active``,
+    ``derive_port`` and ``health`` so there is ONE definition of what a pod's
     status is. A second composition here would drift from the CLI's the first time
     either side learned a new health verdict (``HEALTH_FOREIGN`` is already one),
     and an agent comparing the two would be told different things about one pod.

@@ -232,8 +232,8 @@ def backend_pointer(_floor_monkeypatch: pytest.MonkeyPatch):
     In the running backend each read goes to ``GET /api/gateway/live-target``
     (``pointer_broker.GatewayPointerBroker``); here it answers ``state``, which reports
     nothing live or staged until a test sets it, and records each read's ``fresh``.
-    Installed, this process is the backend (``live.running_in_backend()``), so it is
-    opt-in: a test that plays the gateway, which reads no pointer, leaves it out.
+    Installed, this process reads pointer state as the backend does, so it is opt-in:
+    a test that plays the gateway, which reads no pointer, leaves it out.
     """
     from backend import live
 

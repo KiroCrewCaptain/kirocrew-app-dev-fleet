@@ -16,15 +16,26 @@ import functools
 import os
 import re
 import sys
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 __all__ = [
+    "ENV_OVERRIDE_KEYS",
+    "ENV_OVERRIDE_MAX_LEN",
     "GRANTS_LEAF",
+    "KIRO_BIN_KEY",
+    "POD_ENV_DIR_ENV",
     "POD_HOLD_BUDGET_SECS",
     "POD_NAME_RE",
     "SYSTEMCTL_STOP_WAIT_SECS",
+    "WINDOWS_RUNNABLE_SUFFIXES",
+    "EnvOverrideError",
+    "PodEnvFiles",
     "env_key_allowed",
+    "parse_env_overrides",
     "parse_version",
+    "pod_env_files",
     "scratch_root",
 ]
 
@@ -43,6 +54,36 @@ POD_HOLD_BUDGET_SECS = 60.0
 
 #: Every name the pod CLI's ``validate_name`` takes. ``pod up`` refuses others: no pod has one.
 POD_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,60}\Z")
+
+#: The pod CLI's override of the folder that holds each pod's env file.
+POD_ENV_DIR_ENV = "KIROCREW_POD_ENV_DIR"
+
+
+@dataclass(frozen=True)
+class PodEnvFiles:
+    """Where the pod CLI keeps each pod's env file: the part of ``PodConfig`` the pin
+    guard reads."""
+
+    pods_dir: Path
+
+    def env_file(self, name: str) -> Path:
+        """Pod *name*'s env file, which holds its pinned ``CHECKOUT=``."""
+        return self.pods_dir / f"{name}.env"
+
+
+def pod_env_files() -> PodEnvFiles:
+    """The env-file folder ``PodConfig.load()`` picks.
+
+    A non-empty ``KIROCREW_POD_ENV_DIR``, anchored with ``expanduser`` then ``abspath`` as
+    the pod CLI anchors every path override, else ``pods`` under the default data home.
+    ``KIROCREW_HOME`` is not read: the pod registry is the host's, so a process with a data
+    home of its own still finds the host's pods.
+    """
+    override = os.environ.get(POD_ENV_DIR_ENV)
+    if override:
+        return PodEnvFiles(Path(os.path.abspath(os.path.expanduser(override))))
+    return PodEnvFiles(_default_data_home() / "pods")
+
 
 # ---------------------------------------------------------------------------
 # The sealed folder: ``kiro_crew.apps.host_exec_grants.GRANTS_LEAF``
@@ -103,6 +144,99 @@ def env_key_allowed(key: str, allowed: frozenset[str] | tuple[str, ...]) -> bool
 
 
 # ---------------------------------------------------------------------------
+# Pod env overrides: ``kiro_crew.pod.env_overrides`` and
+# ``kiro_crew.platform_compat.is_executable_file``
+# ---------------------------------------------------------------------------
+
+#: The agent binary a pod's gateway spawns, the test seam for an agent that fails.
+KIRO_BIN_KEY = "KIROCREW_KIRO_BIN"
+
+#: Every key ``pod up --env`` accepts. Each names a path to a test double, never a secret.
+ENV_OVERRIDE_KEYS: tuple[str, ...] = (KIRO_BIN_KEY,)
+
+#: Bound on one value, so an unbounded string never reaches argv or the env file.
+ENV_OVERRIDE_MAX_LEN = 1024
+
+#: The suffixes a file needs to count as runnable on Windows, which has no execute bit.
+WINDOWS_RUNNABLE_SUFFIXES: tuple[str, ...] = (".sh", ".ps1", ".cmd", ".bat", ".py", ".exe")
+
+
+class EnvOverrideError(ValueError):
+    """A ``KEY=VALUE`` override named an unknown key or carried an unusable value."""
+
+
+def _is_executable_file(path: str) -> bool:
+    """A regular file this platform would run: an execute bit, or on Windows a suffix."""
+    try:
+        if not os.path.isfile(path):
+            return False
+        if IS_WINDOWS:
+            return os.path.splitext(path)[1].lower() in WINDOWS_RUNNABLE_SUFFIXES
+        return os.access(path, os.X_OK)
+    except OSError:
+        return False
+
+
+def _checked_override(key: str, value: str) -> str:
+    """The value to record for *key*, or :class:`EnvOverrideError`.
+
+    An empty value means "no override". A non-empty ``KIROCREW_KIRO_BIN`` must be an
+    absolute path to a non-empty executable file, or the pod would boot the real
+    ``kiro-cli`` while it looks overridden.
+    """
+    if len(value) > ENV_OVERRIDE_MAX_LEN:
+        raise EnvOverrideError(
+            f"--env {key}: value is longer than {ENV_OVERRIDE_MAX_LEN} characters"
+        )
+    if "\x00" in value or value.splitlines() not in ([], [value]):
+        raise EnvOverrideError(f"--env {key}: value must be a single line")
+    if not value:
+        return value
+    if key == KIRO_BIN_KEY:
+        path = os.path.expanduser(value)
+        if not os.path.isabs(path):
+            raise EnvOverrideError(f"--env {key}: {value!r} is not an absolute path")
+        if not _is_executable_file(path):
+            raise EnvOverrideError(f"--env {key}: {value!r} is not an executable file")
+        try:
+            empty = os.path.getsize(path) == 0
+        except OSError as exc:
+            raise EnvOverrideError(f"--env {key}: {value!r} cannot be read ({exc})") from exc
+        if empty:
+            raise EnvOverrideError(f"--env {key}: {value!r} is an empty file")
+        return path
+    return value
+
+
+def parse_env_overrides(entries: Iterable[str]) -> dict[str, str]:
+    """``KEY=VALUE`` strings as a checked mapping, as ``pod up --env`` reads them.
+
+    Raises :class:`EnvOverrideError` for a missing ``=``, a key outside
+    :data:`ENV_OVERRIDE_KEYS`, a key given twice, or a value the checks refuse. An empty
+    value is dropped: it asks for no override.
+    """
+    out: dict[str, str] = {}
+    seen: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, str):
+            raise EnvOverrideError("--env entries must be KEY=VALUE strings")
+        key, sep, value = entry.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise EnvOverrideError(f"--env {entry!r}: expected KEY=VALUE")
+        if key not in ENV_OVERRIDE_KEYS:
+            allowed = ", ".join(ENV_OVERRIDE_KEYS)
+            raise EnvOverrideError(f"--env {key}: not an allowed key (allowed: {allowed})")
+        if key in seen:
+            raise EnvOverrideError(f"--env {key}: given more than once")
+        seen.add(key)
+        checked = _checked_override(key, value)
+        if checked:
+            out[key] = checked
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Agent scratch: ``kiro_crew.agent_scratch.scratch_root``
 # ---------------------------------------------------------------------------
 
@@ -124,6 +258,11 @@ def _is_unsafe_home(p: Path) -> bool:
     return p.parts[:3] in _UNSAFE_RESOLVED_PREFIXES
 
 
+def _default_data_home() -> Path:
+    """Kiro Crew's default data home, ``~/.kiro/crew``, whatever ``KIROCREW_HOME`` says."""
+    return Path.home() / ".kiro" / "crew"
+
+
 def _data_home() -> Path:
     """Kiro Crew's data home: a safe ``KIROCREW_HOME``, else ``~/.kiro/crew``."""
     override = os.environ.get("KIROCREW_HOME")
@@ -131,7 +270,7 @@ def _data_home() -> Path:
         resolved = Path(override).expanduser().resolve()
         if not _is_unsafe_home(resolved):
             return resolved
-    return Path.home() / ".kiro" / "crew"
+    return _default_data_home()
 
 
 def scratch_root() -> Path:

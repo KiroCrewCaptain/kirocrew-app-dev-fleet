@@ -678,11 +678,13 @@ async def test_pod_up_always_boots_with_no_token(
     """Wherever the start runs, and with or without a pod config, the boot mints nothing."""
     from unittest.mock import AsyncMock
 
-    from backend import live, repository, runtime, worktree_ops
+    from backend import live, pointer_broker, repository, runtime, worktree_ops
 
     checkout = os.path.realpath("/w")
     handle = {"name": "kc-wt-1", "status": "up", "port": 7913, "checkout": checkout}
-    monkeypatch.setattr(live, "running_in_backend", lambda: in_backend)
+    # The backend holds a pointer provider and the gateway none; the start reads neither.
+    provider = pointer_broker.unconfigured_provider("not read here") if in_backend else None
+    monkeypatch.setattr(live, "_POINTER_PROVIDER", provider)
     monkeypatch.setattr(runtime, "_load_cfg", lambda: cfg)
     monkeypatch.setattr(
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))

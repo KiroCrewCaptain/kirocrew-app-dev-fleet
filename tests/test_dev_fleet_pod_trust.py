@@ -146,12 +146,14 @@ async def test_the_start_pins_the_checkout_it_checked(fleet, monkeypatch):
     """With no pin the CLI resolves the name through git, where another worktree's
     branch can answer to it, so the start hands the CLI the checked path, resolved,
     to pin and boot under the pod's lock. Nothing pins it in process."""
-    from backend import live
+    from backend import live, pointer_broker
+    from kiro_crew.pod import runtime as pinned_rt
 
     monkeypatch.setattr(repository, "MAIN_REPO_INFERRED", False)
     monkeypatch.setattr(runtime, "_load_cfg", lambda: object())
-    monkeypatch.setattr(live, "running_in_backend", lambda: True)
-    monkeypatch.setattr(runtime.rt, "pin_checkout", lambda *_a: pytest.fail("pinned here"))
+    provider = pointer_broker.unconfigured_provider("not read here")
+    monkeypatch.setattr(live, "_POINTER_PROVIDER", provider)
+    monkeypatch.setattr(pinned_rt, "pin_checkout", lambda *_a: pytest.fail("pinned here"))
 
     assert (await worktree_ops._pod_up("wt"))["ok"] is True
     argv = fleet["cli"].await_args.args[0]

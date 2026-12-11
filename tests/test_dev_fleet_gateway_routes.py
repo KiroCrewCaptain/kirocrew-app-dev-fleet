@@ -669,7 +669,6 @@ class TestLiveModuleSeam:
         for name in ("pointer_path", "read_target", "read_target_reason", "read_previous_target"):
             monkeypatch.setattr(live_target, name, _no_read)
         assert live._POINTER_PROVIDER is None
-        assert live.running_in_backend() is False
         for read in (live.pointer_state, live._live_worktree_path, live._staged_target_resolved):
             with pytest.raises(live.PointerUnavailable, match="no live-target provider"):
                 await read()

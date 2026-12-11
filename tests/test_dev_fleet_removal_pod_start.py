@@ -2,8 +2,9 @@
 
 Real: ``worktree_ops._worktree_remove`` and ``worktree_ops._pod_up``, a scratch git
 repository under ``tmp_path`` with real worktrees, and a real ``git worktree remove``.
-Stand-ins: the pod backend (``runtime.rt``, an in-memory set of active pod names) and
-the ``kirocrew pod up`` CLI, which marks the pod active the way its unit does.
+Stand-ins: the pod backend (the pod CLI stand-in's ``rt``, an in-memory set of active
+pod names) and the ``kirocrew pod up`` CLI, which marks the pod active the way its unit
+does.
 
 The two-process tests split the work the way production does: an agent's pod start
 runs in the gateway (this process, serving Kiro Crew's real removal-lease routes on
@@ -21,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import dev_fleet_pod_cli_helpers
 import pytest
 from dev_fleet_pod_cli_helpers import _pod_cli_reads_the_runtime  # noqa: F401 - fixture
 from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
@@ -136,7 +138,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(worktree_ops, "_GIT_MUTATION_LOCK", asyncio.Lock())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
     monkeypatch.setattr(runtime, "_load_cfg", lambda: cfg)
-    monkeypatch.setattr(runtime, "rt", rt)
+    monkeypatch.setattr(dev_fleet_pod_cli_helpers, "rt", rt)
     monkeypatch.setattr(repository, "MAIN_REPO", str(repo))
     monkeypatch.setattr(repository, "_repo", lambda: str(repo))
     monkeypatch.setattr(repository, "_find_worktree", find)

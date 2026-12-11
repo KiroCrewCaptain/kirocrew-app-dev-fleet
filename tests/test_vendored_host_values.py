@@ -53,6 +53,8 @@ from backend import (
 from kiro_crew import _facade_mirror as host_facade_mirror
 from kiro_crew import agent_scratch as host_agent_scratch
 from kiro_crew import platform_compat as host_platform_compat
+from kiro_crew import platform_compat_files as host_platform_compat_files
+from kiro_crew.apps import backend_sdk as host_backend_sdk
 from kiro_crew.apps import host_exec_grants as host_grants
 from kiro_crew.apps import pods_sdk as host_pods_sdk
 from kiro_crew.apps import proxy_auth as host_proxy_auth
@@ -63,7 +65,9 @@ from kiro_crew.dashboard.handlers import _shared as host_shared
 from kiro_crew.gateway_cutover import cutover as host_cutover
 from kiro_crew.gateway_cutover import leases as host_leases
 from kiro_crew.pod import config as host_pod_config
+from kiro_crew.pod import env_overrides as host_env_overrides
 from kiro_crew.pod import runtime as host_pod_runtime
+from kiro_crew.pod import windows as host_pod_windows
 from kiro_crew.testing.clock import ManualClock
 
 
@@ -88,6 +92,108 @@ def test_the_pod_values_are_the_hosts():
     assert worktree_ops_pods._POD_DOWN_TIMEOUT_SECS == (
         host_pods_sdk.HOLD_BUDGET_SECS + host_pod_config.SYSTEMCTL_STOP_WAIT_SECS + 45
     )
+
+
+@pytest.mark.parametrize(
+    "value", [None, "", "pods-here", "~/pods-there"], ids=["unset", "empty", "relative", "home"]
+)
+def test_the_pod_env_files_are_the_hosts(monkeypatch, value):
+    """Unset or empty, the folder is ``pods`` under the default data home; a set one is
+    anchored the way the pod CLI anchors it."""
+    if value is None:
+        monkeypatch.delenv(_vendored.POD_ENV_DIR_ENV, raising=False)
+    else:
+        monkeypatch.setenv(_vendored.POD_ENV_DIR_ENV, value)
+    mine, host = _vendored.pod_env_files(), host_pod_config.PodConfig.load()
+    assert (mine.pods_dir, mine.env_file("wt-1")) == (host.pods_dir, host.env_file("wt-1"))
+
+
+def test_the_windows_pod_check_is_the_hosts():
+    """The ``schtasks.exe`` the pod gate looks for is the pod CLI's: from the fixed system
+    folders, so ``None`` off Windows."""
+    assert runtime.trusted_system_bin("schtasks") == host_pod_windows.schtasks_bin()
+    assert runtime.trusted_system_bin is host_backend_sdk.trusted_system_bin
+
+
+# ---------------------------------------------------------------------------
+# Pod env overrides: the ``env`` check of ``pod_up``
+# ---------------------------------------------------------------------------
+
+
+def _file(path: Path, text: str, mode: int) -> Path:
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
+def _env_entries(root: Path) -> dict[str, list[Any]]:
+    """Each case's ``KEY=VALUE`` entries, with the files they name made under *root*."""
+    runnable = _file(root / "fake-kiro.cmd", "#!/bin/sh\nexit 1\n", 0o755)
+    not_run = _file(root / "fake-kiro.txt", "#!/bin/sh\nexit 1\n", 0o644)
+    empty = _file(root / "empty.cmd", "", 0o755)
+    key = _vendored.KIRO_BIN_KEY
+    return {
+        "a runnable file": [f"{key}={runnable}"],
+        "a relative path": [f"{key}=relative/kiro"],
+        "a missing file": [f"{key}={root / 'missing.cmd'}"],
+        "a file it would not run": [f"{key}={not_run}"],
+        "an empty file": [f"{key}={empty}"],
+        "two lines": [f"{key}={runnable}\nX=1"],
+        "a long value": [f"{key}=/{'x' * 1024}"],
+        "an unknown key": ["AWS_REGION=us-east-1"],
+        "a key given twice": [f"{key}={runnable}", f"{key}={runnable}"],
+        "no equals sign": [key],
+        "not a string": [7],
+        "an empty value": [f"{key}="],
+    }
+
+
+def test_the_env_check_values_are_the_hosts():
+    assert _vendored.KIRO_BIN_KEY == host_env_overrides.KIRO_BIN_KEY
+    assert _vendored.ENV_OVERRIDE_KEYS == host_env_overrides.ALLOWED_KEYS
+    assert _vendored.ENV_OVERRIDE_MAX_LEN == host_env_overrides.MAX_VALUE_LEN
+    assert (
+        _vendored.WINDOWS_RUNNABLE_SUFFIXES
+        == host_platform_compat_files._WINDOWS_RUNNABLE_HOOK_SUFFIXES
+    )
+    assert issubclass(_vendored.EnvOverrideError, ValueError)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "a runnable file",
+        "a relative path",
+        "a missing file",
+        "a file it would not run",
+        "an empty file",
+        "two lines",
+        "a long value",
+        "an unknown key",
+        "a key given twice",
+        "no equals sign",
+        "not a string",
+        "an empty value",
+    ],
+)
+def test_the_env_check_answers_as_the_hosts(tmp_path, case):
+    entries = _env_entries(tmp_path)[case]
+    assert _outcome(_vendored.parse_env_overrides, entries) == _outcome(
+        host_env_overrides.parse_assignments, entries
+    )
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_the_env_check_answers_as_the_hosts_on_either_platform(tmp_path, monkeypatch, windows):
+    """Windows runs a file by its suffix and POSIX by its execute bit; the copy follows both."""
+    monkeypatch.setattr(_vendored, "IS_WINDOWS", windows)
+    monkeypatch.setattr(host_platform_compat_files, "IS_WINDOWS", windows)
+    monkeypatch.setattr(host_platform_compat_files, "IS_POSIX", not windows)
+    cases = _env_entries(tmp_path)
+    picked = ("a runnable file", "a file it would not run", "an empty file", "a missing file")
+    mine = [_outcome(_vendored.parse_env_overrides, cases[c]) for c in picked]
+    host = [_outcome(host_env_overrides.parse_assignments, cases[c]) for c in picked]
+    assert mine == host
 
 
 # ---------------------------------------------------------------------------

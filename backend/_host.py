@@ -57,9 +57,9 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: the backend's read of the app's sealed record (``read_sealed_record``,
 #: ``SealedRecordUnreadable``, 54), the sandbox tier clamp (``stricter_sandbox_mode``,
 #: 48), ``pid_identity_alive`` (27), the file, git, Node, Python child argv and sandbox
-#: tier lookups (22), the no-reparse open (21), the fixed-folder git lookup
-#: (``trusted_git_bin``, 18), the git hook-name scans and their refusal (17), and the rest
-#: of the SDK, the sandbox preparation among it (7).
+#: tier lookups (22), the no-reparse open (21), the fixed-folder git and system tool
+#: lookups (``trusted_git_bin``, ``trusted_system_bin``, 18), the git hook-name scans
+#: and their refusal (17), and the rest of the SDK, the sandbox preparation among it (7).
 REQUIRED_SDK_LEVEL = 79
 
 #: Keywords this app passes that the SDK published after the name they belong to, with
@@ -125,6 +125,7 @@ SDK_NAMES: tuple[str, ...] = (
     "scrub_outbound",
     "stricter_sandbox_mode",
     "trusted_git_bin",
+    "trusted_system_bin",
     "venv_not_mapped_to",
 )
 

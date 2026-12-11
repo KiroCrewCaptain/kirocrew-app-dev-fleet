@@ -28,6 +28,7 @@ from backend import fleet_state as fleet_state_mod
 from backend import pod_cli as pod_cli_mod
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
+from kiro_crew.pod import runtime as pinned_rt
 from backend import worktree_ops as worktree_ops_mod
 
 # Removal and the fleet payload run in the backend: their pointer reads go to Kiro
@@ -429,7 +430,7 @@ async def test_remove_proceeds_when_session_bus_absent():
         ),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "require_backend", side_effect=absent_backend),
+        patch.object(pinned_rt, "require_backend", side_effect=absent_backend),
         patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "", "")),
         patch.object(
             repository_mod, "_upstream_remote", new_callable=AsyncMock, return_value="origin"
@@ -469,17 +470,17 @@ async def test_remove_refuses_stale_explicit_bus_address(monkeypatch):
         ),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "IS_MACOS", False),
-        patch.object(runtime_mod.rt, "IS_WINDOWS", False),
-        patch.object(runtime_mod.rt, "IS_LINUX", True),
-        patch.object(runtime_mod.rt.shutil, "which", return_value="/usr/bin/systemctl"),
+        patch.object(pinned_rt, "IS_MACOS", False),
+        patch.object(pinned_rt, "IS_WINDOWS", False),
+        patch.object(pinned_rt, "IS_LINUX", True),
+        patch.object(pinned_rt.shutil, "which", return_value="/usr/bin/systemctl"),
         patch.object(
-            runtime_mod.rt.platform_compat,
+            pinned_rt.platform_compat,
             "trusted_system_bin",
             return_value="/usr/bin/systemctl",
         ),
         patch.object(
-            runtime_mod.rt,
+            pinned_rt,
             "_run",
             return_value=SimpleNamespace(returncode=1, stdout="", stderr=detail),
         ),
@@ -519,8 +520,8 @@ async def test_remove_still_fails_on_non_pod_exceptions():
         ),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "require_backend", return_value=None),
-        patch.object(runtime_mod.rt, "active_names", side_effect=OSError("disk on fire")),
+        patch.object(pinned_rt, "require_backend", return_value=None),
+        patch.object(pinned_rt, "active_names", side_effect=OSError("disk on fire")),
         patch.object(
             repository_mod, "_upstream_remote", new_callable=AsyncMock, return_value="origin"
         ),
@@ -618,7 +619,7 @@ def _remove_stubs(pod_root, **extra):
             return_value=SimpleNamespace(pod_root=pod_root, home_dir=lambda n: pod_root / n),
         ),
         "avail": patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        "backend": patch.object(runtime_mod.rt, "require_backend", return_value=None),
+        "backend": patch.object(pinned_rt, "require_backend", return_value=None),
         "listing": patch.object(pod_cli_mod, "listing", _Pods()),
         "down": patch.object(
             pod_cli_mod, "down", AsyncMock(side_effect=AssertionError("unexpected pod down"))
@@ -963,10 +964,10 @@ async def test_remove_names_the_home_it_cannot_reclaim(tmp_path, caplog):
         for cm in _remove_stubs(
             tmp_path,
             backend=patch.object(
-                runtime_mod.rt, "require_backend", side_effect=PodBackendAbsent("no session bus")
+                pinned_rt, "require_backend", side_effect=PodBackendAbsent("no session bus")
             ),
-            unit=patch.object(runtime_mod.rt, "unit_state", return_value=("inactive", 0)),
-            home=patch.object(runtime_mod.rt, "pod_home", return_value=Path("/pods/feat-x")),
+            unit=patch.object(pinned_rt, "unit_state", return_value=("inactive", 0)),
+            home=patch.object(pinned_rt, "pod_home", return_value=Path("/pods/feat-x")),
         ):
             stack.enter_context(cm)
         with caplog.at_level("WARNING"):

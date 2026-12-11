@@ -32,6 +32,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import dev_fleet_pod_cli_helpers
 import pytest
 from dev_fleet_pod_cli_helpers import _pod_cli_reads_the_runtime  # noqa: F401 - fixture
 from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
@@ -598,7 +599,7 @@ async def test_pod_guard_active_pod_without_pin_denies(monkeypatch):
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
     monkeypatch.setattr(worktree_ops, "_read_pin_strict", lambda cfg, name: (False, None))
     monkeypatch.setattr(
-        runtime, "rt", SimpleNamespace(active_names=lambda cfg: {"feat"}), raising=False
+        dev_fleet_pod_cli_helpers, "rt", SimpleNamespace(active_names=lambda cfg: {"feat"})
     )
     assert "unattributable pod identity" in (await worktree_ops._pod_checkout_guard("feat") or "")
 
@@ -612,7 +613,7 @@ async def test_pod_guard_inactive_pod_without_pin_allows(monkeypatch):
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
     monkeypatch.setattr(worktree_ops, "_read_pin_strict", lambda cfg, name: (False, None))
     monkeypatch.setattr(
-        runtime, "rt", SimpleNamespace(active_names=lambda cfg: set()), raising=False
+        dev_fleet_pod_cli_helpers, "rt", SimpleNamespace(active_names=lambda cfg: set())
     )
     assert await worktree_ops._pod_checkout_guard("feat") is None
 
@@ -629,7 +630,7 @@ async def test_pod_guard_active_names_failure_denies(monkeypatch):
     def _boom(cfg):
         raise RuntimeError("systemctl gone")
 
-    monkeypatch.setattr(runtime, "rt", SimpleNamespace(active_names=_boom), raising=False)
+    monkeypatch.setattr(dev_fleet_pod_cli_helpers, "rt", SimpleNamespace(active_names=_boom))
     assert "cannot verify active pods" in (await worktree_ops._pod_checkout_guard("feat") or "")
 
 
@@ -776,7 +777,7 @@ async def test_pod_up_inactive_after_start_fails_closed(monkeypatch):
     monkeypatch.setattr(runtime, "_load_cfg", lambda: SimpleNamespace())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
     monkeypatch.setattr(
-        runtime, "rt", SimpleNamespace(active_names=lambda cfg: set()), raising=False
+        dev_fleet_pod_cli_helpers, "rt", SimpleNamespace(active_names=lambda cfg: set())
     )
     assert await worktree_ops._pod_up("feat") == {
         "ok": False,
@@ -797,7 +798,7 @@ async def test_pod_up_unverifiable_start_fails_closed(monkeypatch):
     def _boom(cfg):
         raise RuntimeError("no bus")
 
-    monkeypatch.setattr(runtime, "rt", SimpleNamespace(active_names=_boom), raising=False)
+    monkeypatch.setattr(dev_fleet_pod_cli_helpers, "rt", SimpleNamespace(active_names=_boom))
     res = await worktree_ops._pod_up("feat")
     assert res["ok"] is False
     assert "cannot verify pod start" in res["error"]
@@ -850,7 +851,7 @@ async def test_pod_down_still_active_fails_closed(monkeypatch):
     monkeypatch.setattr(runtime, "_load_cfg", lambda: SimpleNamespace())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
     monkeypatch.setattr(
-        runtime, "rt", SimpleNamespace(active_names=lambda cfg: {"feat"}), raising=False
+        dev_fleet_pod_cli_helpers, "rt", SimpleNamespace(active_names=lambda cfg: {"feat"})
     )
     assert await worktree_ops._pod_down("feat") == {
         "ok": False,
@@ -871,7 +872,7 @@ async def test_pod_down_unverifiable_shutdown_fails_closed(monkeypatch):
     def _boom(cfg):
         raise RuntimeError("no bus")
 
-    monkeypatch.setattr(runtime, "rt", SimpleNamespace(active_names=_boom), raising=False)
+    monkeypatch.setattr(dev_fleet_pod_cli_helpers, "rt", SimpleNamespace(active_names=_boom))
     res = await worktree_ops._pod_down("feat")
     assert res["ok"] is False
     assert "cannot verify pod shutdown" in res["error"]

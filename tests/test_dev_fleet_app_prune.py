@@ -26,6 +26,7 @@ from backend import fleet_state as fleet_state_mod
 from backend import live as live_mod
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
+from kiro_crew.pod import runtime as pinned_rt
 from backend import worktree_ops as worktree_ops_mod
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
@@ -180,7 +181,7 @@ async def test_pod_up_fails_closed_when_not_active():
             return_value=({"path": "/repo/kirocrew-wt-x"}, None),
         ),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", return_value=set()),
+        patch.object(pinned_rt, "active_names", return_value=set()),
     ):
         result = await mod._pod_up("kirocrew-wt-x")
     assert result["ok"] is False
@@ -210,8 +211,8 @@ async def test_pod_up_ok_when_active():
             return_value=({"path": "/repo/kirocrew-wt-x"}, None),
         ),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", return_value={"kirocrew-wt-x"}),
-        patch.object(runtime_mod.rt, "mint_token", mint),
+        patch.object(pinned_rt, "active_names", return_value={"kirocrew-wt-x"}),
+        patch.object(pinned_rt, "mint_token", mint),
     ):
         result = await mod._pod_up("kirocrew-wt-x")
     assert result["ok"] is True
@@ -672,8 +673,8 @@ async def test_worktree_remove_refuses_when_pod_reactivates_before_mutation(rese
         patch.object(repository_mod, "_git", new_callable=AsyncMock, return_value="a" * 40),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "require_backend", return_value=None),
-        patch.object(runtime_mod.rt, "active_names", side_effect=lambda cfg: next(active_calls)),
+        patch.object(pinned_rt, "require_backend", return_value=None),
+        patch.object(pinned_rt, "active_names", side_effect=lambda cfg: next(active_calls)),
         patch.object(runtime_mod, "_run_cmd", side_effect=fake_run_cmd),
     ):
         res = await mod._worktree_remove("wt-1", force=False)

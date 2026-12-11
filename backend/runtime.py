@@ -34,8 +34,9 @@ from ._host import (
     node_bin_dirs,
     sandboxed_argv_async,
     scrub_outbound,
+    trusted_system_bin,
 )
-from ._vendored import env_key_allowed
+from ._vendored import PodEnvFiles, env_key_allowed, pod_env_files
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
 from kiro_crew.sandbox import RLIMIT_PROFILE_BUILD, create_subprocess_limited
@@ -112,8 +113,6 @@ _POD_AVAILABLE = False
 _POD_ERROR = ""
 try:
     from kiro_crew.pod import provision as prov
-    from kiro_crew.pod import runtime as rt
-    from kiro_crew.pod.config import PodConfig
 
     _POD_IMPORTED = True
     # Pods are per-user service-manager units: systemd --user on Linux, launchd
@@ -123,11 +122,14 @@ try:
     # NOTE this gate is about PODS only. Make-live (repointing the LIVE gateway's
     # unit) is a separate feature with its own Linux-only gates further down —
     # macOS support for pods deliberately does not imply macOS make-live.
+    #
+    # On Windows the check is the pod CLI's own: ``schtasks.exe`` found in the fixed
+    # system folders, never through PATH (the backend SDK's ``trusted_system_bin``).
     if sys.platform == "linux" and shutil.which("systemctl"):
         _POD_AVAILABLE = True
     elif sys.platform == "darwin" and shutil.which("launchctl"):
         _POD_AVAILABLE = True
-    elif sys.platform == "win32" and rt.win_backend.schtasks_bin():
+    elif sys.platform == "win32" and trusted_system_bin("schtasks"):
         _POD_AVAILABLE = True
     elif sys.platform == "darwin":
         _POD_ERROR = (
@@ -1292,11 +1294,17 @@ async def _start_run(
 
 
 # --- pod helpers ---
-def _load_cfg():
+def _load_cfg() -> PodEnvFiles | None:
+    """Where the pod CLI keeps each pod's env file, or ``None`` where pods cannot run.
+
+    The part of the pod config the pin guard reads, from this app's copy of the
+    location (``_vendored.pod_env_files``). ``None`` also when that location cannot be
+    worked out, which the guard reads as "cannot verify" and refuses.
+    """
     if not _POD_AVAILABLE:
         return None
     try:
-        return PodConfig.load()
+        return pod_env_files()
     except Exception:  # noqa: BLE001
         return None
 
@@ -1482,7 +1490,6 @@ def _audit():
 
 
 __all__ = (
-    "PodConfig",
     "_ACTIVE_RUNS",
     "_BUILD_PATH_CACHE",
     "_GIT_ENV_NEUTRALIZERS",
@@ -1536,5 +1543,4 @@ __all__ = (
     "logger",
     "prov",
     "remote_url_locator",
-    "rt",
 )

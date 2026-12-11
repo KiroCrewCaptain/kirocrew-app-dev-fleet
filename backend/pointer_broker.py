@@ -321,11 +321,8 @@ def _parse_state(payload: dict[str, Any]) -> live.PointerState:
 def unconfigured_provider(reason: str) -> live.PointerProvider:
     """A provider that reports *reason* as an outage on every read.
 
-    Installed when the backend has no gateway port to call. It exists so the
-    backend's identity (``live.running_in_backend()``, which keeps host-namespace
-    work such as a pod token mint out of the sandbox) is established even when the
-    broker cannot be built, and so each pointer read fails with the named reason
-    rather than a bare "no provider".
+    Installed when the backend has no gateway port to call, so each pointer read fails
+    with the named reason rather than a bare "no provider".
     """
 
     async def _provider(fresh: bool) -> live.PointerState:
