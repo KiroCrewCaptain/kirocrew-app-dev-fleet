@@ -22,7 +22,6 @@ _PINNED = {
     },
     "fleet_state.py": {
         "_build_fleet": "prov.has_dist prov.has_venv",
-        "_pod_resources_sync": "rt.systemctl",
     },
     "live_service.py": {
         "_gateway_label": "kiro_crew.pod.config.DEFAULT_UNIT_PREFIX DEFAULT_UNIT_PREFIX "
@@ -37,17 +36,11 @@ _PINNED = {
         "_mint_pod_token_locked": "rt.PodOwnershipUnproven rt.derive_port rt.mint_token "
         "rt.pod_name_mutex",
         "_pod_api_locked": "rt.PodError rt.pod_api rt.pod_name_mutex",
-        "_reclaim_pod_locked": "cfg.env_file rt.pod_name_mutex rt.stop_pod",
         "_pod_token": "_load_cfg rt.derive_port rt.mint_token",
         "_read_pin_strict": "cfg.env_file cfg.pods_dir",
         "_pod_api": "_load_cfg",
         "_pod_checkout_guard": "_load_cfg",
-        "_pod_down": "_load_cfg",
         "_pod_up_locked": "_load_cfg",
-    },
-    "worktree_ops_removal.py": {
-        "_worktree_remove_locked": "_load_cfg cfg.pod_root kiro_crew.pod.home_liveness "
-        "home_liveness.unused rt.orphan_homes",
     },
 }
 

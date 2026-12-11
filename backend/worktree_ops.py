@@ -752,7 +752,6 @@ __all__ = (
     "_reaper_task",
     "_rebase",
     "_rebase_locked",
-    "_reclaim_pod_locked",
     "_refresher_task",
     "_status_refresher",
     "_sync",
@@ -815,7 +814,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _pod_up,
         _pod_up_locked,
         _read_pin_strict,
-        _reclaim_pod_locked,
         _refuse_another_checkout,
         _same_checkout,
         _same_checkout_or_false,
@@ -825,6 +823,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GIT_MUTATION_LOCK,
         _GIT_WORKTREE_REMOVE_TIMEOUT_SECS,
         _LEASE_REFUSAL_PREFIX,
+        _NOT_THIS_CHECKOUTS_PINS,
+        _home_absent,
+        _reclaim_unlisted,
+        _refusal,
+        _stop_or_reclaim_pod,
+        _went_on,
         _worktree_remove_locked,
     )
     from .worktree_ops_sync import (  # noqa: F401
@@ -859,7 +863,6 @@ if TYPE_CHECKING:  # names it serves from outside the owner family, from their h
         venv_not_mapped_to,
     )
     from ._vendored import (  # noqa: F401
-        RECLAIMED_MARKER,
         SYSTEMCTL_STOP_WAIT_SECS,
     )
     from .thread_pool import (  # noqa: F401
