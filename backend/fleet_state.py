@@ -890,30 +890,14 @@ async def _provision_reattach_ids() -> dict[str, str]:
 #
 # The pod units already have CPUAccounting/MemoryAccounting on and systemd
 # tracks MemoryCurrent / CPUUsageNSec / TasksCurrent per unit, plus the
-# unit's own MemoryMax ceiling. We PLUMB that through; we do not collect it.
-# Everything here is best-effort and Linux-only: on macOS (launchd, which
-# emits no MemoryMax/CPUQuota) or any host where the probe fails, the fields
-# are ABSENT (None), never fabricated zeros — the UI hides the readout when a
-# field is absent so a blank pod never reads as "0 B used / 0%".
+# unit's own MemoryMax ceiling. ``pod ls --json --usage`` reads them for every
+# running pod in one query and puts them on each row; we PLUMB that through, we
+# do not collect it. Everything here is best-effort and Linux-only: on macOS
+# (launchd) and Windows (Task Scheduler) a row's ``usage`` is null, as it is on
+# any host where the query fails, and the fields are ABSENT (None), never
+# fabricated zeros -- the UI hides the readout when a field is absent so a blank
+# pod never reads as "0 B used / 0%".
 # --------------------------------------------------------------------------- #
-
-# Properties fetched in the single batched ``systemctl --user show`` call.
-_POD_RES_PROPS = (
-    # Id first: it is what matches each emitted block back to the unit it
-    # describes. Without it the only pairing available is positional, and a unit
-    # systemd does not know emits no block -- shifting every later record onto
-    # the wrong pod.
-    "Id",
-    "MemoryCurrent",
-    "MemoryMax",
-    "CPUUsageNSec",
-    "TasksCurrent",
-    "MemoryAccounting",
-    "CPUAccounting",
-    # Changes on every unit start, so a CPU sample can be tied to the exact
-    # invocation it was taken from -- see _cpu_percent.
-    "InvocationID",
-)
 
 # CPU% needs two samples: CPUUsageNSec is a monotonic counter, so a percentage
 # is (Δcpu_ns / Δwall_ns) * 100. We keep the PREVIOUS (wall_ns, cpu_ns) per pod
@@ -930,62 +914,26 @@ _POD_HOME_SIZE_CACHE: dict[str, tuple[float, int]] = {}
 _POD_HOME_SIZE_TTL = 60.0  # seconds
 
 
-def _parse_systemctl_records(text: str) -> list[dict[str, str]]:
-    """Split a batched ``systemctl show`` dump into one dict per unit.
+def _usage_count(value: object) -> int | None:
+    """A ``usage`` counter or limit as a non-negative int, else None.
 
-    ``systemctl show a b c -p ...`` emits the property block for each unit in
-    argument order, separated by a blank line. Records are returned in that
-    same order so the caller can zip them back to the unit list it asked for.
-    Lines without ``=`` (there should be none) are ignored.
+    The CLI prints a property with no value as ``null`` already; anything else that
+    is not a non-negative int (a bool is not one) is not a measurement either.
     """
-    records: list[dict[str, str]] = []
-    current: dict[str, str] = {}
-    for line in text.splitlines():
-        if not line.strip():
-            if current:
-                records.append(current)
-                current = {}
-            continue
-        key, sep, val = line.partition("=")
-        if sep:
-            current[key.strip()] = val.strip()
-    if current:
-        records.append(current)
-    return records
-
-
-def _coerce_uint(raw: str | None) -> int | None:
-    """A non-negative int from a systemd property value, else None.
-
-    systemd reports an unset/unknown numeric property as the sentinel
-    ``[not set]`` or the max-uint ``18446744073709551615`` (``infinity`` for
-    MemoryMax). Those are NOT measurements, so they collapse to None — the
-    caller renders "no ceiling" / absent rather than an absurd byte count.
-    """
-    if raw is None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
-    raw = raw.strip()
-    if not raw or not raw.lstrip("-").isdigit():
-        return None
-    val = int(raw)
-    if val < 0 or val >= 0xFFFFFFFFFFFFFFFF:
-        return None
-    return val
+    return value
 
 
-def _pod_resources_sync(units: dict[str, str]) -> dict[str, dict]:
-    """Batched per-pod resource probe for the RUNNING pods only.
+def _pod_resources(units: dict[str, str], rows: dict[str, dict]) -> dict[str, dict]:
+    """Each running pod's resource readout, from the ``usage`` on its ``pod ls`` row.
 
-    *units* maps each running pod's name to its service unit, as ``pod ls --json``
-    names it. ONE ``systemctl --user show`` invocation covering every running pod
-    unit, not one subprocess per row. Returns ``{worktree_name: {mem_current,
-    mem_max, cpu_pct, tasks, home_bytes}}`` where any field the host cannot
-    measure is ``None``.
-
-    Linux-only: ``rt.systemctl`` calls ``require_systemd`` which raises off
-    Linux, so the whole probe degrades to ``{}`` (all rows absent) there. Any
-    other failure degrades the same way — never partial fabricated data. The pod
-    CLI reports no live usage, so this read stays on the pod runtime until it does.
+    *units* maps each running pod's name to its service unit and *rows* is the
+    listing's rows by name. ``pod ls --json --usage`` reads every pod's unit in ONE
+    ``systemctl --user show`` and applies the accounting switches, so this spawns
+    nothing. Returns ``{worktree_name: {mem_current, mem_max, cpu_pct, tasks,
+    home_bytes}}`` where any field the host cannot measure is ``None``. A row whose
+    ``usage`` is null has no entry, so the UI hides that pod's readout.
     """
     if not units:
         # No pods running is still liveness information: every cached sample now
@@ -996,42 +944,26 @@ def _pod_resources_sync(units: dict[str, str]) -> dict[str, dict]:
         _POD_CPU_SAMPLES.clear()
         _POD_HOME_SIZE_CACHE.clear()
         return {}
-    prop_args: list[str] = []
-    for prop in _POD_RES_PROPS:
-        prop_args.extend(["-p", prop])
-    try:
-        cp = runtime.rt.systemctl("show", *units.values(), *prop_args, timeout=10)
-    except Exception:  # noqa: BLE001 — off-Linux (require_systemd) or probe error
-        return {}
-    records = _parse_systemctl_records(cp.stdout or "")
     now = time.monotonic()
     out: dict[str, dict] = {}
-    # Match each record to its unit by the Id systemd echoes back, NOT by
-    # position. `systemctl show` emits blocks in argument order, but a unit it
-    # does not know contributes no block -- so a positional zip would shift every
-    # later record onto the wrong pod and publish one pod's memory and CPU under
-    # another pod's name. Misattributed resource figures are worse than absent
-    # ones: they read as measured. A record whose Id is missing or unknown is
-    # dropped, leaving that pod's fields absent.
-    by_unit = {rec["Id"]: rec for rec in records if rec.get("Id")}
     for name, unit in units.items():
-        rec = by_unit.get(unit)
-        if rec is None:
+        readout = rows.get(name, {}).get("usage")
+        if not isinstance(readout, dict):
             continue
-        mem_current = (
-            _coerce_uint(rec.get("MemoryCurrent")) if rec.get("MemoryAccounting") == "yes" else None
-        )
-        mem_max = _coerce_uint(rec.get("MemoryMax"))
-        tasks = _coerce_uint(rec.get("TasksCurrent"))
-        cpu_pct = _cpu_percent(unit, rec, now)
+        invocation = readout.get("invocation_id")
         out[name] = {
-            "mem_current": mem_current,
-            "mem_max": mem_max,
-            "cpu_pct": cpu_pct,
-            "tasks": tasks,
+            "mem_current": _usage_count(readout.get("memory_current")),
+            "mem_max": _usage_count(readout.get("memory_max")),
+            "cpu_pct": _cpu_percent(
+                unit,
+                _usage_count(readout.get("cpu_usage_nsec")),
+                invocation if isinstance(invocation, str) else "",
+                now,
+            ),
+            "tasks": _usage_count(readout.get("tasks_current")),
             # Filled in by the caller: the pod-HOME `du` goes through the async
-            # routed chokepoint (`_run_cmd`), which cannot be awaited from this
-            # sync probe. Absent until then, never a fabricated 0.
+            # routed chokepoint (`_run_cmd`). Absent until then, never a
+            # fabricated 0.
             "home_bytes": None,
         }
     # Drop CPU samples for pods that are not running so a stopped-then-restarted
@@ -1049,27 +981,22 @@ def _pod_resources_sync(units: dict[str, str]) -> dict[str, dict]:
     return out
 
 
-def _cpu_percent(unit: str, rec: dict[str, str], now: float) -> float | None:
-    """CPU% from two CPUUsageNSec samples; None on the first observation.
+def _cpu_percent(unit: str, cpu_ns: int | None, invocation: str, now: float) -> float | None:
+    """CPU% from two ``cpu_usage_nsec`` samples; None on the first observation.
 
-    Reports None (not 0) the first time a pod is seen and whenever accounting
-    is off or the counter is unreadable, so the UI shows a blank rather than a
-    fabricated 0% on a busy pod.
+    Reports None (not 0) the first time a pod is seen and whenever the counter has
+    no value (the CLI prints null while CPU accounting is off), so the UI shows a
+    blank rather than a fabricated 0% on a busy pod.
 
-    Each sample is tied to the unit's ``InvocationID``, which systemd changes on
+    Each sample is tied to the unit's *invocation* id, which systemd changes on
     every start. Keying on the unit NAME alone is not enough: a pod that stops
-    and restarts between two polls keeps its name while ``CPUUsageNSec`` restarts
+    and restarts between two polls keeps its name while the counter restarts
     from zero, and the backwards-counter guard below only catches that when the
     new invocation has not yet burned past the old total. A fast restart with
     heavy startup work passes that guard and yields a positive delta spanning two
     different processes -- a number that looks like a measurement and is not. A
     changed invocation discards the previous sample instead.
     """
-    invocation = rec.get("InvocationID") or ""
-    if rec.get("CPUAccounting") != "yes":
-        _POD_CPU_SAMPLES.pop(unit, None)
-        return None
-    cpu_ns = _coerce_uint(rec.get("CPUUsageNSec"))
     if cpu_ns is None:
         _POD_CPU_SAMPLES.pop(unit, None)
         return None
@@ -1337,14 +1264,14 @@ async def _build_fleet() -> dict:
     worktrees = await repository._discover_worktrees()
     loop = asyncio.get_running_loop()
     # One point-in-time listing keeps every row consistent and costs one CLI
-    # process per refresh: the running pods with their ports and health, and the
-    # homes left behind. Never `pod status`, which is one process per worktree and
-    # on Windows one scheduled task each. None where pods cannot run, or when the
-    # CLI could not answer.
+    # process per refresh: the running pods with their ports, health and resource
+    # use, and the homes left behind. Never `pod status`, which is one process per
+    # worktree and on Windows one scheduled task each. None where pods cannot run,
+    # or when the CLI could not answer.
     pods: pod_cli.PodListing | None = None
     if runtime._POD_AVAILABLE:
         try:
-            pods = await pod_cli.listing(orphans=True)
+            pods = await pod_cli.listing(orphans=True, usage=True)
         except Exception:  # noqa: BLE001
             pass
     active_pods = pods.pods if pods is not None else {}
@@ -1471,18 +1398,19 @@ async def _build_fleet() -> dict:
     git_facts._git_facts_retain(seen)
     for p in [p for p in _CTX_LOG_CACHE if p not in seen]:
         del _CTX_LOG_CACHE[p]
-    # ONE batched resource probe for every running pod, off the row loop so the
-    # payload never spawns a subprocess per row per poll. Best-effort and
-    # Linux-only (the probe itself degrades to {} off Linux / on failure), so a
-    # miss simply leaves ``pod_resources`` None and the UI hides the readout.
+    # The resource readout of every running pod comes from the one listing above,
+    # so the payload never spawns a subprocess per row per poll. Best-effort and
+    # Linux-only (a row's ``usage`` is null off Linux and when the CLI's query
+    # failed), so a miss simply leaves ``pod_resources`` None and the UI hides the
+    # readout.
     if pods is not None:
         # Rows are keyed by the worktree's BASENAME, and a pod is identified by
         # that same name -- so two worktrees under different parents that share a
         # basename resolve to ONE pod unit. Probing under that name would then
         # publish that single pod's memory, CPU and disk on BOTH rows, as though
-        # each had its own. We cannot tell which row owns the pod (this module
+        # each had its own. We cannot tell which row owns the pod (the pod guard
         # already treats a basename collision as unattributable -- see
-        # `_reclaim_pod_locked`), so a collided name is withheld from the probe
+        # `_pod_checkout_guard`), so a collided name is withheld from the readout
         # entirely and both rows keep `pod_resources` absent. Duplicated figures
         # would read as measured; absent ones are honest.
         live_row_names = [w["name"] for w in wts if w.get("running") and not w.get("is_main")]
@@ -1501,14 +1429,8 @@ async def _build_fleet() -> dict:
             if isinstance(active_pods[nm].get("unit"), str) and active_pods[nm]["unit"]
         }
         if units:
-            try:
-                res = await asyncio.get_running_loop().run_in_executor(
-                    blocking_executor(),
-                    functools.partial(_pod_resources_sync, units),
-                )
-            except Exception:  # noqa: BLE001
-                res = {}
-            # Pod-HOME size is the one figure the sync probe cannot take: its
+            res = _pod_resources(units, active_pods)
+            # Pod-HOME size is the one figure the listing does not carry: its
             # `du` goes through the async routed chokepoint. TTL-cached, so this
             # is a no-op on most polls.
             now = time.monotonic()
@@ -1526,7 +1448,7 @@ async def _build_fleet() -> dict:
                 if w["name"] in res:
                     w["pod_resources"] = res[w["name"]]
     # Fleet-level totals for the header: worktree disk (batched du, TTL-cached),
-    # pod-home disk (summed from the resource probe above), and orphan count.
+    # pod-home disk (summed from the resource readout above), and orphan count.
     # All best-effort — a field stays None and the header omits it rather than
     # rendering a fabricated 0.
     fleet_totals: dict[str, Any] = {
@@ -1867,7 +1789,6 @@ __all__ = (
     "_POD_CPU_SAMPLES",
     "_POD_HOME_SIZE_CACHE",
     "_POD_HOME_SIZE_TTL",
-    "_POD_RES_PROPS",
     "_PROVISION_INFLIGHT",
     "_PROVISION_LOCK",
     "_PR_CACHE",
@@ -1879,7 +1800,6 @@ __all__ = (
     "_build_context",
     "_build_fleet",
     "_build_pending",
-    "_coerce_uint",
     "_context_cached",
     "_cpu_percent",
     "_dir_size_bytes",
@@ -1909,10 +1829,9 @@ __all__ = (
     "_measure_dir_mb",
     "_orphan_count",
     "_parse_html_repo_base",
-    "_parse_systemctl_records",
     "_pick_summary",
     "_pod_home_size",
-    "_pod_resources_sync",
+    "_pod_resources",
     "_pr_payload",
     "_pr_query_one",
     "_pr_status_cached",
@@ -1922,6 +1841,7 @@ __all__ = (
     "_resolve_context",
     "_serving_install_reason",
     "_serving_install_reason_sync",
+    "_usage_count",
     "_walk_dir_bytes",
     "_worktree_detail",
 )

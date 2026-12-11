@@ -21,7 +21,6 @@ from pathlib import Path
 __all__ = [
     "GRANTS_LEAF",
     "POD_NAME_RE",
-    "RECLAIMED_MARKER",
     "SYSTEMCTL_STOP_WAIT_SECS",
     "env_key_allowed",
     "parse_version",
@@ -36,10 +35,6 @@ __all__ = [
 #: ``TimeoutStopSec`` (a 20-second gateway shutdown budget), for the SIGTERM and the
 #: SIGKILL after it, plus a 5-second margin.
 SYSTEMCTL_STOP_WAIT_SECS = 2 * 20 + 5
-
-#: What ``stop_pod`` prints when a new pod reclaimed the name mid-teardown, so the
-#: per-name state (the env file pinning ``CHECKOUT=``) is the new pod's and stays.
-RECLAIMED_MARKER = "pod-name-reclaimed-by-new-pod"
 
 #: Every name the pod CLI's ``validate_name`` takes. ``pod up`` refuses others: no pod has one.
 POD_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,60}\Z")

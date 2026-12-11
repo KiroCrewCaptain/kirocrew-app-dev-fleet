@@ -1,11 +1,10 @@
-"""Unit tests for the Dev Fleet per-pod system-resource probe.
+"""Unit tests for the Dev Fleet per-pod system-resource readout.
 
 Everything is injected: no real ``systemctl``, no real ``du``, no network, and
-no writes. ``rt`` (the pod runtime, still the probe's ``systemctl``) is replaced with
-a ``SimpleNamespace`` and ``subprocess.run`` is stubbed, so these run identically on
-any platform and exercise the parse / CPU-delta / TTL-cache / absent-off-Linux
-contracts. Unit names and pod homes come from the ``pod ls --json`` rows the fleet
-build hands in, so they are given here as plain values.
+no writes. The readout is the ``usage`` on each ``pod ls --json --usage`` row the fleet
+build hands in (the CLI's one ``systemctl --user show``), so rows, unit names and pod
+homes are given here as plain values, and these run identically on any platform and
+exercise the readout / CPU-delta / TTL-cache / absent-off-Linux contracts.
 """
 
 from __future__ import annotations
@@ -25,32 +24,34 @@ from backend import fleet_state, pod_cli, runtime
 _TMP = tempfile.gettempdir()
 _HOME_ALPHA = os.path.join(_TMP, "kc-pods", "alpha")
 
-# Canned ``systemctl --user show`` dump; the probe matches blocks to units by
-# ``Id``. Beta has MemoryAccounting=no and no MemoryMax (systemd omits a property
-# it cannot answer, so the parser must tolerate it).
 _UNIT_A = "kirocrew-pod@alpha.service"
-_UNIT_B = "kirocrew-pod@beta.service"
-_CANNED_TWO_PODS = f"""\
-Id={_UNIT_A}
-MemoryCurrent=652242944
-MemoryMax=4294967296
-CPUUsageNSec=430854771000
-TasksCurrent=108
-MemoryAccounting=yes
-CPUAccounting=yes
 
-Id={_UNIT_B}
-MemoryCurrent=18446744073709551615
-CPUUsageNSec=1000
-TasksCurrent=3
-MemoryAccounting=no
-CPUAccounting=no
-"""
+#: Two readouts as the pinned CLI prints them: alpha's accounting is on, beta's is off
+#: and it has no ``MemoryMax``, so the CLI prints those fields null.
+_ALPHA = {
+    "memory_current": 652242944,
+    "memory_max": 4294967296,
+    "cpu_usage_nsec": 430854771000,
+    "tasks_current": 108,
+    "invocation_id": "aaa",
+}
+_BETA = {
+    "memory_current": None,
+    "memory_max": None,
+    "cpu_usage_nsec": None,
+    "tasks_current": 3,
+    "invocation_id": "bbb",
+}
 
 
 def _units(*names: str) -> dict[str, str]:
     """Running pod name -> its unit, as the ``pod ls --json`` rows name it."""
     return {name: f"kirocrew-pod@{name}.service" for name in names}
+
+
+def _rows(**usage) -> dict[str, dict]:
+    """The listing's rows by name, each carrying the ``usage`` given for it."""
+    return {name: {"name": name, "usage": readout} for name, readout in usage.items()}
 
 
 @pytest.fixture(autouse=True)
@@ -63,152 +64,121 @@ def _reset_module_state():
     fleet_state._POD_HOME_SIZE_CACHE.clear()
 
 
-def _stub_rt(monkeypatch, *, show_stdout="", show_exc=None):
-    """Install an ``rt`` whose systemctl returns *show_stdout* (or raises)."""
-
-    def _systemctl(*args, **kw):
-        if show_exc is not None:
-            raise show_exc
-        return SimpleNamespace(returncode=0, stdout=show_stdout, stderr="")
-
-    ns = SimpleNamespace(systemctl=_systemctl)
-    monkeypatch.setattr(runtime, "rt", ns, raising=False)
-    return ns
+def test_a_usage_count_is_a_non_negative_int_or_none():
+    assert fleet_state._usage_count(652242944) == 652242944
+    assert fleet_state._usage_count(0) == 0
+    for not_a_count in (None, -1, True, False, 1.5, "7", [], {}):
+        assert fleet_state._usage_count(not_a_count) is None, not_a_count
 
 
-# _parse_systemctl_records + _coerce_uint
-def test_parse_splits_records_in_order():
-    records = fleet_state._parse_systemctl_records(_CANNED_TWO_PODS)
-    assert len(records) == 2
-    assert records[0]["MemoryCurrent"] == "652242944"
-    assert records[0]["MemoryAccounting"] == "yes"
-    # Second record is missing MemoryMax entirely — tolerated, absent key.
-    assert "MemoryMax" not in records[1]
-    assert records[1]["MemoryAccounting"] == "no"
+def test_resources_read_two_pods():
+    out = fleet_state._pod_resources(_units("alpha", "beta"), _rows(alpha=_ALPHA, beta=_BETA))
+
+    assert out["alpha"] == {
+        "mem_current": 652242944,
+        "mem_max": 4294967296,
+        "cpu_pct": None,  # first sample -> null, never a fake 0
+        "tasks": 108,
+        "home_bytes": None,  # the caller's `du`
+    }
+    # Accounting off and no ceiling: absent, never a fabricated number.
+    assert out["beta"] == {
+        "mem_current": None,
+        "mem_max": None,
+        "cpu_pct": None,
+        "tasks": 3,
+        "home_bytes": None,
+    }
 
 
-def test_parse_empty_input_is_no_records():
-    assert fleet_state._parse_systemctl_records("") == []
-    assert fleet_state._parse_systemctl_records("\n\n") == []
+def test_a_pod_with_no_readout_has_no_entry():
+    """``usage`` null (macOS, Windows, a failed query) or missing leaves the pod absent,
+    and a pod the listing has no row for is never filled with another pod's figures."""
+    rows = {"alpha": {"name": "alpha", "usage": _ALPHA}, "beta": {"name": "beta", "usage": None}}
+    rows["gamma"] = {"name": "gamma"}
+    out = fleet_state._pod_resources(_units("alpha", "beta", "gamma", "delta"), rows)
+
+    assert set(out) == {"alpha"}
+    assert out["alpha"]["mem_current"] == 652242944
 
 
-def test_coerce_uint_rejects_sentinels():
-    # max-uint (systemd 'infinity'/'not measured') and [not set] collapse to None.
-    assert fleet_state._coerce_uint("18446744073709551615") is None
-    assert fleet_state._coerce_uint("[not set]") is None
-    assert fleet_state._coerce_uint("infinity") is None
-    assert fleet_state._coerce_uint("") is None
-    assert fleet_state._coerce_uint(None) is None
-    # A real measurement survives.
-    assert fleet_state._coerce_uint("652242944") == 652242944
+def test_a_readout_of_another_shape_is_no_measurement():
+    weird = {
+        "memory_current": "652242944",
+        "memory_max": -1,
+        "cpu_usage_nsec": True,
+        "tasks_current": 2.0,
+        "invocation_id": 7,
+    }
+    [entry] = fleet_state._pod_resources(_units("alpha"), _rows(alpha=weird)).values()
+
+    assert entry == {
+        "mem_current": None,
+        "mem_max": None,
+        "cpu_pct": None,
+        "tasks": None,
+        "home_bytes": None,
+    }
+    assert _UNIT_A not in fleet_state._POD_CPU_SAMPLES
 
 
-def test_a_short_record_list_never_misattributes(monkeypatch):
-    """Records are matched by unit Id, never by position.
+def test_resources_measure_cpu_across_two_refreshes(monkeypatch):
+    """Two listings of one invocation give a CPU percentage; the first gives none."""
+    clock = iter([100.0, 102.0])
+    monkeypatch.setattr(fleet_state, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    first = {**_ALPHA, "cpu_usage_nsec": 1_000_000_000}
+    second = {**_ALPHA, "cpu_usage_nsec": 2_000_000_000}
 
-    A unit systemd does not know emits no block, so positional pairing would
-    publish one pod's figures under another pod's name.
-    """
-    unit_c = "kirocrew-pod@gamma.service"
-    dump = (
-        f"Id={_UNIT_A}\nMemoryCurrent=100\nTasksCurrent=1\n"
-        "MemoryAccounting=yes\nCPUAccounting=no\n\n"
-        f"Id={unit_c}\nMemoryCurrent=300\nTasksCurrent=3\n"
-        "MemoryAccounting=yes\nCPUAccounting=no\n"
-    )
-    _stub_rt(monkeypatch, show_stdout=dump)
-    out = fleet_state._pod_resources_sync(_units("alpha", "beta", "gamma"))
-    # beta was unknown to systemd -> absent, not filled with gamma's block.
-    assert "beta" not in out
-    assert out["alpha"]["mem_current"] == 100
-    assert out["gamma"]["mem_current"] == 300
-    assert out["gamma"]["tasks"] == 3
+    readings = [
+        fleet_state._pod_resources(_units("alpha"), _rows(alpha=usage))["alpha"]["cpu_pct"]
+        for usage in (first, second)
+    ]
+
+    assert readings == [None, 50.0]
 
 
-def test_home_size_cache_drops_pods_that_stopped(monkeypatch):
+def test_home_size_cache_drops_pods_that_stopped():
     """A worktree evicted mid-TTL must stop contributing its cached size.
 
     The cache is pruned against the same liveness signal as the CPU samples, so
     a removed pod is not summed into the fleet total.
     """
-    _stub_rt(monkeypatch, show_stdout=_CANNED_TWO_PODS)
     fleet_state._POD_HOME_SIZE_CACHE[_UNIT_A] = (1.0, 111)
     fleet_state._POD_HOME_SIZE_CACHE["kirocrew-pod@evicted.service"] = (1.0, 999)
-    fleet_state._pod_resources_sync(_units("alpha", "beta"))
+    fleet_state._POD_CPU_SAMPLES["kirocrew-pod@evicted.service"] = (1.0, 5, "aaa")
+    fleet_state._pod_resources(_units("alpha", "beta"), _rows(alpha=_ALPHA, beta=None))
     assert _UNIT_A in fleet_state._POD_HOME_SIZE_CACHE
     assert "kirocrew-pod@evicted.service" not in fleet_state._POD_HOME_SIZE_CACHE
-    assert fleet_state._coerce_uint("0") == 0
+    assert "kirocrew-pod@evicted.service" not in fleet_state._POD_CPU_SAMPLES
 
 
-# _pod_resources_sync: parse canned output, accounting-off, missing prop
-def test_resources_parse_two_pods(monkeypatch):
-    _stub_rt(monkeypatch, show_stdout=_CANNED_TWO_PODS)
-    # Avoid the du path: home size is None for a nonexistent tree.
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        MagicMock(return_value=SimpleNamespace(returncode=1, stdout="", stderr="")),
-    )
-    out = fleet_state._pod_resources_sync(_units("alpha", "beta"))
-
-    a = out["alpha"]
-    assert a["mem_current"] == 652242944
-    assert a["mem_max"] == 4294967296
-    assert a["tasks"] == 108
-    assert a["cpu_pct"] is None  # first sample -> null, never a fake 0
-
-    b = out["beta"]
-    # MemoryAccounting=no -> mem_current absent, not a fabricated number.
-    assert b["mem_current"] is None
-    # MemoryMax was absent in the dump -> None (no ceiling reported).
-    assert b["mem_max"] is None
-    # CPUAccounting=no -> cpu_pct absent.
-    assert b["cpu_pct"] is None
-    assert b["tasks"] == 3
-
-
-def test_resources_empty_running_set_short_circuits(monkeypatch):
-    ns = _stub_rt(monkeypatch, show_stdout="SHOULD-NOT-BE-CALLED")
-    called = {"n": 0}
-
-    def _tracking(*a, **k):
-        called["n"] += 1
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    ns.systemctl = _tracking
-    assert fleet_state._pod_resources_sync({}) == {}
-    assert called["n"] == 0  # no subprocess spawned when nothing is running
+def test_resources_empty_running_set_short_circuits():
+    assert fleet_state._pod_resources({}, _rows(alpha=_ALPHA)) == {}
 
 
 # CPU delta: null on first sample, correct % on the second
 def test_cpu_percent_null_then_pct():
     unit = "kirocrew-pod@alpha.service"
-    rec_on = {"CPUAccounting": "yes", "CPUUsageNSec": "1000000000"}  # 1.0s cpu
-    # First observation at t=100.0 -> null (no prior sample).
-    assert fleet_state._cpu_percent(unit, rec_on, 100.0) is None
+    # First observation at t=100.0 (1.0s cpu) -> null (no prior sample).
+    assert fleet_state._cpu_percent(unit, 1_000_000_000, "", 100.0) is None
     # Second observation 2 wall-seconds later, +1.0 cpu-second -> 50.0%.
-    rec2 = {"CPUAccounting": "yes", "CPUUsageNSec": "2000000000"}
-    assert fleet_state._cpu_percent(unit, rec2, 102.0) == 50.0
+    assert fleet_state._cpu_percent(unit, 2_000_000_000, "", 102.0) == 50.0
 
 
-def test_cpu_percent_absent_when_accounting_off():
+def test_cpu_percent_absent_when_the_counter_has_no_value():
+    """The CLI prints ``cpu_usage_nsec`` null while CPU accounting is off."""
     unit = "kirocrew-pod@x.service"
-    assert fleet_state._cpu_percent(unit, {"CPUAccounting": "no", "CPUUsageNSec": "5"}, 1.0) is None
+    assert fleet_state._cpu_percent(unit, 5, "", 1.0) is None
+    assert fleet_state._cpu_percent(unit, None, "", 2.0) is None
     # Accounting-off must not leave a stale sample that fakes a later delta.
     assert unit not in fleet_state._POD_CPU_SAMPLES
 
 
 def test_cpu_percent_null_on_counter_reset():
     unit = "kirocrew-pod@y.service"
-    assert (
-        fleet_state._cpu_percent(unit, {"CPUAccounting": "yes", "CPUUsageNSec": "500"}, 10.0)
-        is None
-    )
+    assert fleet_state._cpu_percent(unit, 500, "", 10.0) is None
     # Counter went backwards (unit restarted) -> null, not a negative %.
-    assert (
-        fleet_state._cpu_percent(unit, {"CPUAccounting": "yes", "CPUUsageNSec": "100"}, 12.0)
-        is None
-    )
+    assert fleet_state._cpu_percent(unit, 100, "", 12.0) is None
 
 
 def test_cpu_percent_null_across_a_fast_restart():
@@ -218,36 +188,25 @@ def test_cpu_percent_null_across_a_fast_restart():
     the old total; only the invocation id makes the restart unambiguous.
     """
     unit = "kirocrew-pod@z.service"
-    first = {"CPUAccounting": "yes", "CPUUsageNSec": "1000000000", "InvocationID": "aaa"}
-    assert fleet_state._cpu_percent(unit, first, 100.0) is None
+    assert fleet_state._cpu_percent(unit, 1_000_000_000, "aaa", 100.0) is None
     # Restarted (new invocation) AND already past the old total, so the delta is
     # positive -- the guard that would catch a backwards counter does not fire.
-    restarted = {"CPUAccounting": "yes", "CPUUsageNSec": "3000000000", "InvocationID": "bbb"}
-    assert fleet_state._cpu_percent(unit, restarted, 102.0) is None
+    assert fleet_state._cpu_percent(unit, 3_000_000_000, "bbb", 102.0) is None
     # The new invocation's own next sample is comparable again.
-    same = {"CPUAccounting": "yes", "CPUUsageNSec": "4000000000", "InvocationID": "bbb"}
-    assert fleet_state._cpu_percent(unit, same, 104.0) == 50.0
+    assert fleet_state._cpu_percent(unit, 4_000_000_000, "bbb", 104.0) == 50.0
 
 
-def test_empty_running_set_clears_stale_caches(monkeypatch):
+def test_empty_running_set_clears_stale_caches():
     """No pods running is liveness information, not a reason to skip pruning.
 
     Otherwise a stale home size keeps feeding the fleet total and a stale CPU
     sample is compared against a restarted pod's counter.
     """
-    _stub_rt(monkeypatch, show_stdout="")
     fleet_state._POD_CPU_SAMPLES["kirocrew-pod@gone.service"] = (1.0, 5, "aaa")
     fleet_state._POD_HOME_SIZE_CACHE["kirocrew-pod@gone.service"] = (1.0, 999)
-    assert fleet_state._pod_resources_sync({}) == {}
+    assert fleet_state._pod_resources({}, {}) == {}
     assert fleet_state._POD_CPU_SAMPLES == {}
     assert fleet_state._POD_HOME_SIZE_CACHE == {}
-
-
-# Non-Linux / failed probe -> absent fields, never zeros
-def test_probe_failure_yields_empty(monkeypatch):
-    # rt.systemctl raising (require_systemd off Linux, or any error) -> {}.
-    _stub_rt(monkeypatch, show_exc=RuntimeError("systemctl unavailable off Linux"))
-    assert fleet_state._pod_resources_sync(_units("alpha")) == {}
 
 
 # Home-size cache is not recomputed within its TTL

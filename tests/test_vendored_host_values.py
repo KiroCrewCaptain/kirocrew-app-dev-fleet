@@ -81,7 +81,6 @@ def _outcome(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> tuple[str, An
 
 def test_the_pod_values_are_the_hosts():
     assert _vendored.SYSTEMCTL_STOP_WAIT_SECS == host_pod_config.SYSTEMCTL_STOP_WAIT_SECS
-    assert _vendored.RECLAIMED_MARKER == host_pod_runtime.RECLAIMED_MARKER
     name_re, pinned = _vendored.POD_NAME_RE, host_pod_runtime._NAME_RE
     assert (name_re.pattern, name_re.flags) == (pinned.pattern, pinned.flags)
     assert worktree_ops_pods._POD_DOWN_TIMEOUT_SECS == host_pod_config.SYSTEMCTL_STOP_WAIT_SECS + 45

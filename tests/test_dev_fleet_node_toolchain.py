@@ -30,6 +30,7 @@ from backend import (
     live_leases,
     live_plan,
     live_service,
+    pod_cli,
     repository,
     runtime,
     server,
@@ -178,7 +179,6 @@ def test_warm_build_path_is_idempotent(node_dir):
     "fn",
     [
         "_pod_up_locked",
-        "_pod_down",
         "_pod_provision",
         "_sync_start_locked",
     ],
@@ -188,6 +188,13 @@ def test_every_async_build_env_caller_warms_first(fn):
     future entry point that skips startup would otherwise scan on the loop."""
     src = inspect.getsource(getattr(worktree_ops, fn))
     assert "_warm_build_path()" in src, f"{fn} builds a build env without warming"
+
+
+def test_every_pod_cli_call_warms_first():
+    """``pod_cli._spawn`` is the one way to the pod CLI (``pod down`` among it), so it
+    warms the build path before building the pod CLI's env."""
+    src = inspect.getsource(pod_cli._spawn)
+    assert src.index("_warm_build_path()") < src.index("pod_env()")
 
 
 def test_startup_warms_the_build_path():

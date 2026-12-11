@@ -373,6 +373,7 @@ def test_the_pod_listing_health_is_the_identity_gated_probe(monkeypatch, capsys)
         pod_cli_host, "_limits_of", lambda cfg, name: SimpleNamespace(as_json=lambda: {})
     )
     monkeypatch.setattr(pod_cli_host.read_json, "identity", lambda cfg, name: {})
+    monkeypatch.setattr(pod_cli_host.read_json, "provisioned", lambda cfg, name: None)
     pod_cli_host._ls(SimpleNamespace(), argparse.Namespace(json=True, orphans=False))
 
     assert seen == [("repo-wt-x", 7811)]
@@ -399,7 +400,7 @@ async def test_fleet_enumerates_active_pods_once_for_all_worktrees():
         listing=listing,
     )
 
-    listing.assert_awaited_once_with(orphans=True)
+    listing.assert_awaited_once_with(orphans=True, usage=True)
     assert all(not row["running"] for row in fleet["worktrees"])
 
 
@@ -706,10 +707,24 @@ def test_kiro_crew_module_entry_actually_runs():
 
 
 # _pod_down post-stop verification
-@pytest.mark.asyncio
-async def test_pod_down_fails_closed_when_still_active():
-    """A CLI exit 0 must NOT be reported as success if the unit is still up."""
-    with (
+def _down_answer(outcome, *, pin="pinned", refused=None, error=None):
+    """What ``kirocrew pod down --json`` prints and exits with for one *outcome*."""
+    doc = {
+        "name": "kirocrew-wt-x",
+        "outcome": outcome,
+        "pin": pin,
+        "checkout": "/worktrees/kirocrew-wt-x" if pin == "pinned" else None,
+        "was_up": None,
+        "had_home": None,
+        "refused": refused,
+        "error": error,
+    }
+    return (0 if outcome in ("stopped", "reclaimed") else 1), json.dumps(doc), ""
+
+
+def _pod_down_stubs(answer, **active):
+    """The worktree, its guard and one ``pod down`` answer; *active* is ``active_names``."""
+    return [
         patch.object(
             repository_mod,
             "_find_worktree",
@@ -719,79 +734,102 @@ async def test_pod_down_fails_closed_when_still_active():
         patch.object(
             worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
         ),
-        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "", "")),
+        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=answer),
         patch.object(runtime_mod, "_load_cfg", return_value=object()),
         patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", return_value={"kirocrew-wt-x"}),
-    ):
+        patch.object(runtime_mod.rt, "active_names", **active),
+    ]
+
+
+async def _pod_down_with(answer, **active):
+    with ExitStack() as stack:
+        for cm in _pod_down_stubs(answer, **active):
+            stack.enter_context(cm)
         result = await mod._pod_down("kirocrew-wt-x")
+        return result, runtime_mod._run_cmd.await_args_list
+
+
+@pytest.mark.asyncio
+async def test_pod_down_fails_closed_when_still_active():
+    """A stop the CLI reports must NOT be reported as success if the unit is still up."""
+    result, _ = await _pod_down_with(_down_answer("stopped"), return_value={"kirocrew-wt-x"})
     assert result["ok"] is False
     assert "still active" in result["error"]
 
 
 @pytest.mark.asyncio
 async def test_pod_down_ok_when_unit_gone():
-    """rc 0 AND the unit not active -> genuine success."""
-    with (
-        patch.object(
-            repository_mod,
-            "_find_worktree",
-            new_callable=AsyncMock,
-            return_value=({"path": "/worktrees/kirocrew-wt-x"}, None),
-        ),
-        patch.object(
-            worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
-        ),
-        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "", "")),
-        patch.object(runtime_mod, "_load_cfg", return_value=object()),
-        patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", return_value=set()),
-    ):
-        result = await mod._pod_down("kirocrew-wt-x")
-    assert result["ok"] is True
-    assert result["error"] is None
+    """``stopped`` AND the unit not active -> genuine success, from one pinned stop."""
+    result, calls = await _pod_down_with(_down_answer("stopped"), return_value=set())
+    assert result == {"ok": True, "error": None}
+    [call] = calls
+    assert call.args[0][-6:] == [
+        "pod",
+        "down",
+        "kirocrew-wt-x",
+        "--json",
+        "--expect-checkout",
+        "/worktrees/kirocrew-wt-x",
+    ]
 
 
 @pytest.mark.asyncio
 async def test_pod_down_fails_closed_when_verify_raises():
     """If the post-stop active-state check errors, fail closed (never claim ok)."""
-    with (
-        patch.object(
-            repository_mod,
-            "_find_worktree",
-            new_callable=AsyncMock,
-            return_value=({"path": "/worktrees/kirocrew-wt-x"}, None),
-        ),
-        patch.object(
-            worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
-        ),
-        patch.object(runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "", "")),
-        patch.object(runtime_mod, "_load_cfg", return_value=object()),
-        patch.object(runtime_mod, "_POD_AVAILABLE", True),
-        patch.object(runtime_mod.rt, "active_names", side_effect=RuntimeError("boom")),
-    ):
-        result = await mod._pod_down("kirocrew-wt-x")
+    result, _ = await _pod_down_with(_down_answer("stopped"), side_effect=RuntimeError("boom"))
     assert result["ok"] is False
     assert "cannot verify pod shutdown" in result["error"]
 
 
 @pytest.mark.asyncio
+async def test_pod_down_leaves_an_unpinned_home_to_pod_prune():
+    """No pin at all: nothing this checkout started is there to stop, so Stop succeeds.
+
+    The CLI refused on the pin before anything was stopped, so a HOME left behind
+    under no pin stays, for ``kirocrew pod prune``: it is attributable to no checkout.
+    """
+    answer = _down_answer("failed", pin="absent", refused="expect_checkout", error="no pin")
+    result, calls = await _pod_down_with(answer, return_value=set())
+    assert result == {"ok": True, "error": None}
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_pod_down_of_a_running_pod_with_no_pin_reports_the_failure():
+    """A RUNNING pod whose pin is absent was not stopped, and the post-stop liveness check
+    says so: Stop never reports success for it."""
+    answer = _down_answer("failed", pin="absent", refused="expect_checkout", error="no pin")
+    result, _ = await _pod_down_with(answer, return_value={"kirocrew-wt-x"})
+    assert result == {"ok": False, "error": "pod still active after shutdown"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _down_answer("failed", refused="expect_checkout", error="pinned to /elsewhere"),
+        _down_answer("failed", pin="unset", refused="expect_checkout", error="no CHECKOUT"),
+        _down_answer("failed", pin="unreadable", refused="expect_checkout", error="unreadable"),
+        _down_answer("failed", error="stop failed"),
+        _down_answer("handed_over", error="a new pod claimed the name"),
+    ],
+)
+async def test_pod_down_reports_every_other_answer_as_not_stopped(answer):
+    """Only a pin refusal with NO pin reads as nothing to stop; every other answer that is
+    not ``stopped`` or ``reclaimed`` is a failure, with the CLI's outcome and reason."""
+    result, _ = await _pod_down_with(answer, return_value=set())
+    doc = json.loads(answer[1])
+    assert result == {
+        "ok": False,
+        "error": (
+            f"pod 'kirocrew-wt-x' was not stopped: pod down ended {doc['outcome']}: "
+            f"{doc['error']}"
+        ),
+    }
+
+
+@pytest.mark.asyncio
 async def test_pod_down_nonzero_rc_is_failure():
-    """A non-zero CLI exit is surfaced as failure verbatim."""
-    with (
-        patch.object(
-            repository_mod,
-            "_find_worktree",
-            new_callable=AsyncMock,
-            return_value=({"path": "/worktrees/kirocrew-wt-x"}, None),
-        ),
-        patch.object(
-            worktree_ops_mod, "_pod_checkout_guard", new_callable=AsyncMock, return_value=None
-        ),
-        patch.object(
-            runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(1, "", "stop failed")
-        ),
-    ):
-        result = await mod._pod_down("kirocrew-wt-x")
-    assert result["ok"] is False
-    assert "stop failed" in result["error"]
+    """A non-zero CLI exit with no answer is surfaced as failure, its output kept."""
+    result, _ = await _pod_down_with((1, "", "pod: stop failed"), return_value=set())
+    assert result == {"ok": False, "error": "pod: stop failed"}

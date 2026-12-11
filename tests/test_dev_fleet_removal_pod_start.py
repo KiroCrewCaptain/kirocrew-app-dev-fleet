@@ -103,7 +103,6 @@ def world(monkeypatch, tmp_path):
         PodOwnershipUnproven=_PodError,
         require_backend=lambda: None,
         active_names=lambda c: set(active),
-        orphan_homes=lambda c, *a, **k: [],
         pod_home=lambda c, n: cfg.pod_root / n,
     )
 

@@ -801,6 +801,25 @@ async def test_pod_up_unverifiable_start_fails_closed(monkeypatch):
     assert "cannot verify pod start" in res["error"]
 
 
+#: ``kirocrew pod down --json``'s answer for a pod it stopped.
+_DOWN_STOPPED = (
+    0,
+    json.dumps(
+        {
+            "name": "feat",
+            "outcome": "stopped",
+            "pin": "pinned",
+            "checkout": "/worktrees/feat",
+            "was_up": True,
+            "had_home": True,
+            "refused": None,
+            "error": None,
+        }
+    ),
+    "",
+)
+
+
 @pytest.mark.asyncio
 async def test_pod_down_refused_by_guard(monkeypatch):
     monkeypatch.setattr(
@@ -825,7 +844,7 @@ async def test_pod_down_still_active_fails_closed(monkeypatch):
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/worktrees/feat"}, None))
     )
     monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, "", "")))
+    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=_DOWN_STOPPED))
     monkeypatch.setattr(runtime, "_load_cfg", lambda: SimpleNamespace())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
     monkeypatch.setattr(
@@ -843,7 +862,7 @@ async def test_pod_down_unverifiable_shutdown_fails_closed(monkeypatch):
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/worktrees/feat"}, None))
     )
     monkeypatch.setattr(worktree_ops, "_pod_checkout_guard", AsyncMock(return_value=None))
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, "", "")))
+    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=_DOWN_STOPPED))
     monkeypatch.setattr(runtime, "_load_cfg", lambda: SimpleNamespace())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", True)
 
@@ -861,7 +880,7 @@ async def test_pod_down_success(monkeypatch, allow_pod):
     monkeypatch.setattr(
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/worktrees/feat"}, None))
     )
-    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=(0, "", "")))
+    monkeypatch.setattr(runtime, "_run_cmd", AsyncMock(return_value=_DOWN_STOPPED))
     assert await worktree_ops._pod_down("feat") == {"ok": True, "error": None}
 
 

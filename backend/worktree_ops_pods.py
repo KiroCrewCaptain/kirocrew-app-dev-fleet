@@ -21,7 +21,7 @@ from . import fleet_state, live, pod_cli, pod_trust, repository, runtime
 from ._host import IS_WINDOWS, read_bytes_nofollow, sandboxed_argv_async
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
-from ._vendored import RECLAIMED_MARKER, SYSTEMCTL_STOP_WAIT_SECS
+from ._vendored import SYSTEMCTL_STOP_WAIT_SECS
 from .pod_cli import pod_env as _pod_env
 
 #: How long ``kirocrew pod down`` may run: the ``systemctl stop`` wait, plus the
@@ -136,99 +136,6 @@ async def _pod_checkout_guard(name: str) -> str | None:
     except OSError as exc:
         return f"cannot resolve checkout paths for pod guard: {runtime._redact(str(exc))}"
     return None
-
-
-def _reclaim_pod_locked(
-    cfg, name: str, expected_checkout: str, *, require_missing_checkout: bool = False
-) -> tuple[str, str]:
-    """Attribute pod *name* and tear it down as ONE locked transaction.
-
-    Runs entirely inside ``rt.pod_name_mutex``, which is the cross-process flock
-    every mutating pod path cooperates on. That is the whole point of this
-    helper: checking the checkout pin in one process and then tearing down in
-    another leaves a window where a concurrent ``pod up`` from a DIFFERENT
-    checkout claims the same global basename, so the teardown would stop that
-    pod and delete its isolated HOME. Reading the pin under the same lock the
-    teardown holds closes it.
-
-    Necessarily in-process rather than via the ``pod down`` CLI: the lock is held
-    per open-file-description and ``stop_pod`` re-acquires it, so a caller that
-    held it around a shell-out would block the very child it waits on.
-    ``pod_name_mutex`` is reentrant WITHIN A THREAD, and this function is
-    submitted to the executor as one callable, so ``stop_pod``'s own acquisition
-    nests instead of deadlocking.
-
-    *expected_checkout* identifies this repository's checkout for *name*. The
-    missing-checkout teardown passes git's retained worktree record. When
-    *require_missing_checkout* is true, the locked transaction refuses if that
-    path is back on disk because a new pod may own the name.
-
-    Mirrors :func:`_pod_checkout_guard`'s attribution rules and clears the
-    checkout pin after a successful reclaim.
-
-    Returns ``(outcome, detail)`` with outcome one of:
-      ``reclaimed``  -- ours, torn down, HOME verified gone
-      ``handed_over`` -- a new pod claimed the name mid-teardown; its state (and
-                        its pin) is deliberately left untouched. Callers treat
-                        this as a REFUSAL, not a success: a live pod may now be
-                        running out of the very checkout they are about to
-                        delete, and which pod holds the name is unknowable here.
-      ``foreign``    -- not attributable to this checkout; nothing was touched
-      ``failed``     -- attribution or teardown could not be completed
-    """
-    with runtime.rt.pod_name_mutex(cfg, name):
-        try:
-            env_exists, pinned = _read_pin_strict(cfg, name)
-        except Exception as exc:  # noqa: BLE001
-            # Pin state exists but cannot be positively read -> never treat as
-            # "unpinned"; that ambiguity is the cross-repo hole itself.
-            return "failed", f"cannot verify pod checkout pin: {runtime._redact(str(exc))}"
-        if not env_exists:
-            # No pin means the HOME cannot be attributed to ANY checkout, and
-            # this path deletes it. ``_pod_checkout_guard`` allows an unpinned
-            # name when no unit is live, which is right for OPERATING on a pod
-            # the caller located; deletion is the stricter case and demands
-            # POSITIVE attribution, because a same-basename leftover from
-            # another checkout looks identical from here. Refusing costs an
-            # unpinned orphan an automatic reclaim -- `pod prune` still takes
-            # it -- while allowing it risks deleting another repo's data.
-            return "foreign", (
-                f"pod {name!r} has no checkout pin, so its HOME cannot be "
-                "attributed to this checkout (unattributable pod identity)"
-            )
-        if not pinned:
-            return "foreign", (
-                f"pod {name!r} has a pin file without a verifiable CHECKOUT "
-                "(ambiguous pod identity)"
-            )
-        try:
-            mine = Path(pinned).resolve() == Path(expected_checkout).resolve()
-        except OSError as exc:
-            return "failed", f"cannot resolve checkout paths: {runtime._redact(str(exc))}"
-        if not mine:
-            return "foreign", (
-                f"pod {name!r} is pinned to a different checkout " "(basename collision)"
-            )
-        if require_missing_checkout and Path(expected_checkout).exists():
-            return "handed_over", (
-                f"pod {name!r}: its checkout {expected_checkout!r} is back on disk, "
-                "so a new pod may own the name"
-            )
-        cp = runtime.rt.stop_pod(cfg, name)
-        if cp.returncode != 0:
-            # Redacted like every other detail this helper returns: it reaches the
-            # worktree-remove response and therefore the dashboard, and teardown
-            # stderr can carry a path or credential from the pod's own output.
-            err = runtime._redact((cp.stderr or "").strip())
-            return "failed", err or f"stop rc={cp.returncode}"
-        if RECLAIMED_MARKER in (cp.stdout or ""):
-            # The env file now pins the NEW pod's checkout -- clearing it would
-            # strip that pod's identity.
-            return "handed_over", f"pod {name!r} was reclaimed by a new pod mid-teardown"
-        # Clear the pinned CHECKOUT=/SEED= so a later `up` re-resolves cleanly,
-        # the same post-reclaim step the CLI performs.
-        cfg.env_file(name).unlink(missing_ok=True)
-        return "reclaimed", ""
 
 
 def _is_number(value: object) -> TypeGuard[int | float]:
@@ -485,23 +392,44 @@ async def _refuse_another_checkout(name: str, checkout: str, booted: object) -> 
 
 
 async def _pod_down(name: str) -> dict:
+    """Stop the pod of worktree *name* and reclaim its home, through ``kirocrew pod down``.
+
+    Each stop is one ``pod down --json --expect-checkout <checkout>``, so the CLI
+    compares the pin with this checkout under the pod's name lock and tears down in the
+    same hold: a ``pod up`` from another checkout cannot claim the name in between.
+
+    A worktree still on disk is guarded first (:func:`_pod_checkout_guard`). Its stop
+    answers ``ok`` for ``stopped`` and ``reclaimed``, and for a pin refusal with no pin
+    at all: nothing this checkout started is there to stop, and a home left behind
+    under no pin is attributable to no checkout, so it is left to ``kirocrew pod
+    prune``. Either way the pod must then be gone from ``pod ls``, so a pod still
+    running under no pin reports a failure.
+
+    A worktree whose files are gone but whose git record is retained is torn down
+    with ``--expect-missing`` against that recorded path: the CLI refuses while
+    anything is back at it, because a new pod may own the name.
+    """
     target, ferr = await repository._find_worktree(name)
     if target is not None:
         guard = await _pod_checkout_guard(name)
         if guard:
             return {"ok": False, "error": guard}
-        await runtime._warm_build_path()
-        cmd = runtime._find_cli() + ["pod", "down", name]
-        rc, stdout, stderr = await runtime._run_cmd(
-            cmd, cwd=repository._repo(), env=_pod_env(), timeout=_POD_DOWN_TIMEOUT_SECS
+        try:
+            report = await pod_cli.down(name, target["path"], timeout=_POD_DOWN_TIMEOUT_SECS)
+        except pod_cli.PodCliError as exc:
+            return {"ok": False, "error": str(exc)}
+        nothing_to_stop = (
+            report.outcome == pod_cli.FAILED
+            and report.refused == pod_cli.REFUSED_EXPECT_CHECKOUT
+            and report.pin == pod_cli.PIN_ABSENT
         )
-        if rc != 0:
-            return {"ok": False, "error": runtime._redact(stderr or stdout)}
-        # Post-stop verification: a CLI exit 0 is NOT proof the unit stopped (a
-        # broken `-m` entry point can no-op with rc 0, and a real stop
-        # can still fail or time out). Re-check the live unit state and fail CLOSED
-        # if the pod is still active -- mirrors the post-shutdown recheck in
-        # _worktree_remove so "Stopped" is never reported for a pod still running.
+        if not (report.done or nothing_to_stop):
+            return {"ok": False, "error": f"pod {name!r} was not stopped: {report.describe()}"}
+        # Post-stop verification: the CLI's answer is NOT proof the unit stopped (a
+        # broken `-m` entry point can no-op, and an unpinned pod is never stopped
+        # here). Re-check the live unit state and fail CLOSED if the pod is still
+        # active -- mirrors the post-shutdown recheck in _worktree_remove so
+        # "Stopped" is never reported for a pod still running.
         if runtime._POD_AVAILABLE:
             try:
                 active = (await pod_cli.listing()).pods
@@ -517,25 +445,17 @@ async def _pod_down(name: str) -> dict:
     recorded, rerr = await repository._find_retained_worktree_path(name)
     if recorded is None:
         return {"ok": False, "error": ferr or rerr or f"worktree not found: {name!r}"}
-    cfg = runtime._load_cfg()
-    if cfg is None or not runtime._POD_AVAILABLE:
+    if not runtime._POD_AVAILABLE:
         return {"ok": False, "error": ferr or f"worktree not found: {name!r}"}
     try:
-        outcome, detail = await asyncio.get_running_loop().run_in_executor(
-            blocking_executor(),
-            functools.partial(
-                _reclaim_pod_locked,
-                cfg,
-                name,
-                recorded,
-                require_missing_checkout=True,
-            ),
+        report = await pod_cli.down(
+            name, recorded, expect_missing=True, timeout=_POD_DOWN_TIMEOUT_SECS
         )
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": f"cannot reclaim pod: {runtime._redact(str(exc))}"}
-    if outcome == "reclaimed":
+    except pod_cli.PodCliError as exc:
+        return {"ok": False, "error": f"cannot reclaim pod: {exc}"}
+    if report.done:
         return {"ok": True, "error": None}
-    return {"ok": False, "error": detail}
+    return {"ok": False, "error": f"pod {name!r} was not reclaimed: {report.describe()}"}
 
 
 async def _pod_restart(name: str, memory: str = "", cpu: str = "") -> dict:
