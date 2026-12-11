@@ -10,7 +10,7 @@ theirs as well (they can read ``/proc/<pid>/environ`` and every file in it). So 
 routes run here, authorised by the OWNER'S OWN REQUEST and refused for every app
 principal, Dev Fleet's own token included.
 
-Routes, both under ``/api/apps/dev-fleet/`` (the in-gateway namespace; the sandboxed
+Routes, all under ``/api/apps/dev-fleet/`` (the in-gateway namespace; the sandboxed
 backend is reverse-proxied at ``/apps/dev-fleet/api/``):
 
 ``POST pod-token``
@@ -21,6 +21,13 @@ backend is reverse-proxied at ``/apps/dev-fleet/api/``):
 ``POST create-release-worktree``
     Check out the newest stable tag at the strict tier with credentials
     bind-masked, which only a gateway-driven spawn gets.
+``POST pod-up``, ``pod-restart``, ``pod-down``
+    The fleet row's pod buttons, for the machine owner alone. A pod is a user
+    service, and Kiro Crew's sandbox does not let a sandboxed process reach the user
+    service manager, so the backend cannot start or stop one.
+``POST pod-relay``
+    The backend's pod reads and its pinned stops (``pod_cli.relayable``), for Dev
+    Fleet's own app token: they start nothing and return no credential.
 
 The live-target cutover, the pointer state and the removal leases are Kiro Crew's own
 routes under ``/api/gateway/live-target`` (App Kit seam level 34), and the restart is
@@ -41,7 +48,7 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
-from . import pod_trust, pods_seam, repository, runtime
+from . import agent_pod_api, pod_cli, pod_trust, pods_seam, repository, runtime
 from ._host import audit, is_enabled, require_owner
 from .request_body import read_bounded_json
 
@@ -274,6 +281,92 @@ async def handle_create_release_worktree(request: web.Request) -> web.Response:
     )
 
 
+async def _page_pod_action(
+    request: web.Request, respond: Callable[[dict[str, Any]], Awaitable[web.Response]]
+) -> web.Response:
+    """One fleet-row pod action: body ``{name}``, answered by ``agent_pod_api``'s verb.
+
+    The same verb the agent pod tools run, so a click and a tool call start, restart or
+    stop a pod the same way, under the same per-name lock and checkout guard.
+    """
+    body, err = await read_bounded_json(request)
+    if err is not None:
+        return err
+    if not isinstance(body, dict):
+        return web.json_response(
+            {"ok": False, "code": "invalid_body", "error": "body must be a JSON object"},
+            status=400,
+        )
+    return await respond({"worktree": body.get("name")})
+
+
+@agent_pod_api._require_enabled
+@_require_owner_human("dev_fleet_page_pod_up")
+async def handle_page_pod_up(request: web.Request) -> web.Response:
+    """POST /api/apps/dev-fleet/pod-up — the fleet row's Up, for the dashboard owner.
+
+    Runs here, not in the sandboxed backend: a pod is a user service, and Kiro Crew's
+    sandbox does not let a sandboxed process reach the user service manager. Owner
+    only, like the pod token: a pod runs its checkout's code outside the sandbox.
+    """
+    return await _page_pod_action(request, agent_pod_api.pod_up_response)
+
+
+@agent_pod_api._require_enabled
+@_require_owner_human("dev_fleet_page_pod_restart")
+async def handle_page_pod_restart(request: web.Request) -> web.Response:
+    """POST /api/apps/dev-fleet/pod-restart — the fleet row's Restart, for the owner."""
+    return await _page_pod_action(request, agent_pod_api.pod_restart_response)
+
+
+@agent_pod_api._require_enabled
+@_require_owner_human("dev_fleet_page_pod_down")
+async def handle_page_pod_down(request: web.Request) -> web.Response:
+    """POST /api/apps/dev-fleet/pod-down — the fleet row's Down, for the owner."""
+    return await _page_pod_action(request, agent_pod_api.pod_down_response)
+
+
+@_require_enabled
+async def handle_pod_relay(request: web.Request) -> web.Response:
+    """POST /api/apps/dev-fleet/pod-relay — run one relayable pod CLI call here.
+
+    Body ``{args, timeout}``; answers ``{rc, stdout, stderr}``. The sandboxed backend's
+    pod reads and its pinned stops (``pod_cli.relayable``: ``ls``, ``status``, and
+    ``down`` with ``--expect-checkout``) need the user service manager, which Kiro
+    Crew's sandbox keeps from sandboxed processes, so the backend asks the gateway to
+    run them. Admits Dev Fleet's own app token and the dashboard owner. Nothing it runs
+    starts a pod or hands back a credential, which is why the app token, readable by
+    the backend's build children, may call it; a pod start stays the owner's own
+    request (:func:`handle_page_pod_up`).
+    """
+    if request.get("app") != APP_NAME:
+        refused = await require_owner(request, "dev_fleet_pod_relay")
+        if refused is not None:
+            return refused
+    body, err = await read_bounded_json(request)
+    if err is not None:
+        return err
+    args = body.get("args") if isinstance(body, dict) else None
+    timeout = body.get("timeout") if isinstance(body, dict) else None
+    if not pod_cli.relayable(args, timeout):
+        audit("dev_fleet_pod_relay", "denied", error="not a relayable pod call")
+        return web.json_response(
+            {"ok": False, "code": "not_relayable", "error": "not a relayable pod call"},
+            status=400,
+        )
+    refusal = await _ensure_repo()
+    if refusal is not None:
+        return refusal
+    assert isinstance(args, list) and isinstance(timeout, int)
+    rc, stdout, stderr = await pod_cli.spawn_here(args, timeout=timeout)
+    audit(
+        "dev_fleet_pod_relay",
+        "success" if rc == 0 else "failure",
+        resources=runtime._redact(" ".join(args[:2])),
+    )
+    return web.json_response({"rc": rc, "stdout": stdout, "stderr": stderr})
+
+
 def _audit(
     operation: str,
     result: dict[str, Any],
@@ -304,12 +397,20 @@ def register_routes(app: web.Application) -> None:
     pod_trust.mark_fresh_baseline()
     app.router.add_post(f"{API_PREFIX}/pod-token", handle_pod_token)
     app.router.add_post(f"{API_PREFIX}/create-release-worktree", handle_create_release_worktree)
+    app.router.add_post(f"{API_PREFIX}/pod-up", handle_page_pod_up)
+    app.router.add_post(f"{API_PREFIX}/pod-restart", handle_page_pod_restart)
+    app.router.add_post(f"{API_PREFIX}/pod-down", handle_page_pod_down)
+    app.router.add_post(f"{API_PREFIX}/pod-relay", handle_pod_relay)
 
 
 __all__ = (
     "API_PREFIX",
     "APP_NAME",
     "handle_create_release_worktree",
+    "handle_page_pod_down",
+    "handle_page_pod_restart",
+    "handle_page_pod_up",
+    "handle_pod_relay",
     "handle_pod_token",
     "register_routes",
 )

@@ -55,13 +55,12 @@ token: the owner opens a signed-in pod from its Dev Fleet card, and a write to a
 is the owner's own ``kirocrew pod api --allow-write``.
 
 A pod runs the code in a git worktree an agent can write, started by the user systemd
-manager, so it executes outside the agent's sandbox -- that reachability is Kiro
-Crew's DOCUMENTED posture, not something this module invents:
-``docs/system-specs/modules/security.md``, under "Scoped user-bus locator forward",
-records that sandboxed agent shells legitimately run ``systemctl --user`` and the
-``kirocrew pod`` CLI, and names the residual in the same paragraph. The builtin
-``pod-e2e`` skill has always instructed agents to boot pods, so starting and stopping
-one is not gated further.
+manager, so it executes outside the agent's sandbox. That is the capability this app
+states when it is enabled (``app.json``'s description), and the builtin ``pod-e2e``
+skill has always instructed agents to boot pods, so starting and stopping one is not
+gated further. A sandboxed shell, and the sandboxed Dev Fleet backend, may not reach
+the user service manager at all, which is why these routes, and the fleet row's own
+pod buttons (``gateway_routes``), run in the gateway.
 """
 
 from __future__ import annotations

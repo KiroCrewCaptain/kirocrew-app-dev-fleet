@@ -11,7 +11,10 @@ level 34). The same answer carries the gateway's service facts, its ``service``
 object (level 78), which the fleet view and the restart handshake read. This module
 is the client of both routes, installed as
 :func:`live.install_pointer_provider` and :func:`live.install_removal_lease_client`
-by ``server.main``.
+by ``server.main``, and of Dev Fleet's own ``POST /api/apps/dev-fleet/pod-relay``,
+installed as :func:`pod_cli.install_relay`: Kiro Crew's sandbox does not let the
+backend reach the user service manager pods run under, so its pod reads and its
+pinned stops run in the gateway.
 
 Authentication is the App Kit exchange every app backend already has the material
 for: ``KIROCREW_PROXY_SECRET`` (the same ``.app_secret`` the gateway signs proxied
@@ -44,6 +47,8 @@ logger = logging.getLogger("kirocrew.app.dev-fleet.broker")
 #: The gateway's own routes this client calls.
 POINTER_ROUTE = "/api/gateway/live-target"
 LEASE_ROUTE = f"{POINTER_ROUTE}/removal-lease"
+#: Dev Fleet's own in-gateway route that runs a relayable ``kirocrew pod`` call.
+POD_RELAY_ROUTE = "/api/apps/dev-fleet/pod-relay"
 #: The display TTL of Kiro Crew's own resolver behind the route
 #: (``gateway_cutover.cutover._LIVE_TTL``), so the badge is never staler here than
 #: the gateway's own answer; ``tests/test_vendored_host_values.py`` holds it equal.
@@ -210,6 +215,48 @@ class GatewayPointerBroker:
         if not isinstance(data, dict):
             raise live.PointerUnavailable("gateway live-target route returned a non-object")
         return data
+
+    # -- pod CLI relay -------------------------------------------------------
+    async def pod_relay(self, args: list[str], timeout: int) -> tuple[int, str, str]:
+        """Run one relayable ``kirocrew pod`` call in the gateway: ``(rc, stdout, stderr)``.
+
+        The gateway's ``POST /api/apps/dev-fleet/pod-relay`` runs the same CLI as its
+        own child and answers what it printed. A call the gateway could not run, or
+        did not answer, comes back as exit ``-1`` with the reason in *stderr*, which
+        ``pod_cli`` reads as no answer, never as "no pods".
+        """
+        url = f"{self._base}{POD_RELAY_ROUTE}"
+        for attempt in (0, 1):
+            try:
+                app_token = await self._ensure_token()
+                async with self._client().post(
+                    url,
+                    params={"token": app_token},
+                    json={"args": args, "timeout": timeout},
+                    timeout=aiohttp.ClientTimeout(total=timeout + _REQUEST_TIMEOUT_SECS),
+                ) as resp:
+                    if resp.status in (401, 403) and attempt == 0:
+                        self._token = None
+                        continue
+                    if resp.status != 200:
+                        return -1, "", f"the gateway's pod relay answered HTTP {resp.status}"
+                    data = await resp.json(content_type=None)
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, live.PointerUnavailable) as exc:
+                return -1, "", f"the gateway's pod relay is unreachable: {exc}"
+            rc, stdout, stderr = (
+                (data.get("rc"), data.get("stdout"), data.get("stderr"))
+                if isinstance(data, dict)
+                else (None, None, None)
+            )
+            if not (
+                isinstance(rc, int)
+                and not isinstance(rc, bool)
+                and isinstance(stdout, str)
+                and isinstance(stderr, str)
+            ):
+                return -1, "", "the gateway's pod relay returned an unexpected shape"
+            return rc, stdout, stderr
+        return -1, "", "the gateway refused the dev-fleet app token"
 
     # -- removal leases ------------------------------------------------------
     async def acquire_removal_lease(self, path: str) -> str | None:

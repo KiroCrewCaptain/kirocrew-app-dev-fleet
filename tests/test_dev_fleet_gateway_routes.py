@@ -10,7 +10,7 @@ and the backend reads pointer state through Kiro Crew's ``GET /api/gateway/live-
 and holds removal leases through its lease route, with its App Kit token.
 
 These tests pin the app's side of that boundary: the in-gateway namespace serves only
-the pod token and the release worktree, the backend never serves a pointer route, its
+the pod token, the release worktree, the pod buttons and the backend's pod relay, the backend never serves a pointer route, its
 client speaks Kiro Crew's routes, the gateway's lease registry is the one those routes
 hold, and a broker outage is a loud refusal on the destructive paths rather than a
 silent "nothing is live".
@@ -52,8 +52,10 @@ class TestRegistration:
         }
         assert expected <= mounted, sorted(expected - mounted)
 
-    def test_register_routes_mounts_exactly_the_two(self) -> None:
-        """No cutover, restart, pointer read or lease of its own: those are Kiro Crew's."""
+    def test_register_routes_mounts_exactly_these(self) -> None:
+        """No cutover, restart, pointer read or lease of its own: those are Kiro Crew's.
+        The pod buttons and the backend's pod relay run here because a pod is a user
+        service the sandboxed backend cannot reach."""
         app = web.Application()
         gateway_routes.register_routes(app)
         mounted = sorted(
@@ -61,7 +63,11 @@ class TestRegistration:
         )
         assert mounted == [
             ("POST", "/api/apps/dev-fleet/create-release-worktree"),
+            ("POST", "/api/apps/dev-fleet/pod-down"),
+            ("POST", "/api/apps/dev-fleet/pod-relay"),
+            ("POST", "/api/apps/dev-fleet/pod-restart"),
             ("POST", "/api/apps/dev-fleet/pod-token"),
+            ("POST", "/api/apps/dev-fleet/pod-up"),
         ]
 
     @pytest.mark.asyncio

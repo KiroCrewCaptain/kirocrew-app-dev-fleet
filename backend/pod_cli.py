@@ -2,7 +2,9 @@
 
 Pods belong to Kiro Crew, and the CLI is their public interface. This module runs it
 as Dev Fleet's own child, through ``runtime._run_cmd`` (the backend SDK's sandboxed
-spawn), and parses what it prints. Each call is one CLI process, so a reader that runs
+spawn), or, for the reads and the pinned stop the sandboxed backend makes, as the
+gateway's child through the backend's relay (:func:`install_relay`), and parses what
+it prints. Each call is one CLI process, so a reader that runs
 on every fleet refresh asks for everything it needs in one call.
 
 A failed call raises :class:`PodCliError`: a non-zero exit, whose ``pod: <msg>``
@@ -20,6 +22,8 @@ worktree would create a task per worktree on every poll.
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -127,8 +131,59 @@ def is_pod_name(name: str) -> bool:
     return _vendored.POD_NAME_RE.match(name) is not None
 
 
-async def _spawn(args: list[str], *, timeout: int) -> tuple[int, str, str]:
-    """Run ``kirocrew pod <args>`` as this app's own child: ``(rc, stdout, stderr)``."""
+#: The flags each relayed read may carry, after its verb (and the pod name for ``status``).
+_RELAY_LS_FLAGS = frozenset({"--json", "--orphans", "--usage"})
+#: The longest a relayed call may ask to run.
+_RELAY_MAX_TIMEOUT_SECS = 600
+
+#: ``(args, timeout) -> (rc, stdout, stderr)``, installed by the sandboxed backend
+#: (``server.main``) so the calls :func:`relayable` admits run in the gateway.
+PodRelay = Callable[[list[str], int], Awaitable[tuple[int, str, str]]]
+_relay: PodRelay | None = None
+
+
+def install_relay(relay: PodRelay | None) -> None:
+    """Route the calls :func:`relayable` admits through *relay*; ``None`` runs them here."""
+    global _relay
+    _relay = relay
+
+
+def relayable(args: object, timeout: object) -> bool:
+    """Whether *args* is one of the calls the backend asks the gateway to run.
+
+    Each one reads pods, or stops one pinned to a checkout the call names, through the
+    user service manager, which the sandboxed backend cannot reach: ``ls --json`` with
+    ``--orphans`` / ``--usage``, ``status <pod> --json``, and ``down <pod> --json
+    --expect-checkout <abs path> [--expect-missing]``. Starting a pod is not among
+    them: that runs a checkout's code outside the sandbox, so only the owner's own
+    request starts one (``gateway_routes``).
+    """
+    if not (isinstance(timeout, int) and not isinstance(timeout, bool)):
+        return False
+    if not 0 < timeout <= _RELAY_MAX_TIMEOUT_SECS:
+        return False
+    if not isinstance(args, list) or not args or not all(isinstance(a, str) for a in args):
+        return False
+    verb, rest = args[0], args[1:]
+    if verb == "ls":
+        return "--json" in rest and len(set(rest)) == len(rest) and set(rest) <= _RELAY_LS_FLAGS
+    if verb == "status":
+        return len(rest) == 2 and is_pod_name(rest[0]) and rest[1] == "--json"
+    if verb == "down":
+        tail = rest[4:]
+        return (
+            len(rest) >= 4
+            and is_pod_name(rest[0])
+            and rest[1] == "--json"
+            and rest[2] == "--expect-checkout"
+            and os.path.isabs(rest[3])
+            and tail in ([], ["--expect-missing"])
+        )
+    return False
+
+
+async def spawn_here(args: list[str], *, timeout: int) -> tuple[int, str, str]:
+    """Run ``kirocrew pod <args>`` as this process's own child: ``(rc, stdout, stderr)``."""
     await runtime._warm_build_path()
     return await runtime._run_cmd(
         runtime._find_cli() + ["pod", *args],
@@ -136,6 +191,19 @@ async def _spawn(args: list[str], *, timeout: int) -> tuple[int, str, str]:
         env=pod_env(),
         timeout=timeout,
     )
+
+
+async def _spawn(args: list[str], *, timeout: int) -> tuple[int, str, str]:
+    """``kirocrew pod <args>``: ``(rc, stdout, stderr)``, through the gateway when relayed.
+
+    Kiro Crew's sandbox does not let a sandboxed process reach the user service
+    manager, which pods run under, so the backend hands the calls :func:`relayable`
+    admits to the gateway, which runs the same CLI as its own child. Every other call,
+    and every call in the gateway itself (no relay installed), runs here.
+    """
+    if _relay is not None and relayable(args, timeout):
+        return await _relay(list(args), timeout)
+    return await spawn_here(args, timeout=timeout)
 
 
 def _failure(args: list[str], rc: int, stdout: str, stderr: str) -> PodCliError:
