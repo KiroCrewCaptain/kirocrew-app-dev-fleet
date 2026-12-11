@@ -676,12 +676,21 @@ async def test_remove_stops_an_active_pod_through_one_pod_down(tmp_path):
 #: and the refusal it becomes. A pin refusal refuses here whatever the pin is: a running
 #: pod this checkout cannot be shown to own is never stopped.
 _ACTIVE_REFUSALS = [
-    (_pin_refusal("pinned"), "refusing pod shutdown: pod down ended failed: the pin is pinned"),
-    (_pin_refusal("absent"), "refusing pod shutdown: pod down ended failed: the pin is absent"),
-    (_pin_refusal("unset"), "refusing pod shutdown: pod down ended failed: the pin is unset"),
+    (
+        _pin_refusal("pinned"),
+        "refusing pod shutdown: pod down ended failed: the pin is pinned, not /fake/wt",
+    ),
+    (
+        _pin_refusal("absent"),
+        "refusing pod shutdown: pod down ended failed: the pin is absent, not /fake/wt",
+    ),
+    (
+        _pin_refusal("unset"),
+        "refusing pod shutdown: pod down ended failed: the pin is unset, not /fake/wt",
+    ),
     (
         _pin_refusal("unreadable"),
-        "refusing pod shutdown: pod down ended failed: the pin is unreadable",
+        "refusing pod shutdown: pod down ended failed: the pin is unreadable, not /fake/wt",
     ),
     (
         _report("handed_over", error="a new pod claimed the name"),
