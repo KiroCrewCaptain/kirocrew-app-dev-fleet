@@ -1,17 +1,18 @@
-"""``runtime._run_cmd``'s three opt-ins for a network git step run from the gateway.
+"""``runtime._run_cmd``'s three opt-ins for the release worktree's git run from the gateway.
 
 ``sandboxed_hook_scan`` runs the config-hook name scan on the event loop and refuses
 on any error it raises, ``max_output_bytes`` drains the child's output
 incrementally under a byte cap, killing it and refusing past the cap, and
 ``at_install_tier`` prepares the scan and the child at the install's own sandbox
-tier. Each defaults to the behaviour every other caller has, and exactly one caller
-engages them: the release worktree's network runner
-(``release_worktree._run_network_git``).
+tier. Each defaults to the behaviour every other caller has, and exactly two callers
+engage them, both the release worktree's: its network runner
+(``release_worktree._run_network_git``) passes all three, and its local-step fallback
+(``release_worktree._local_git``) passes ``sandboxed_hook_scan`` only.
 
 Three groups of test, all against the REAL ``_run_cmd`` or its helpers:
 
-* the defaults leave the shared path as it was, and only the release runner
-  passes the opt-ins;
+* the defaults leave the shared path as it was, and only the two release runners
+  pass the opt-ins, each exactly its own;
 * each opt-in, engaged, takes its own branch;
 * the capped reader itself, driven by a fake child.
 """
@@ -47,7 +48,7 @@ def _stub_spawn_prep(monkeypatch, argv: list[str]) -> None:
 
 
 # --------------------------------------------------------------------------
-# the defaults: today's behaviour, and one caller that opts in
+# the defaults: today's behaviour, and the two callers that opt in
 # --------------------------------------------------------------------------
 def test_the_opt_ins_are_keyword_only_and_default_to_todays_behaviour():
     params = inspect.signature(runtime._run_cmd).parameters
@@ -98,13 +99,16 @@ async def test_a_default_scan_error_still_propagates(monkeypatch):
         await runtime._run_cmd([sys.executable, "-c", "pass"])
 
 
-def test_only_the_release_network_runner_passes_the_opt_ins():
-    """Every ``_run_cmd`` call in the package except one keeps the defaults, so the
-    shared path is unchanged for them. A new caller that opts in fails here and has to
-    be added on purpose."""
+def test_only_the_release_git_runners_pass_the_opt_ins():
+    """Every ``_run_cmd`` call in the package keeps the defaults except the release
+    worktree's two git runners, so the shared path is unchanged for the rest. The
+    network runner (``_run_network_git``) passes all three opt-ins. The local-step
+    fallback (``_local_git``) passes ``sandboxed_hook_scan`` only, because the route
+    runner's scan it stands in for answered any error as a refusal. A new caller, or a
+    new opt-in on either runner, fails here and has to be added on purpose."""
     root = Path(runtime.__file__).resolve().parent  # backend/
     opt_ins = {"sandboxed_hook_scan", "max_output_bytes", "at_install_tier"}
-    callers: set[tuple[str, str]] = set()
+    callers: dict[tuple[str, str], set[str]] = {}
     for path in root.rglob("*.py"):
         if "_vendor" in path.parts:
             continue
@@ -121,9 +125,18 @@ def test_only_the_release_network_runner_passes_the_opt_ins():
                 name = (
                     target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
                 )
-                if name == "_run_cmd" and opt_ins & {kw.arg for kw in node.keywords}:
-                    callers.add((path.relative_to(root).as_posix(), fn.name))
-    assert callers == {("release_worktree.py", "_run_network_git")}
+                passed = opt_ins & {kw.arg for kw in node.keywords}
+                if name == "_run_cmd" and passed:
+                    key = (path.relative_to(root).as_posix(), fn.name)
+                    callers.setdefault(key, set()).update(passed)
+    assert callers == {
+        ("release_worktree.py", "_run_network_git"): {
+            "sandboxed_hook_scan",
+            "max_output_bytes",
+            "at_install_tier",
+        },
+        ("release_worktree.py", "_local_git"): {"sandboxed_hook_scan"},
+    }
 
 
 @pytest.mark.asyncio
