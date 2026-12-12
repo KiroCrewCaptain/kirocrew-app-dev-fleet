@@ -211,7 +211,7 @@ def mark_fresh_baseline() -> None:
         with _WRITE_LOCK:
             if _settle() is None:
                 _write_store({})
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 - the routes hook calls it, so no error may escape
         logger.warning("could not record the Dev Fleet pod trust baseline", exc_info=True)
 
 

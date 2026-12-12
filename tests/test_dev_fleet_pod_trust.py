@@ -252,6 +252,21 @@ async def test_a_first_write_that_does_not_land_keeps_the_start_closed(fleet, mo
     fleet["cli"].assert_not_awaited()
 
 
+def test_the_routes_hook_baseline_step_raises_no_error_of_any_type(fleet, monkeypatch):
+    """The routes hook calls the step itself, so the step returns on a refusal that is
+    neither ``OSError`` nor ``ValueError`` (the record writer's ``TypeError``), and no
+    record is left."""
+    from backend import pod_trust
+
+    def _refused(data):
+        raise TypeError("an app record is a dict (a JSON object)")
+
+    monkeypatch.setattr(pod_trust, "_write_store", _refused)
+    pod_trust.mark_fresh_baseline()
+
+    assert pod_trust._read_store() is None
+
+
 @pytest.mark.asyncio
 async def test_a_windows_restart_is_refused_before_the_pod_is_taken_down(fleet, monkeypatch):
     """Windows restarts by down then up; a refused up must not leave the home reclaimed."""

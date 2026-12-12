@@ -108,7 +108,8 @@ def collect_routes() -> list[tuple[str, str, Callable[..., Awaitable[Any]]]]:
 def register_routes(ctx: Any) -> list[Route]:
     """``backend.hooks.routes``: the built-in's in-gateway routes, made relative.
 
-    Binds *ctx* first: ``gateway_routes.register_routes`` reads the owner's grant.
+    Binds *ctx* first: ``gateway_routes.register_routes`` writes the empty pod trust
+    record through the context's sealed record when there is none yet.
     """
     _host.bind(ctx)
     return [Route(method, _relative(path), _adapt(handler)) for method, path, handler in collect_routes()]
