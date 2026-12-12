@@ -337,7 +337,8 @@ async def handle_pod_relay(request: web.Request) -> web.Response:
     run them. Admits Dev Fleet's own app token and the dashboard owner. Nothing it runs
     starts a pod or hands back a credential, which is why the app token, readable by
     the backend's build children, may call it; a pod start stays the owner's own
-    request (:func:`handle_page_pod_up`).
+    request (:func:`handle_page_pod_up`). A host with no usable checkout answers 409
+    ``repo_unavailable`` with the sentence pod-up gives (``agent_pod_api.repo_unavailable``).
     """
     if request.get("app") != APP_NAME:
         refused = await require_owner(request, "dev_fleet_pod_relay")
@@ -358,7 +359,11 @@ async def handle_pod_relay(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     assert isinstance(args, list) and isinstance(timeout, int)
-    rc, stdout, stderr = await pod_cli.spawn_here(args, timeout=timeout)
+    try:
+        rc, stdout, stderr = await pod_cli.spawn_here(args, timeout=timeout)
+    except repository.RepoUnavailable as exc:
+        # spawn_here reads the checkout (its cwd) before it runs anything.
+        return agent_pod_api.repo_unavailable(str(exc))
     audit(
         "dev_fleet_pod_relay",
         "success" if rc == 0 else "failure",
@@ -391,9 +396,9 @@ def _audit(
 
 def register_routes(app: web.Application) -> None:
     """Register this app's in-gateway routes (``_mod.register_routes(app)`` contract)."""
-    # Runs at every gateway start, before Dev Fleet can be turned on in this process:
-    # the empty pod trust record it leaves is how a later first enable is told apart
-    # from an upgrade.
+    # Runs each time the gateway wires Dev Fleet's hooks. On a host with no pod trust
+    # record yet it writes the empty one, so no discovered checkout is trusted until the
+    # owner registers one.
     pod_trust.mark_fresh_baseline()
     app.router.add_post(f"{API_PREFIX}/pod-token", handle_pod_token)
     app.router.add_post(f"{API_PREFIX}/create-release-worktree", handle_create_release_worktree)

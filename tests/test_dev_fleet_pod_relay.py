@@ -11,13 +11,15 @@ route's gates, the page routes' gates, and the backend's client.
 
 from __future__ import annotations
 
+import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from backend import agent_pod_api, gateway_routes, pod_cli, pointer_broker
+from backend import agent_pod_api, gateway_routes, pod_cli, pointer_broker, repository, runtime
 
 # --- which calls relay ---
 
@@ -237,6 +239,76 @@ class TestThePodRelayRoute:
         finally:
             await client.close()
         assert gates["spawned"] == []
+
+
+#: The real ``spawn_here``, which the ``gates`` fixture replaces with a recorder.
+_SPAWN_HERE = pod_cli.spawn_here
+
+#: The two ways a host has no usable checkout, each with the sentence it carries.
+_NO_CHECKOUT = {
+    "none found": repository.RepoNotConfigured("no Kiro Crew checkout found to manage"),
+    "not a checkout": repository.RepoUnreadable(
+        "not a Kiro Crew checkout: /srv/elsewhere exists but does not carry the markers"
+    ),
+}
+
+
+class TestARelayWithNoCheckout:
+    """The relay answers a host with no usable checkout as pod-up does, and runs nothing."""
+
+    @pytest.fixture
+    def no_checkout(self, gates, monkeypatch, request) -> dict[str, Any]:
+        exc = request.param
+        ran = AsyncMock(return_value=(0, "", ""))
+
+        def _no_repo() -> str:
+            raise exc
+
+        monkeypatch.setattr(pod_cli, "spawn_here", _SPAWN_HERE)
+        monkeypatch.setattr(repository, "_repo", _no_repo)
+        monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock())
+        monkeypatch.setattr(runtime, "_find_cli", lambda: ["kirocrew"])
+        monkeypatch.setattr(runtime, "_run_cmd", ran)
+        return {"exc": exc, "ran": ran}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("no_checkout", list(_NO_CHECKOUT.values()), ids=list(_NO_CHECKOUT), indirect=True)
+    @pytest.mark.parametrize("caller", ["dev-fleet", ""], ids=["app token", "owner"])
+    async def test_it_answers_409_repo_unavailable(self, no_checkout, caller) -> None:
+        client = await _client(_make_app(caller))
+        try:
+            resp = await client.post(
+                "/api/apps/dev-fleet/pod-relay", json={"args": ["ls", "--json"], "timeout": 30}
+            )
+            assert resp.status == 409
+            assert await resp.json() == {
+                "ok": False,
+                "code": "repo_unavailable",
+                "error": str(no_checkout["exc"]),
+            }
+        finally:
+            await client.close()
+        no_checkout["ran"].assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("no_checkout", list(_NO_CHECKOUT.values()), ids=list(_NO_CHECKOUT), indirect=True)
+    async def test_its_answer_is_the_one_pod_up_gives(self, no_checkout, monkeypatch) -> None:
+        exc = no_checkout["exc"]
+
+        class _Ops:
+            async def _pod_up(self, name: str, **_limits: Any) -> dict[str, Any]:
+                raise exc
+
+        monkeypatch.setattr(agent_pod_api, "_ops", lambda: _Ops())
+        pod_up = await agent_pod_api.pod_up_response({"worktree": "wt-a"})
+        client = await _client(_make_app("dev-fleet"))
+        try:
+            resp = await client.post(
+                "/api/apps/dev-fleet/pod-relay", json={"args": ["ls", "--json"], "timeout": 30}
+            )
+            assert (resp.status, await resp.json()) == (pod_up.status, json.loads(pod_up.text))
+        finally:
+            await client.close()
 
 
 class TestThePagePodRoutes:

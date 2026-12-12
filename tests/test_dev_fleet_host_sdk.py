@@ -454,10 +454,10 @@ async def test_each_hook_binds_the_context_the_gateway_hands_it(monkeypatch, tmp
     gateway_hooks.register_routes(handed)
     assert _host._ctx is handed
 
-    async def _adopt() -> None:
+    async def _baseline() -> None:
         assert _host._ctx is handed, "bound before the startup work reads it"
 
-    monkeypatch.setattr(pod_trust, "adopt_existing", _adopt)
+    monkeypatch.setattr(pod_trust, "ensure_baseline", _baseline)
     monkeypatch.setattr(thread_pool, "start_blocking_executor", lambda: None)
     monkeypatch.setattr(_host, "_ctx", None)
     await gateway_hooks.on_startup(handed)

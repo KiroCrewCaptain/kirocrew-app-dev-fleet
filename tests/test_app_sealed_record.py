@@ -1,15 +1,16 @@
 """Dev Fleet's pod trust on its sealed record, and the one copy of the file it replaced.
 
 Kiro Crew's own ``test/test_app_sealed_record.py`` pins the seam (``ctx.sealed_record``,
-``backend_sdk.read_sealed_record``) and runs a model of this app's baseline and adoption
-steps against it. The copy of the old record is this app's code, so its cases run here,
+``backend_sdk.read_sealed_record``) and runs a model of this app's record steps against
+it. The copy of the old record is this app's code, so its cases run here,
 against ``backend/pod_trust.py`` and the pinned Kiro Crew's real seam, in the isolated
 data home the conftest gives each test:
 
 * a sealed record that cannot be read reads as ``{}``, never as "no record": only a
-  host with neither the record nor the old file reaches the adoption;
-* the old ``dev-fleet.pod-trust.json`` is copied before the baseline and before the
-  adoption, on each path that reaches either, and is never written or deleted;
+  host with neither the record nor the old file gets the baseline, which writes ``{}``
+  in every order of the owner's grant and the hooks, and reads no grant;
+* the old ``dev-fleet.pod-trust.json`` is copied before the baseline, on each path that
+  reaches it, and is never written or deleted;
 * its start states: an empty record, a registered checkout, an unreadable file, a link;
 * a host whose old record was empty never comes to trust a discovered checkout nobody
   registered after the update, which is the widening the copy exists to prevent.
@@ -109,15 +110,44 @@ async def _starts() -> bool:
 
 
 @pytest.mark.asyncio
-async def test_only_no_record_and_no_old_file_reaches_the_adoption(gateway_ctx, discovered, _rows):
-    grant_host_exec("dev-fleet")  # on before the update, and nothing recorded at all
+async def test_a_first_run_with_neither_record_writes_the_empty_one(gateway_ctx, discovered, _rows):
+    grant_host_exec("dev-fleet")  # an enable mints the grant before the hooks run
 
     gateway_hooks.register_routes(gateway_ctx)
     await gateway_hooks.on_startup(gateway_ctx)
 
-    assert gateway_ctx.sealed_record.read() == {"checkout": os.path.realpath(discovered)}
-    assert await _starts() is True
+    assert gateway_ctx.sealed_record.read() == {}
+    assert await _starts() is False
     assert not _legacy(gateway_ctx).exists(), "the old file is never written"
+    assert _writes(_rows) == [("app:dev-fleet", "allowed")]
+
+
+#: Orders of the owner's grant, the two hooks and an agent verb on a host with neither
+#: record: each ends at the empty record, written once.
+_ORDERS = {
+    "grant first": ("grant", "routes", "startup", "verb"),
+    "grant after the routes hook": ("routes", "grant", "startup", "verb"),
+    "grant after the startup hook": ("routes", "startup", "grant", "verb"),
+    "a verb before the startup hook": ("grant", "routes", "verb", "startup"),
+    "a verb before either hook": ("grant", "verb", "routes", "startup"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", list(_ORDERS.values()), ids=list(_ORDERS))
+async def test_every_order_on_the_real_seam_ends_empty(order, gateway_ctx, discovered, _rows):
+    for step in order:
+        if step == "grant":
+            grant_host_exec("dev-fleet")
+        elif step == "routes":
+            gateway_hooks.register_routes(gateway_ctx)
+        elif step == "startup":
+            await gateway_hooks.on_startup(gateway_ctx)
+        else:
+            await agent_pod_api._run_op(AsyncMock(return_value={"ok": True}))
+
+    assert gateway_ctx.sealed_record.read() == {}
+    assert await _starts() is False
     assert _writes(_rows) == [("app:dev-fleet", "allowed")]
 
 
@@ -127,7 +157,7 @@ async def test_an_unreadable_record_reads_as_empty_and_nothing_replaces_it(
     plant, gateway_ctx, discovered, tmp_path, _rows
 ):
     """``SealedRecordUnreadable`` is ``{}``: the old file is not read over it, nothing is
-    adopted over it, and the record is left as it is."""
+    written over it, and the record is left as it is."""
     _plant_legacy(gateway_ctx, "checkout", discovered, tmp_path)
     record = _record(gateway_ctx)
     if plant == "link":
@@ -164,7 +194,7 @@ def test_the_spawned_backend_reads_the_record_the_gateway_wrote(
     assert pod_trust._read_store() == {}, "a process the gateway did not name trusts nothing"
 
 
-def test_with_no_context_neither_step_writes(gateway_ctx, monkeypatch, _rows):
+def test_with_no_context_the_baseline_writes_nothing(gateway_ctx, monkeypatch, _rows):
     monkeypatch.setattr(_host, "_ctx", None)
     monkeypatch.delenv("KIROCREW_APP_NAME", raising=False)
 
@@ -193,7 +223,7 @@ async def test_an_update_copies_each_old_state_and_leaves_the_file_alone(
 ):
     _plant_legacy(gateway_ctx, state, discovered, tmp_path)
     before = _snapshot(_legacy(gateway_ctx))
-    grant_host_exec("dev-fleet")  # on before the update, as every adopting host is
+    grant_host_exec("dev-fleet")  # on before the update
 
     gateway_hooks.register_routes(gateway_ctx)
     await gateway_hooks.on_startup(gateway_ctx)
@@ -205,7 +235,7 @@ async def test_an_update_copies_each_old_state_and_leaves_the_file_alone(
     assert _snapshot(_legacy(gateway_ctx)) == before, "never written"
     names = sorted(p.name for p in _grants(gateway_ctx).iterdir())
     assert names == ["dev-fleet", "dev-fleet.pod-trust.json", "dev-fleet.record.json"]
-    assert _writes(_rows) == [("app:dev-fleet", "allowed")], "copied once, adopted over never"
+    assert _writes(_rows) == [("app:dev-fleet", "allowed")], "copied once, never written over"
 
 
 @pytest.mark.asyncio
@@ -214,8 +244,8 @@ async def test_an_empty_baseline_never_comes_to_trust_a_discovered_checkout(
 ):
     """The old gateway started with Dev Fleet off and left the empty record, then the
     owner turned it on: the grant is there and no discovered checkout is registered.
-    After the update there is no sealed record, so without the copy the adoption would
-    record the discovered checkout. Every later start and agent verb keeps it refused."""
+    After the update there is no sealed record; the copy carries the empty record over,
+    and every later start and agent verb keeps the discovered checkout refused."""
     _plant_legacy(gateway_ctx, "empty", discovered, tmp_path)
     grant_host_exec("dev-fleet")
 
@@ -238,13 +268,13 @@ async def test_an_empty_baseline_never_comes_to_trust_a_discovered_checkout(
         ("agent verb", True, "empty"),
     ],
 )
-async def test_each_path_to_the_baseline_or_the_adoption_copies_first(
+async def test_each_path_to_the_record_copies_first(
     entry, granted, state, gateway_ctx, discovered, tmp_path
 ):
-    """The routes hook writes the baseline (the dashboard enable path among its callers);
-    the startup hook and every agent verb run the adoption. Each alone copies the old
-    record before its own step reads the record, so neither step answers as if none
-    existed: the baseline keeps a registered checkout, the adoption records nothing."""
+    """The routes hook (the dashboard enable path among its callers), the startup hook and
+    every agent verb reach the baseline. Each alone copies the old record before the
+    baseline reads the record, so none answers as if none existed: a registered checkout
+    is kept, and nothing else is recorded."""
     _plant_legacy(gateway_ctx, state, discovered, tmp_path)
     before = _snapshot(_legacy(gateway_ctx))
     if granted:
@@ -295,12 +325,11 @@ async def test_a_copy_that_does_not_land_keeps_every_answer(
     with monkeypatch.context() as m:
         m.setattr(pod_trust, "_write_store", _full)
         pod_trust.mark_fresh_baseline()
-        await pod_trust.adopt_existing()
+        await pod_trust.ensure_baseline()
         assert pod_trust._read_store() == {}
         assert await _starts() is False
     assert not _record(gateway_ctx).exists()
-    assert pod_trust._BASELINE_PENDING is False, "the copy is not the baseline"
 
-    await pod_trust.adopt_existing()
+    await pod_trust.ensure_baseline()
     assert gateway_ctx.sealed_record.read() == {}
     assert await _starts() is False

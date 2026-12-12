@@ -331,20 +331,30 @@ async def _run_op(op: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]
 
     try:
         await repository.ensure_main_repo_discovered()
-        await pod_trust.adopt_existing()
+        await pod_trust.ensure_baseline()
         return await op()
     except repository.RepoUnavailable as exc:
         return {"ok": False, "repo_unavailable": True, "error": str(exc)}
+
+
+def repo_unavailable(error: str) -> web.Response:
+    """The 409 a pod route answers when this host has no usable checkout.
+
+    Every agent verb and page button answers it through :func:`_repo_refusal`, and the
+    pod relay (``gateway_routes.handle_pod_relay``) answers it too, so a caller reads
+    one shape for one setup problem.
+    """
+    return web.json_response(
+        {"ok": False, "code": "repo_unavailable", "error": error},
+        status=409,
+    )
 
 
 def _repo_refusal(payload: dict[str, Any]) -> web.Response | None:
     """A 409 naming the setup problem, or None when the checkout was usable."""
     if not payload.get("repo_unavailable"):
         return None
-    return web.json_response(
-        {"ok": False, "code": "repo_unavailable", "error": _error_text(payload)},
-        status=409,
-    )
+    return repo_unavailable(_error_text(payload))
 
 
 @_machine_only

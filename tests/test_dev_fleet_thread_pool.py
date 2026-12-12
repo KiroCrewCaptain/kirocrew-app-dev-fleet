@@ -198,14 +198,14 @@ async def test_the_gateway_side_starts_its_pool_and_stops_it_on_shutdown(monkeyp
     assert hooks["on_shutdown"] == "backend.gateway_hooks:on_shutdown"
     seen: list[bool] = []
 
-    async def _adopt() -> None:
+    async def _baseline() -> None:
         seen.append(thread_pool._pool is not None)
 
-    monkeypatch.setattr(pod_trust, "adopt_existing", _adopt)
+    monkeypatch.setattr(pod_trust, "ensure_baseline", _baseline)
     monkeypatch.setattr(thread_pool, "_pool", None)
     assert await gateway_hooks.on_startup(None) is None
     pool = thread_pool._pool
-    assert pool is not None and seen == [True], "built before the adoption's blocking reads"
+    assert pool is not None and seen == [True], "built before the baseline's blocking reads"
     assert await gateway_hooks.on_shutdown(None) is None
     assert thread_pool._pool is None
     with pytest.raises(RuntimeError, match="after shutdown"):

@@ -71,19 +71,19 @@ class TestRegistration:
         ]
 
     @pytest.mark.asyncio
-    async def test_the_startup_hook_records_an_upgraded_install(self, monkeypatch) -> None:
-        """The backend's pointer reads no longer reach this app's gateway code, so the
-        pod-trust adoption they triggered runs in ``backend.hooks.on_startup``."""
+    async def test_the_startup_hook_makes_sure_the_record_exists(self, monkeypatch) -> None:
+        """``backend.hooks.on_startup`` runs the pod trust baseline, so a first write that
+        did not land is tried again before a pod start can read the record."""
         from backend import gateway_hooks, pod_trust
 
         manifest = json.loads((Path(__file__).resolve().parents[1] / "app.json").read_text("utf-8"))
         assert manifest["backend"]["hooks"]["on_startup"] == "backend.gateway_hooks:on_startup"
         calls: list[bool] = []
 
-        async def _adopt() -> None:
+        async def _baseline() -> None:
             calls.append(True)
 
-        monkeypatch.setattr(pod_trust, "adopt_existing", _adopt)
+        monkeypatch.setattr(pod_trust, "ensure_baseline", _baseline)
         assert await gateway_hooks.on_startup(None) is None
         assert calls == [True]
 
