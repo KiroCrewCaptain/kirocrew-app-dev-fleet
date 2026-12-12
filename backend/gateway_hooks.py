@@ -115,17 +115,13 @@ def register_routes(ctx: Any) -> list[Route]:
 
 
 async def on_startup(ctx: Any) -> None:
-    """``backend.hooks.on_startup``: record an upgraded install's checkout for its pods.
+    """``backend.hooks.on_startup``: make sure Dev Fleet's pod trust record exists.
 
     Runs in the gateway each time the app's hooks are wired (at a start with the app
-    on, and at its enable), after ``register_routes`` wrote the empty baseline a first
-    enable leaves. A host that had Dev Fleet on before pod trust has the owner's grant
-    and no record, and its dashboard pod starts, which run in the backend, read the
-    record the gateway writes; so the gateway writes it here, before any of them can
-    run, after copying the record the app kept before its sealed record (as the
-    baseline does). The backend's pointer reads, which once did this, now reach Kiro
-    Crew's own route instead of one of this app's. Never raises
-    (``pod_trust.adopt_existing``).
+    on, and at its enable), after ``register_routes`` wrote the empty record a first
+    run leaves. The dashboard's pod starts, which run in the backend, read the record
+    the gateway writes, so a first write that did not land is tried again here, before
+    any of them can run. Never raises (``pod_trust.ensure_baseline``).
 
     It first builds the gateway process's own thread pool for the app's blocking calls
     (``thread_pool``), which :func:`on_shutdown` shuts down.
@@ -134,7 +130,7 @@ async def on_startup(ctx: Any) -> None:
 
     _host.bind(ctx)
     thread_pool.start_blocking_executor()
-    await pod_trust.adopt_existing()
+    await pod_trust.ensure_baseline()
 
 
 async def on_shutdown(ctx: Any) -> None:

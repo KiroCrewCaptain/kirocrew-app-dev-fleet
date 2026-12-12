@@ -98,37 +98,103 @@ async def test_the_checkout_the_gateway_runs_from_is_registered(fleet, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_an_upgraded_install_keeps_its_discovered_checkout(fleet, monkeypatch):
-    """Dev Fleet on before the upgrade, no record yet: the first gateway call records
-    today's checkout, so its pods keep starting with no new step."""
+async def test_a_first_run_with_the_grant_already_there_trusts_nothing_discovered(fleet):
+    """An enable mints the owner's grant before Dev Fleet's hooks run, so the first run
+    finds the grant and no record; it still writes the empty one."""
     from backend import pod_trust
 
     _grant(fleet["home"])
-    pod_trust.mark_fresh_baseline()  # an upgraded start: the grant is there, no write
-    assert not _record(fleet["home"]).exists()
-    await pod_trust.adopt_existing()
+    pod_trust.mark_fresh_baseline()
+    assert pod_trust._read_store() == {}
+    await pod_trust.ensure_baseline()
 
-    assert (await worktree_ops._pod_up("wt"))["ok"] is True
-    # Adopted once: a different discovered checkout afterwards is not registered.
-    other = fleet["main"].parent / "other"
-    other.mkdir()
-    monkeypatch.setattr(repository, "_repo", lambda: str(other))
-    await pod_trust.adopt_existing()
-    assert (await worktree_ops._pod_up("wt"))["ok"] is False
+    result = await worktree_ops._pod_up("wt")
+    assert result["ok"] is False and "not one you registered" in result["error"]
+    fleet["cli"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_a_first_enable_adopts_no_discovered_checkout(fleet):
-    """A gateway start with Dev Fleet off leaves an empty record, so turning it on later
-    (dashboard, or the CLI while the gateway is stopped) trusts nothing discovered."""
+async def test_a_record_written_before_the_grant_stays_empty_after_it(fleet):
+    """A wiring before the owner's grant lands leaves the empty record, and the grant
+    changes nothing about it: turning Dev Fleet on trusts nothing discovered."""
     from backend import pod_trust
 
     pod_trust.mark_fresh_baseline()
     _grant(fleet["home"])
-    await pod_trust.adopt_existing()
+    await pod_trust.ensure_baseline()
 
+    assert pod_trust._read_store() == {}
     result = await worktree_ops._pod_up("wt")
     assert result["ok"] is False and "not one you registered" in result["error"]
+
+
+#: Orders of the owner's grant, the routes hook (``routes``), the startup hook
+#: (``startup``) and a pod verb (``verb``) on a host with no record yet.
+_ORDERS = {
+    "grant, routes, startup": ("grant", "routes", "startup"),
+    "routes, grant, startup": ("routes", "grant", "startup"),
+    "grant, startup, routes": ("grant", "startup", "routes"),
+    "grant, verb": ("grant", "verb"),
+    "verb, grant, routes": ("verb", "grant", "routes"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", list(_ORDERS.values()), ids=list(_ORDERS))
+async def test_every_order_of_the_grant_and_the_first_steps_ends_empty(fleet, order):
+    from backend import agent_pod_api, pod_trust
+
+    for step in order:
+        if step == "grant":
+            _grant(fleet["home"])
+        elif step == "routes":
+            pod_trust.mark_fresh_baseline()
+        elif step == "startup":
+            await pod_trust.ensure_baseline()
+        else:
+            assert await agent_pod_api._run_op(AsyncMock(return_value={"ok": True})) == {"ok": True}
+
+    assert pod_trust._read_store() == {}
+    result = await worktree_ops._pod_up("wt")
+    assert result["ok"] is False and "not one you registered" in result["error"]
+    fleet["cli"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept", ["empty", "checkout"])
+async def test_a_record_already_there_is_never_replaced(fleet, kept):
+    """A record that exists, empty or naming a checkout, is kept as it is, with or
+    without the grant."""
+    from backend import pod_trust
+
+    pod_trust._write_store({} if kept == "empty" else {"checkout": os.path.realpath(fleet["main"])})
+    before = _record(fleet["home"]).read_bytes()
+
+    pod_trust.mark_fresh_baseline()
+    await pod_trust.ensure_baseline()
+    _grant(fleet["home"])
+    pod_trust.mark_fresh_baseline()
+    await pod_trust.ensure_baseline()
+
+    assert _record(fleet["home"]).read_bytes() == before
+    assert (await worktree_ops._pod_up("wt"))["ok"] is (kept == "checkout")
+
+
+@pytest.mark.asyncio
+async def test_the_first_run_reads_no_grant(fleet, monkeypatch):
+    """The grant cannot tell an enable from a later start, so the record step never asks."""
+    from backend import _host, pod_trust
+
+    def _read() -> bool:
+        pytest.fail("the grant was read")
+
+    monkeypatch.setattr(_host, "host_exec_granted", _read)
+    monkeypatch.setattr(pod_trust, "host_exec_granted", _read, raising=False)
+
+    pod_trust.mark_fresh_baseline()
+    await pod_trust.ensure_baseline()
+
+    assert pod_trust._read_store() == {}
 
 
 @pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="POSIX permission bits")
@@ -162,23 +228,28 @@ async def test_the_start_pins_the_checkout_it_checked(fleet, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_baseline_write_keeps_a_first_enable_closed(fleet, monkeypatch):
-    """The empty record could not be written while Dev Fleet was off; an enable later
-    in the same process must still adopt no discovered checkout."""
+async def test_a_first_write_that_does_not_land_keeps_the_start_closed(fleet, monkeypatch):
+    """With no record the start registers nothing from it, and the next step writes the
+    empty record once writes work again."""
     from backend import pod_trust
 
     def _full(data):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(pod_trust, "_BASELINE_PENDING", False)
     with monkeypatch.context() as m:
         m.setattr(pod_trust, "_write_store", _full)
         pod_trust.mark_fresh_baseline()
-    _grant(fleet["home"])
-    await pod_trust.adopt_existing()
+        _grant(fleet["home"])
+        await pod_trust.ensure_baseline()
+        assert pod_trust._read_store() is None
+        result = await worktree_ops._pod_up("wt")
+        assert result["ok"] is False and "not one you registered" in result["error"]
 
+    await pod_trust.ensure_baseline()
+    assert pod_trust._read_store() == {}
     result = await worktree_ops._pod_up("wt")
     assert result["ok"] is False and "not one you registered" in result["error"]
+    fleet["cli"].assert_not_awaited()
 
 
 @pytest.mark.asyncio

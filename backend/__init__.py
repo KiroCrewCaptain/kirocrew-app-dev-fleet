@@ -11,8 +11,8 @@ families run in the GATEWAY process instead, both installed through
   for why). The live-target cutover, its pointer state, the removal leases and the
   restart are Kiro Crew's own routes, which the page and the backend call.
 
-``gateway_hooks.on_startup`` records an upgraded install's pod-trust checkout when the
-app's hooks are wired.
+``gateway_hooks.on_startup`` makes sure the pod trust record exists when the app's
+hooks are wired.
 
 This package ``__init__`` imports nothing: the gateway loads the hook module by file
 path, and the backend process imports its modules by name.
