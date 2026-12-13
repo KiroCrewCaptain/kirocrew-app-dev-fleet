@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -26,8 +27,11 @@ from .pod_cli import pod_env as _pod_env
 #: How long ``kirocrew pod down`` may run: the wait for the pod's lock while a
 #: ``ctx.pods`` read or mint holds it, the ``systemctl stop`` wait, plus the unit
 #: refresh and state queries before it, the cgroup drain after it, and the CLI's own
-#: start. Shorter than that, a pod still stopping is reported as failed.
-_POD_DOWN_TIMEOUT_SECS = POD_HOLD_BUDGET_SECS + SYSTEMCTL_STOP_WAIT_SECS + 45
+#: start. Shorter than that, a pod still stopping is reported as failed. Whole seconds,
+#: the hold budget rounded up: the backend's relay (``pod_cli.relayable``) admits an int
+#: timeout only, and a stop it does not admit runs in the sandboxed backend, which
+#: cannot reach the user service manager the pod runs under.
+_POD_DOWN_TIMEOUT_SECS = math.ceil(POD_HOLD_BUDGET_SECS) + SYSTEMCTL_STOP_WAIT_SECS + 45
 
 
 def _read_pin_strict(cfg: Any, name: str) -> tuple[bool, str | None]:
