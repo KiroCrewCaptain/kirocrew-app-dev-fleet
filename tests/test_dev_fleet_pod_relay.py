@@ -6,12 +6,15 @@ the dashboard owner (``pod-up``, ``pod-restart``, ``pod-down``), and the backend
 pod reads and pinned stops go through the gateway's ``pod-relay``
 (``pod_cli.relayable``), which Dev Fleet's app token may call because nothing it runs
 starts a pod or returns a credential. These tests pin which calls relay, the relay
-route's gates, the page routes' gates, and the backend's client.
+route's gates, that a relayed stop is bound to this fleet's own worktree record, the
+page routes' gates, and the backend's client.
 """
 
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -241,6 +244,212 @@ class TestThePodRelayRoute:
         assert gates["spawned"] == []
 
 
+#: The denied row a relayed stop that is not this fleet's leaves.
+_NOT_THIS_FLEETS_ROW = {
+    "caller": "app:dev-fleet",
+    "operation": "dev-fleet.dev_fleet_pod_relay",
+    "outcome": "denied",
+    "source": "app",
+    "resources": "/api/apps/dev-fleet/pod-relay",
+    "error": "the checkout is not this fleet's worktree of that name",
+}
+
+
+def _relay_rows(audit_rows: list[dict]) -> list[dict]:
+    return [r for r in audit_rows if r["operation"] == "dev-fleet.dev_fleet_pod_relay"]
+
+
+def _down(name: str, checkout: str, *tail: str) -> dict[str, Any]:
+    return {"args": ["down", name, "--json", "--expect-checkout", checkout, *tail], "timeout": 60}
+
+
+class TestARelayedStopIsBoundToThisFleetsRecord:
+    """A relayed ``down`` stops only a pod of this fleet's own worktree record of its name.
+
+    The gateway reads its repository's worktree records the way Stop does for a
+    worktree whose files are gone (``repository._find_retained_worktree_path``),
+    through the real parse of ``git worktree list --porcelain``: every record but the
+    primary checkout's counts, a removed checkout's record and a locked record whose
+    files are gone included. The caller's path only selects: the stop runs against the
+    record's own path, and anything else is refused 403 with a denied audit row and
+    nothing run.
+    """
+
+    @pytest.fixture
+    def fleet(self, gates, monkeypatch, tmp_path) -> dict[str, Any]:
+        """This fleet's repository and its records, and one other repository."""
+        main = tmp_path / "repo"
+        active = main / ".worktrees" / "wt-a"
+        active.mkdir(parents=True)
+        # Both records stay listed with their files gone: git flags the unlocked one
+        # prunable, and never flags a locked one, which discovery marks missing.
+        removed = main / ".worktrees" / "wt-removed"
+        held = main / ".worktrees" / "wt-held"
+        other = tmp_path / "other-repo" / ".worktrees"
+        for name in ("wt-a", "wt-other"):
+            (other / name).mkdir(parents=True)
+        porcelain = "\n".join(
+            [
+                f"worktree {main}",
+                "HEAD " + "1" * 40,
+                "branch refs/heads/main",
+                "",
+                f"worktree {active}",
+                "HEAD " + "2" * 40,
+                "branch refs/heads/wt-a",
+                "",
+                f"worktree {removed}",
+                "HEAD " + "3" * 40,
+                "branch refs/heads/wt-removed",
+                "prunable gitdir file points to non-existent location",
+                "",
+                f"worktree {held}",
+                "HEAD " + "4" * 40,
+                "branch refs/heads/wt-held",
+                "locked",
+                "",
+            ]
+        )
+        listed: list[list[str]] = []
+
+        async def _git(cmd, **_kwargs):
+            assert list(cmd) == ["git", "-C", str(main), "worktree", "list", "--porcelain"]
+            listed.append(list(cmd))
+            return 0, porcelain, ""
+
+        monkeypatch.setattr(repository, "_repo", lambda: str(main))
+        monkeypatch.setattr(runtime, "_run_cmd", _git)
+        return {
+            "main": main,
+            "active": active,
+            "removed": removed,
+            "held": held,
+            "other": other,
+            "listed": listed,
+        }
+
+    async def _relay(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        client = await _client(_make_app("dev-fleet"))
+        try:
+            resp = await client.post("/api/apps/dev-fleet/pod-relay", json=body)
+            return resp.status, await resp.json()
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_a_stop_of_this_fleets_active_record_runs_against_it(
+        self, gates, fleet, audit_rows
+    ) -> None:
+        status, _ = await self._relay(_down("wt-a", str(fleet["active"])))
+        assert status == 200
+        assert gates["spawned"] == [
+            (["down", "wt-a", "--json", "--expect-checkout", str(fleet["active"])], 60)
+        ]
+        assert [r["outcome"] for r in _relay_rows(audit_rows)] == ["success"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["wt-removed", "wt-held"], ids=["removed", "retained"])
+    async def test_a_stop_of_a_record_whose_files_are_gone_runs_against_it(
+        self, gates, fleet, name
+    ) -> None:
+        record = str(fleet["main"] / ".worktrees" / name)
+        assert not os.path.exists(record)
+        status, _ = await self._relay(_down(name, record, "--expect-missing"))
+        assert status == 200
+        assert gates["spawned"] == [
+            (["down", name, "--json", "--expect-checkout", record, "--expect-missing"], 60)
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_stop_runs_against_the_records_path_not_the_callers(
+        self, gates, fleet
+    ) -> None:
+        """A spelling that resolves to the record selects it; the stop names the record."""
+        spelled = os.path.join(str(fleet["active"]), "sub", "..")
+        status, _ = await self._relay(_down("wt-a", spelled))
+        assert status == 200
+        [(args, _timeout)] = gates["spawned"]
+        assert args[4] == str(fleet["active"]) != spelled
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name, checkout",
+        [
+            ("wt-x", lambda f: f["main"] / ".worktrees" / "wt-x"),
+            ("main", lambda f: f["main"]),
+            ("repo", lambda f: f["main"]),
+        ],
+        ids=["no record", "the primary checkout's pod", "the primary checkout's folder"],
+    )
+    async def test_a_name_with_no_record_of_this_fleet_is_refused(
+        self, gates, fleet, audit_rows, name, checkout
+    ) -> None:
+        status, body = await self._relay(_down(name, str(checkout(fleet))))
+        assert status == 403
+        assert body["code"] == "not_this_fleets_worktree"
+        assert gates["spawned"] == []
+        assert _relay_rows(audit_rows) == [_NOT_THIS_FLEETS_ROW]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "checkout",
+        [
+            lambda f: f["removed"],
+            lambda f: f["main"] / ".worktrees" / "wt-a-copy",
+            lambda f: f["main"],
+        ],
+        ids=["another record", "a sibling path", "the primary checkout"],
+    )
+    async def test_a_path_other_than_the_records_is_refused(
+        self, gates, fleet, audit_rows, checkout
+    ) -> None:
+        status, body = await self._relay(_down("wt-a", str(checkout(fleet))))
+        assert status == 403
+        assert body["code"] == "not_this_fleets_worktree"
+        assert gates["spawned"] == []
+        assert _relay_rows(audit_rows) == [_NOT_THIS_FLEETS_ROW]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["wt-a", "wt-other"], ids=["same name", "its own name"])
+    async def test_another_fleets_record_is_refused(self, gates, fleet, audit_rows, name) -> None:
+        """Another repository's worktree, on disk, is no record of this fleet's."""
+        theirs: Path = fleet["other"] / name
+        assert theirs.is_dir()
+        status, body = await self._relay(_down(name, str(theirs)))
+        assert status == 403
+        assert body["code"] == "not_this_fleets_worktree"
+        assert gates["spawned"] == []
+        assert _relay_rows(audit_rows) == [_NOT_THIS_FLEETS_ROW]
+
+    @pytest.mark.asyncio
+    async def test_a_path_with_a_nul_byte_is_not_relayable(self, gates, fleet, audit_rows) -> None:
+        status, body = await self._relay(_down("wt-a", str(fleet["active"]) + "\x00"))
+        assert status == 400
+        assert body["code"] == "not_relayable"
+        assert gates["spawned"] == [] and fleet["listed"] == []
+        assert [(r["outcome"], r["error"]) for r in _relay_rows(audit_rows)] == [
+            ("denied", "not a relayable pod call")
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "args, timeout",
+        [
+            (["ls", "--json"], 30),
+            (["ls", "--json", "--orphans", "--usage"], 30),
+            (["status", "wt-x", "--json"], 30),
+        ],
+    )
+    async def test_a_read_runs_as_before_and_reads_no_record(
+        self, gates, fleet, args, timeout
+    ) -> None:
+        status, body = await self._relay({"args": args, "timeout": timeout})
+        assert status == 200
+        assert body == {"rc": 0, "stdout": '[{"name": "wt-a"}]', "stderr": ""}
+        assert gates["spawned"] == [(args, timeout)]
+        assert fleet["listed"] == []
+
+
 #: The real ``spawn_here``, which the ``gates`` fixture replaces with a recorder.
 _SPAWN_HERE = pod_cli.spawn_here
 
@@ -309,6 +518,25 @@ class TestARelayWithNoCheckout:
             assert (resp.status, await resp.json()) == (pod_up.status, json.loads(pod_up.text))
         finally:
             await client.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "no_checkout", list(_NO_CHECKOUT.values()), ids=list(_NO_CHECKOUT), indirect=True
+    )
+    async def test_a_stop_finds_no_record_and_is_refused(
+        self, no_checkout, audit_rows, tmp_path
+    ) -> None:
+        """With no usable checkout there is no worktree record, so no stop is this fleet's."""
+        checkout = str(tmp_path / "repo" / ".worktrees" / "wt-a")
+        client = await _client(_make_app("dev-fleet"))
+        try:
+            resp = await client.post("/api/apps/dev-fleet/pod-relay", json=_down("wt-a", checkout))
+            assert resp.status == 403
+            assert (await resp.json())["code"] == "not_this_fleets_worktree"
+        finally:
+            await client.close()
+        no_checkout["ran"].assert_not_awaited()
+        assert _relay_rows(audit_rows) == [_NOT_THIS_FLEETS_ROW]
 
 
 class TestThePagePodRoutes:
@@ -411,6 +639,49 @@ async def test_a_bad_relay_answer_is_no_answer() -> None:
         await broker.aclose()
         await server.close()
     assert rc == -1 and stdout == ""
+
+
+@pytest.mark.asyncio
+async def test_a_refused_stop_is_no_answer(no_relay) -> None:
+    """The gateway's 403 for a stop that is not this fleet's: one fresh token, then no answer.
+
+    The backend never reads it as a stop that ran, nor as a pod that is gone.
+    """
+    exchanges: list[str] = []
+    relayed: list[tuple[str | None, dict[str, Any]]] = []
+
+    async def _token(request: web.Request) -> web.Response:
+        exchanges.append(f"app-tok-{len(exchanges)}")
+        return web.json_response({"token": exchanges[-1], "expires_in": 3600})
+
+    async def _relay(request: web.Request) -> web.Response:
+        relayed.append((request.query.get("token"), await request.json()))
+        return web.json_response(
+            {
+                "ok": False,
+                "code": "not_this_fleets_worktree",
+                "error": "the checkout is not this fleet's worktree of that name",
+            },
+            status=403,
+        )
+
+    app = web.Application()
+    app.router.add_post("/api/apps/dev-fleet/token", _token)
+    app.router.add_post("/api/apps/dev-fleet/pod-relay", _relay)
+    server = TestServer(app)
+    await server.start_server()
+    broker = pointer_broker.GatewayPointerBroker(
+        origin=str(server.make_url("")).rstrip("/"), app_secret="s"
+    )
+    pod_cli.install_relay(broker.pod_relay)
+    try:
+        with pytest.raises(pod_cli.PodCliError) as caught:
+            await pod_cli.down("wt-a", "/elsewhere/wt-a", timeout=60)
+    finally:
+        await broker.aclose()
+        await server.close()
+    assert caught.value.refused is False
+    assert [token for token, _body in relayed] == exchanges == ["app-tok-0", "app-tok-1"]
 
 
 # --- the user manager stays reachable for pod unit calls only ---

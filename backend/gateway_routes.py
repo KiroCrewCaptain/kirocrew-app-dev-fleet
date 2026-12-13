@@ -27,7 +27,9 @@ backend is reverse-proxied at ``/apps/dev-fleet/api/``):
     service manager, so the backend cannot start or stop one.
 ``POST pod-relay``
     The backend's pod reads and its pinned stops (``pod_cli.relayable``), for Dev
-    Fleet's own app token: they start nothing and return no credential.
+    Fleet's own app token: they start nothing and return no credential. A stop runs
+    only for this fleet's own worktree record of the pod's name, against that
+    record's path (``403 not_this_fleets_worktree`` otherwise).
 
 The live-target cutover, the pointer state and the removal leases are Kiro Crew's own
 routes under ``/api/gateway/live-target`` (App Kit seam level 34), and the restart is
@@ -44,6 +46,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any, Awaitable, Callable
 
 from aiohttp import web
@@ -326,6 +329,55 @@ async def handle_page_pod_down(request: web.Request) -> web.Response:
     return await _page_pod_action(request, agent_pod_api.pod_down_response)
 
 
+#: What a pod-relay caller is told for a call the relay does not run.
+_NOT_RELAYABLE = "not a relayable pod call"
+
+
+def _not_relayable() -> web.Response:
+    audit("dev_fleet_pod_relay", "denied", error=_NOT_RELAYABLE)
+    return web.json_response(
+        {"ok": False, "code": "not_relayable", "error": _NOT_RELAYABLE}, status=400
+    )
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+async def _fleet_record_stop(
+    request: web.Request, args: list[str]
+) -> tuple[list[str] | None, web.Response | None]:
+    """A relayed ``down`` bound to this fleet's own worktree record, or the refusal.
+
+    *args* is a call ``pod_cli.relayable`` admits: ``down <name> --json
+    --expect-checkout <path> [--expect-missing]``. The caller's checkout path is a
+    selector, never the authority: the gateway resolves the pod name against its own
+    repository's worktree records (``repository._find_retained_worktree_path``, the
+    lookup Stop makes for a worktree whose files are gone: every record but the
+    primary checkout's, a removed checkout's record included), and the stop then runs
+    against THAT record's path, not the caller's. So the stop reaches only a pod of
+    this fleet's own worktree of that name, whatever path the caller names, and a link
+    retargeted after this check is never read again. A path with a NUL byte is in no
+    record and can be in no argv, so that call is not relayable.
+    """
+    name, checkout = args[1], args[4]
+    if "\x00" in checkout:
+        return None, _not_relayable()
+    try:
+        recorded, _err = await repository._find_retained_worktree_path(name)
+    except repository.RepoUnavailable:
+        recorded = None
+    if recorded is None or not await asyncio.to_thread(_same_path, recorded, checkout):
+        return None, _deny(
+            request,
+            "dev_fleet_pod_relay",
+            "the checkout is not this fleet's worktree of that name",
+            status=403,
+            code="not_this_fleets_worktree",
+        )
+    return [*args[:4], recorded, *args[5:]], None
+
+
 @_require_enabled
 async def handle_pod_relay(request: web.Request) -> web.Response:
     """POST /api/apps/dev-fleet/pod-relay — run one relayable pod CLI call here.
@@ -337,8 +389,11 @@ async def handle_pod_relay(request: web.Request) -> web.Response:
     run them. Admits Dev Fleet's own app token and the dashboard owner. Nothing it runs
     starts a pod or hands back a credential, which is why the app token, readable by
     the backend's build children, may call it; a pod start stays the owner's own
-    request (:func:`handle_page_pod_up`). A host with no usable checkout answers 409
-    ``repo_unavailable`` with the sentence pod-up gives (``agent_pod_api.repo_unavailable``).
+    request (:func:`handle_page_pod_up`). A stop runs only for this fleet's own
+    worktree record of the pod's name, against that record's path, and any other stop
+    is refused 403 ``not_this_fleets_worktree`` (:func:`_fleet_record_stop`). A host
+    with no usable checkout answers a read 409 ``repo_unavailable`` with the sentence
+    pod-up gives (``agent_pod_api.repo_unavailable``); it has no record to stop.
     """
     if request.get("app") != APP_NAME:
         refused = await require_owner(request, "dev_fleet_pod_relay")
@@ -350,15 +405,17 @@ async def handle_pod_relay(request: web.Request) -> web.Response:
     args = body.get("args") if isinstance(body, dict) else None
     timeout = body.get("timeout") if isinstance(body, dict) else None
     if not pod_cli.relayable(args, timeout):
-        audit("dev_fleet_pod_relay", "denied", error="not a relayable pod call")
-        return web.json_response(
-            {"ok": False, "code": "not_relayable", "error": "not a relayable pod call"},
-            status=400,
-        )
+        return _not_relayable()
     refusal = await _ensure_repo()
     if refusal is not None:
         return refusal
     assert isinstance(args, list) and isinstance(timeout, int)
+    if args[0] == "down":
+        bound, refusal = await _fleet_record_stop(request, args)
+        if refusal is not None:
+            return refusal
+        assert bound is not None
+        args = bound
     try:
         rc, stdout, stderr = await pod_cli.spawn_here(args, timeout=timeout)
     except repository.RepoUnavailable as exc:
