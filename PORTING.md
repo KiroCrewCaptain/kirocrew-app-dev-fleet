@@ -25,7 +25,7 @@ built-in from Kiro Crew, not pinning this copy.
   after that, which needs Kiro Crew 0.16.0, `1.0.4` with the changes after that,
   `1.1.0` with the changes after that, which needs Kiro Crew 0.17.0, `1.1.1` with
   the changes after that, `1.1.2` with the changes after that, `1.1.3` with
-  every change merged here since),
+  the changes after that, `1.1.4` with every change merged here since),
   `permissions`
   (`api: ["/apps/dev-fleet/api", "/apps/dev-fleet/api/*"]` plus the host routes
   of gap 3, `network`, `terminal`),
