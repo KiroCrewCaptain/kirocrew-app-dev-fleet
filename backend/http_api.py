@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import fleet_state, live, repository, runtime, worktree_ops
+from . import fleet_state, live, pod_cli, repository, runtime, worktree_ops
 
 # --- standalone backend config ---
 PORT = int(os.environ.get("PORT", 9100))
@@ -112,7 +112,7 @@ async def api_dev_fleet_pod_logs(request: web.Request) -> web.Response:
         n = int(request.query.get("n", "120"))
     except ValueError:
         n = 120
-    n = max(1, min(n, 1000))
+    n = max(1, min(n, pod_cli.MAX_LOG_LINES))
     return web.json_response(await worktree_ops._pod_logs(name, n))
 
 
