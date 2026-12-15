@@ -54,7 +54,8 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(worktree_ops, "_WT_LOCKS", {})
     monkeypatch.setattr(worktree_ops, "_GIT_MUTATION_LOCK", asyncio.Lock())
     monkeypatch.setattr(runtime, "_POD_AVAILABLE", False)
-    monkeypatch.setattr(runtime, "_POD_IMPORTED", False)
+    monkeypatch.setattr(fleet_state, "checkout_has_venv", lambda path, **_kw: False)
+    monkeypatch.setattr(fleet_state, "checkout_has_dist", lambda path: False)
     monkeypatch.setattr(repository, "MAIN_REPO", str(tmp_path))
 
     # git + repo stubs — default: a clean, non-main worktree with no PR

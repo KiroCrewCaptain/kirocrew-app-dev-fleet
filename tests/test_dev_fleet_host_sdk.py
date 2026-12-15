@@ -880,6 +880,22 @@ def test_the_spawns_and_the_stop_are_the_sdks():
                 ), (module, path.name)
 
 
+def test_the_build_state_is_the_sdks():
+    """The fleet view's build read is the backend SDK's two checkout checks (level 100).
+
+    They are ``pod up``'s own checks, read for any checkout, so the backend holds no
+    ``kiro_crew.pod.provision`` handle and no flag for whether it imported one.
+    """
+    from kiro_crew.apps import backend_sdk
+
+    from backend import fleet_state, runtime
+
+    assert fleet_state.checkout_has_venv is backend_sdk.checkout_has_venv
+    assert fleet_state.checkout_has_dist is backend_sdk.checkout_has_dist
+    for private in ("prov", "_POD_IMPORTED"):
+        assert not hasattr(runtime, private), private
+
+
 def test_the_git_hook_scans_are_the_sdks():
     from kiro_crew.apps import backend_sdk
 

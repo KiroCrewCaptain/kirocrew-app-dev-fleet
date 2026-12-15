@@ -112,58 +112,45 @@ _RUN_DEADLINE_S = 1800
 
 
 # --- pod availability ---
-# Two distinct flags, because they gate different things:
-#   _POD_IMPORTED  — the ``kiro_crew.pod`` modules are importable, so the
-#                    PLATFORM-NEUTRAL helpers (``prov.has_venv`` /
-#                    ``prov.has_dist``, present-AND-built-from-current-inputs
-#                    checks) may be called. True on every platform unless the
-#                    import failed.
-#   _POD_AVAILABLE — pods can actually RUN here: this platform's pod service
-#                    manager (systemd, launchd or Task Scheduler) is present.
-# Conflating the two reports every worktree as "not built" off Linux,
-# even though the build state is knowable everywhere.
-_POD_IMPORTED = False
+# Whether pods can RUN here: this platform's pod service manager (systemd, launchd or
+# Task Scheduler) is present. The build state is a different read, the backend SDK's
+# ``checkout_has_venv`` / ``checkout_has_dist`` (see ``fleet_state``), and is
+# knowable on every platform, so nothing gates it on this. Conflating the two reported
+# every worktree as "not built" off Linux.
+#
+# Pods are per-user service-manager units: systemd --user on Linux, launchd user agents
+# on macOS, scheduled tasks on Windows. On a platform with none, pod-state checks are
+# left out entirely instead of failing closed on every removal.
+#
+# NOTE this gate is about PODS only. Make-live (repointing the LIVE gateway's unit) is a
+# separate feature with its own Linux-only gates further down: macOS support for pods
+# deliberately does not imply macOS make-live.
+#
+# On Windows the check is the pod CLI's own: ``schtasks.exe`` found in the fixed system
+# folders, never through PATH (the backend SDK's ``trusted_system_bin``).
 _POD_AVAILABLE = False
 _POD_ERROR = ""
-try:
-    from kiro_crew.pod import provision as prov
-
-    _POD_IMPORTED = True
-    # Pods are per-user service-manager units: systemd --user on Linux, launchd
-    # user agents on macOS, scheduled tasks on Windows. On a platform with none,
-    # skip pod-state checks entirely instead of failing closed on every removal.
-    #
-    # NOTE this gate is about PODS only. Make-live (repointing the LIVE gateway's
-    # unit) is a separate feature with its own Linux-only gates further down —
-    # macOS support for pods deliberately does not imply macOS make-live.
-    #
-    # On Windows the check is the pod CLI's own: ``schtasks.exe`` found in the fixed
-    # system folders, never through PATH (the backend SDK's ``trusted_system_bin``).
-    if sys.platform == "linux" and shutil.which("systemctl"):
-        _POD_AVAILABLE = True
-    elif sys.platform == "darwin" and shutil.which("launchctl"):
-        _POD_AVAILABLE = True
-    elif sys.platform == "win32" and trusted_system_bin("schtasks"):
-        _POD_AVAILABLE = True
-    elif sys.platform == "darwin":
-        _POD_ERROR = (
-            "Pods are launchd user agents on macOS, but no `launchctl` was found " "on PATH."
-        )
-    elif sys.platform == "linux":
-        _POD_ERROR = "Pods require `systemctl --user`, but no `systemctl` was found on PATH."
-    elif sys.platform == "win32":
-        _POD_ERROR = (
-            "Pods are per-user Task Scheduler tasks on Windows, but no trusted "
-            "`schtasks.exe` was found."
-        )
-    else:
-        _POD_ERROR = (
-            f"Pods need systemd --user (Linux), launchd (macOS) or Task Scheduler "
-            f"(Windows); this host is {sys.platform}. Preview a worktree with "
-            f"./dev-backend.sh instead."
-        )
-except ImportError as exc:
-    _POD_ERROR = f"the pod subsystem could not be imported: {exc}"
+if sys.platform == "linux" and shutil.which("systemctl"):
+    _POD_AVAILABLE = True
+elif sys.platform == "darwin" and shutil.which("launchctl"):
+    _POD_AVAILABLE = True
+elif sys.platform == "win32" and trusted_system_bin("schtasks"):
+    _POD_AVAILABLE = True
+elif sys.platform == "darwin":
+    _POD_ERROR = "Pods are launchd user agents on macOS, but no `launchctl` was found on PATH."
+elif sys.platform == "linux":
+    _POD_ERROR = "Pods require `systemctl --user`, but no `systemctl` was found on PATH."
+elif sys.platform == "win32":
+    _POD_ERROR = (
+        "Pods are per-user Task Scheduler tasks on Windows, but no trusted "
+        "`schtasks.exe` was found."
+    )
+else:
+    _POD_ERROR = (
+        f"Pods need systemd --user (Linux), launchd (macOS) or Task Scheduler "
+        f"(Windows); this host is {sys.platform}. Preview a worktree with "
+        f"./dev-backend.sh instead."
+    )
 
 
 # --- async run tracking ---
@@ -1526,7 +1513,6 @@ __all__ = (
     "_KEYCHAIN_HELPER_NAMES",
     "_POD_AVAILABLE",
     "_POD_ERROR",
-    "_POD_IMPORTED",
     "_POSIX_SAFE_ENV_KEYS",
     "_PREFLIGHT_LABEL",
     "_PREFLIGHT_SOURCE",
@@ -1569,6 +1555,5 @@ __all__ = (
     "_unresolved_tool_message",
     "_warm_build_path",
     "logger",
-    "prov",
     "remote_url_locator",
 )

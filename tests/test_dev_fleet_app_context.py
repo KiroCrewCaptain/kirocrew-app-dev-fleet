@@ -301,8 +301,9 @@ async def _fleet_with(worktrees, **patches):
         "_git_ahead": repository_mod,
         "_context_cached": fleet_state_mod,
         "_POD_AVAILABLE": runtime_mod,
-        "_POD_IMPORTED": runtime_mod,
         "_POD_ERROR": runtime_mod,
+        "checkout_has_venv": fleet_state_mod,
+        "checkout_has_dist": fleet_state_mod,
         "_load_cfg": runtime_mod,
         "listing": pod_cli_mod,
     }
@@ -337,7 +338,6 @@ async def test_fleet_pod_health_is_identity_gated_not_a_bare_port_probe():
         fleet = await _fleet_with(
             [{"path": "/repo-wt-x", "branch": "feat/x", "is_main": False}],
             _POD_AVAILABLE=True,
-            _POD_IMPORTED=True,
             listing=listing,
         )
 
@@ -392,7 +392,6 @@ async def test_fleet_enumerates_active_pods_once_for_all_worktrees():
     fleet = await _fleet_with(
         worktrees,
         _POD_AVAILABLE=True,
-        _POD_IMPORTED=True,
         listing=listing,
     )
 

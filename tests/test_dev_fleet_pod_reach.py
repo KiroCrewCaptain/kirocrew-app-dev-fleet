@@ -1,11 +1,11 @@
-"""No backend module imports ``kiro_crew.pod``, but for the one row in ``_ALLOWED``.
+"""No backend module imports ``kiro_crew.pod``.
 
 Every pod verb the CLI covers runs through it (``backend/pod_cli.py``), and the pod reads
 through the gateway's ``ctx.pods``. The values the backend still needs from the pod
 modules are copies (``backend/_vendored.py``), held equal to the pinned Kiro Crew's by
-``tests/test_vendored_host_values.py``. The one import left is the build state, which the
-fleet view reads in process (PORTING item 4). An unlisted import fails, and so does a listed
-one that is gone, so the list only shrinks. The skill scripts are held to no ``kiro_crew``
+``tests/test_vendored_host_values.py``. The build state the fleet view reads in process is
+the backend SDK's ``checkout_has_venv`` and ``checkout_has_dist`` (PORTING item 4),
+so no import is left and any one fails. The skill scripts are held to no ``kiro_crew``
 import at all by ``tests/test_feature_demo_host_imports.py``.
 """
 
@@ -16,11 +16,6 @@ from pathlib import Path
 
 _BACKEND = Path(__file__).resolve().parents[1] / "backend"
 _POD = "kiro_crew.pod"
-
-#: ``(module under backend/, imported name)`` for each ``kiro_crew.pod`` import allowed.
-_ALLOWED = {
-    ("runtime.py", "kiro_crew.pod.provision"),
-}
 
 
 def _is_pod(name: str) -> bool:
@@ -62,13 +57,8 @@ def _scanned() -> set[tuple[str, str]]:
 
 
 def test_no_backend_module_imports_the_pod_modules():
-    added = _scanned() - _ALLOWED
-    assert not added, f"a new kiro_crew.pod import; use the pod CLI (backend.pod_cli): {added}"
-
-
-def test_the_allowed_imports_only_shrink():
-    gone = _ALLOWED - _scanned()
-    assert not gone, f"these imports are gone; delete them from _ALLOWED: {sorted(gone)}"
+    found = _scanned()
+    assert not found, f"a kiro_crew.pod import; use the pod CLI (backend.pod_cli): {found}"
 
 
 def test_the_scan_sees_every_form_of_import():
