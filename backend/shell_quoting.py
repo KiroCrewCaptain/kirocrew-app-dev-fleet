@@ -1,10 +1,12 @@
 """A path written into a command that a person or an agent will paste into a shell.
 
 A copy of ``shell_quoted`` from Kiro Crew's ``kiro_crew/shell_quoting.py``
-(kirodotdev/KiroCrew#44217), function as written. That module is on Kiro Crew
-``main`` only, and every release this app supports predates it, so importing it would
-fail on a released host. The function reads ``platform_compat.IS_WINDOWS`` as core's
-does; here that name is the app's ``_host``, which reads it from the backend SDK.
+(kirodotdev/KiroCrew#44217, with the Windows syntax characters of
+kirodotdev/KiroCrew#50267), function and ``_WINDOWS_SYNTAX`` as written. That module
+is on Kiro Crew ``main`` only, and every release this app supports predates it, so
+importing it would fail on a released host. The function reads
+``platform_compat.IS_WINDOWS`` as core's does; here that name is the app's ``_host``,
+which reads it from the backend SDK.
 """
 
 from __future__ import annotations
@@ -15,6 +17,10 @@ import subprocess
 
 from . import _host as platform_compat
 
+#: Characters cmd or PowerShell reads as syntax in a bare word and as text inside
+#: double quotes: ``&``, ``;``, ``'`` and the typographic single quotes U+2018 to U+201B.
+_WINDOWS_SYNTAX = "&;'\u2018\u2019\u201a\u201b"
+
 
 def shell_quoted(path: str | os.PathLike[str]) -> str:
     """*path* as one argument of the operator's shell: POSIX quoting, else Windows'.
@@ -23,14 +29,17 @@ def shell_quoted(path: str | os.PathLike[str]) -> str:
     as written. On POSIX, ``shlex.quote`` keeps a path holding a space, ``(`` or ``$``
     one literal word. On Windows, a path holding any whitespace is double-quoted with
     ``subprocess.list2cmdline``'s escaping, so it stays one argument in cmd and in
-    PowerShell, which also ends a bare word at a non-ASCII space. cmd and PowerShell
-    operators inside a Windows path are left as they are.
+    PowerShell, which also ends a bare word at a non-ASCII space. A Windows path holding
+    ``&``, ``;``, ``'`` or one of the typographic single quotes U+2018 to U+201B, which
+    PowerShell reads as ``'``, is double-quoted the same way, since cmd or PowerShell
+    reads each bare as syntax and inside double quotes as text. ``$``, a backtick and ``%``
+    stay live inside double quotes, so they alone do not quote a Windows path.
     """
     text = os.fspath(path)
     if not platform_compat.IS_WINDOWS:
         return shlex.quote(text)
     quoted = subprocess.list2cmdline([text])
-    if quoted.startswith('"') or not any(ch.isspace() for ch in text):
+    if quoted.startswith('"') or not any(ch.isspace() or ch in _WINDOWS_SYNTAX for ch in text):
         return quoted
     # list2cmdline quotes only for a space or a tab. Inside the quotes added here, a
     # closing run of backslashes is doubled, as list2cmdline doubles it.
