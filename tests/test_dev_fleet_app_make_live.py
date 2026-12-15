@@ -6,6 +6,8 @@ a cutover of its own.
 
 from __future__ import annotations
 
+import os
+import subprocess
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -98,7 +100,7 @@ async def test_worktree_detail_design_docs_filter():
         if "log" in args and "origin/main..HEAD" in args:
             return ""
         if "diff" in args and "--name-only" in args:
-            return "docs/README.md\nsrc/main.py\npackage/docs/spec.md\ndesign-doc.md\n"
+            return "docs/README.md\0src/main.py\0package/docs/spec.md\0design-doc.md\0"
         if "log" in args and "--format=%ct" in args:
             return "1700000000"
         return None
@@ -124,6 +126,95 @@ async def test_worktree_detail_design_docs_filter():
         result = await mod._worktree_detail("feat-x")
 
     assert set(result["design_docs"]) == {"docs/README.md", "package/docs/spec.md", "design-doc.md"}
+
+
+_NAMES_GIT_QUOTES = ["docs/café.md", "docs/a b.md"]
+if os.name != "nt":
+    # Git for Windows refuses these in an index (core.protectNTFS).
+    _NAMES_GIT_QUOTES += [
+        "docs/tab\tname.md",
+        "docs/new\nline.md",
+        'docs/say "hi".md',
+        "docs/back\\slash.md",
+    ]
+
+
+# No user or system config, so core.quotePath keeps its default and git quotes the
+# names above in a plain name list. An inherited repository or config pointer would
+# win over `-C`, so none is passed on.
+_GIT_ENV = {
+    **{
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")
+        and not key.startswith("GIT_CONFIG_")
+    },
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+
+def _raw_git(repo, *args: str, stdin: bytes | None = None) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(repo), *args], input=stdin, capture_output=True, env=_GIT_ENV, check=True
+    )
+    return done.stdout.decode("utf-8")
+
+
+def _branch_adding(repo, names: list[str]) -> None:
+    """A repo whose `origin/main` is empty and whose HEAD adds *names*.
+
+    The tree is built with plumbing, so no file has to exist on disk.
+    """
+    _raw_git(repo, "init", "-q")
+    blob = _raw_git(repo, "hash-object", "-w", "--stdin", stdin=b"x\n").strip()
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    empty_tree = _raw_git(repo, "write-tree").strip()
+    base = _raw_git(repo, *who, "commit-tree", "-m", "base", empty_tree).strip()
+    entries = b"".join(f"100644 {blob}\t{name}".encode() + b"\0" for name in names)
+    _raw_git(repo, "update-index", "-z", "--index-info", stdin=entries)
+    tree = _raw_git(repo, "write-tree").strip()
+    head = _raw_git(repo, *who, "commit-tree", "-p", base, "-m", "docs", tree).strip()
+    _raw_git(repo, "update-ref", "refs/remotes/origin/main", base)
+    _raw_git(repo, "update-ref", "HEAD", head)
+
+
+@pytest.mark.asyncio
+async def test_worktree_detail_design_docs_keep_names_git_would_quote(tmp_path):
+    """A name git C-quotes in a plain name list (non-ASCII, tab, newline, quote,
+    backslash) is listed as the name itself, read from real git output. A name with a
+    space, which git leaves unquoted there, is listed too."""
+    _branch_adding(tmp_path, [*_NAMES_GIT_QUOTES, "docs/plain.md", "src/main.py"])
+
+    async def real_git(path, *args, **kw):
+        done = subprocess.run(["git", "-C", path, *args], capture_output=True, env=_GIT_ENV)
+        return done.stdout.decode(errors="replace").strip() if done.returncode == 0 else None
+
+    with (
+        patch.object(
+            repository_mod,
+            "_find_worktree",
+            new_callable=AsyncMock,
+            return_value=({"path": str(tmp_path), "branch": "feat-x", "is_main": False}, None),
+        ),
+        patch.object(repository_mod, "_git", side_effect=real_git),
+        patch.object(
+            fleet_state_mod, "_pr_status_cached", new_callable=AsyncMock, return_value=None
+        ),
+        patch.object(repository_mod, "_own_commits_count", new_callable=AsyncMock, return_value=1),
+        patch.object(repository_mod, "_real_dirty", new_callable=AsyncMock, return_value=False),
+        patch.object(
+            repository_mod, "_upstream_remote", new_callable=AsyncMock, return_value="origin"
+        ),
+        patch.object(
+            runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, "50\t.\n", "")
+        ),
+        patch.object(runtime_mod, "_POD_AVAILABLE", False),
+    ):
+        result = await mod._worktree_detail("feat-x")
+
+    assert sorted(result["design_docs"]) == sorted([*_NAMES_GIT_QUOTES, "docs/plain.md"])
+    assert result["name"] == "feat-x"
 
 
 # Restart: Kiro Crew's own POST /api/restart, which no Dev Fleet process serves

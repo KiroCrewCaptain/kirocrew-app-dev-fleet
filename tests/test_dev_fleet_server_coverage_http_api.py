@@ -796,7 +796,7 @@ async def test_worktree_detail_includes_pod_state_and_design_docs(monkeypatch, t
         if args[0] == "log":
             return "abc1234\x1ffeat: do a thing\x1f2 hours ago\nmalformed line"
         if args[0] == "diff":
-            return "docs/design/plan.md\nsrc/app.py\ndocs/design/plan.md\n"
+            return "docs/design/plan.md\0src/app.py\0docs/design/plan.md\0"
         return ""
 
     monkeypatch.setattr(repository, "_git", fake_git)
