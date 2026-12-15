@@ -9,7 +9,7 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
+import signal
 import sys
 import time
 import urllib.parse
@@ -17,7 +17,6 @@ import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from kiro_crew import platform_compat
 from . import npm_preflight, sync_runner
 from ._host import (
     APP_NAME,
@@ -35,12 +34,12 @@ from ._host import (
     node_bin_dirs,
     sandboxed_argv_async,
     scrub_outbound,
+    spawn_limited,
     trusted_system_bin,
 )
 from ._vendored import PodEnvFiles, env_key_allowed, pod_env_files
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
-from kiro_crew.sandbox import RLIMIT_PROFILE_BUILD, create_subprocess_limited
 
 logger = logging.getLogger(f"{__package__}.server")
 
@@ -625,75 +624,89 @@ async def _communicate_capped(
     """Drain ``proc``'s stdout and stderr concurrently with a hard byte cap on each.
 
     stdout is the remote's payload (an ``ls-remote`` ref list): once more than ``limit``
-    bytes arrive the child is killed and ``exceeded`` is returned ``True`` so the caller
-    refuses with a worded reason. Killing is required, not optional -- a half-drained
+    bytes arrive the child is stopped and ``exceeded`` is returned ``True`` so the caller
+    refuses with a worded reason. Stopping is required, not optional -- a half-drained
     stdout pipe would wedge a flooding child on a full write buffer until the timeout,
     which is the very stall this guards against. stderr (fetch sideband/progress) is kept
     as a rolling TAIL of at most ``limit`` bytes, so a flood cannot grow the gateway
     process while git's final ``fatal:`` line still survives for the error message; a
-    stderr flood past ``limit`` also kills the child. Time is still bounded by the
+    stderr flood past ``limit`` also stops the child. Time is still bounded by the
     caller's ``wait_for`` timeout. Returns ``(stdout, stderr, exceeded)``.
+
+    The stop is :func:`_stop_tree`'s, in two halves around the drains. Past the cap both
+    drains keep reading (the stdout one discarding) through the SIGTERM grace, so the
+    child's last lines still reach the tail. Then both drains are stopped before the
+    backend SDK's ``kill_and_reap`` runs, because its reap reads the pipes to their end
+    and asyncio refuses a second reader of a stream.
     """
     stdout_reader = proc.stdout
     stderr_reader = proc.stderr
     assert stdout_reader is not None and stderr_reader is not None  # PIPE at both, by caller
-    killed = False
+    head = bytearray()
+    tail = bytearray()
+    exceeded = False
+    over = asyncio.Event()
 
-    async def _kill_once() -> None:
-        # Kill, never read. Both drains are already awaiting the two pipes and read them
-        # to EOF, so `kill_and_reap` -- whose reap is a `communicate()` --
-        # would read the streams they hold, which asyncio refuses with a RuntimeError.
-        # The exit status is collected by the `wait()` after the drains finish.
-        nonlocal killed
-        if not killed:
-            killed = True
-            if proc.returncode is None:
-                # Not reaped yet, so the pid is still this child's: the tree kill
-                # cannot reach a process that has since reused it.
-                await _kill_tree(proc.pid)
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-
-    async def _drain_head(reader: asyncio.StreamReader) -> tuple[bytes, bool]:
-        buf = bytearray()
-        over = False
+    async def _drain_head(reader: asyncio.StreamReader) -> None:
+        nonlocal exceeded
         while True:
             chunk = await reader.read(_READ_CHUNK)
             if not chunk:
-                break
-            if not over:
-                buf.extend(chunk)
-                if len(buf) > limit:
-                    del buf[limit:]
-                    over = True
-                    await _kill_once()
-            # Past the cap keep reading to EOF (discarding) so the dying child's
-            # pipe drains and ``wait`` below cannot block on a full buffer.
-        return bytes(buf), over
+                return
+            if not exceeded:
+                head.extend(chunk)
+                if len(head) > limit:
+                    del head[limit:]
+                    exceeded = True
+                    over.set()
+            # Past the cap keep reading (discarding) so the stopping child's pipe drains.
 
-    async def _drain_tail(reader: asyncio.StreamReader) -> bytes:
-        buf = bytearray()
+    async def _drain_tail(reader: asyncio.StreamReader) -> None:
         seen = 0
         while True:
             chunk = await reader.read(_READ_CHUNK)
             if not chunk:
-                break
+                return
             seen += len(chunk)
-            buf.extend(chunk)
-            if len(buf) > limit:
-                del buf[: len(buf) - limit]
+            tail.extend(chunk)
+            if len(tail) > limit:
+                del tail[: len(tail) - limit]
             if seen > limit:
-                await _kill_once()
-        return bytes(buf)
+                over.set()
 
-    (out, exceeded), err = await asyncio.gather(
-        _drain_head(stdout_reader), _drain_tail(stderr_reader)
+    drains = asyncio.ensure_future(
+        asyncio.gather(_drain_head(stdout_reader), _drain_tail(stderr_reader))
     )
-    # Both pipes are at EOF, so this cannot block on a full buffer, killed or not.
+    flood = asyncio.ensure_future(over.wait())
+    try:
+        await asyncio.wait((drains, flood), return_when=asyncio.FIRST_COMPLETED)
+        if over.is_set():
+            cancelled = await _term_group(proc)
+            await _halted(drains)
+            await kill_and_reap(proc, tree=True)
+            if cancelled:
+                raise asyncio.CancelledError
+    finally:
+        flood.cancel()
+        # A caller's cancellation lands here too: no read stays pending on either pipe,
+        # so the caller's own stop can reap through them.
+        await _halted(drains)
+    if not drains.cancelled() and drains.exception() is not None:
+        raise drains.exception()  # type: ignore[misc]
+    # Both pipes are at EOF or the child is reaped, so this cannot block on a full buffer.
     await proc.wait()
-    return out, err, exceeded
+    return bytes(head), bytes(tail), exceeded
+
+
+async def _halted(task: "asyncio.Future[Any]") -> None:
+    """Cancel *task* unless it is done, and wait until it is; raises nothing of its own."""
+    task.cancel()
+    await asyncio.wait((task,))
+
+
+#: What a start refuses with before anything runs (the backend SDK checks every argument
+#: first), or a start that fails: either way the run ends with no child.
+_START_FAILURES = (OSError, TypeError, ValueError, RuntimeError)
 
 
 async def _run_cmd(
@@ -807,12 +820,12 @@ async def _run_cmd(
             if keep_session_services and _spawn_takes_keep_session_services()
             else {}
         )
-        cmd, env, cleanup = await sandboxed_argv_async(
-            cmd, mode=spawn_mode, env=base_env, **keep
-        )
+        plan = await sandboxed_argv_async(cmd, mode=spawn_mode, env=base_env, **keep)
     except RuntimeError as exc:
         # Fail closed: no sandbox backend and unsandboxed exec not opted in.
         return -1, "", f"sandbox unavailable: {exc}"
+    # The plan is unpacked only for its cleanup path; the start takes the plan itself.
+    cleanup = plan[2]
     if pre_spawn is not None:
         refusal = await pre_spawn()
         if refusal is not None:
@@ -823,24 +836,19 @@ async def _run_cmd(
                     pass
             return -1, "", refusal
     try:
-        proc = await create_subprocess_limited(
-            *cmd,
+        # The backend SDK's start of the issued plan, under the tool resource limits
+        # (fork bomb / FD / mem / CPU), which every chokepoint-routed spawn needs. Its
+        # own process group, so a stop reaches descendants (e.g. `pod up` spawning
+        # pip), matching _start_run. stdin is this process's own, as before.
+        proc = await spawn_limited(
+            plan,
+            stdin=None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
-            env=env,
-            # Kernel RLIMIT ceilings for the sandboxed child (fork bomb / FD /
-            # mem / CPU) — required for every chokepoint-routed spawn.
-            # Own process group so a timeout kill reaps descendants (e.g.
-            # `pod up` spawning pip), matching _start_run.
-            start_new_session=IS_POSIX,
-            creationflags=(
-                subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-                if IS_WINDOWS
-                else 0
-            ),
+            start_new_session=True,
         )
-    except OSError as exc:
+    except _START_FAILURES as exc:
         if cleanup:
             try:
                 os.unlink(cleanup)
@@ -854,7 +862,7 @@ async def _run_cmd(
                     _communicate_capped(proc, max_output_bytes), timeout=timeout
                 )
                 if exceeded:
-                    # _communicate_capped already killed the child on overflow, so a
+                    # _communicate_capped already stopped the child on overflow, so a
                     # flooding remote cannot wedge a half-drained pipe until the timeout.
                     return (
                         -1,
@@ -867,18 +875,16 @@ async def _run_cmd(
             else:
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
-            await _kill_tree(proc.pid)
-            await kill_and_reap(proc)
+            await _stop_tree(proc)
             return -1, "", f"timeout ({timeout}s)"
         except asyncio.CancelledError:
             # Backend shutdown/restart cancels in-flight handlers: the child
             # runs in its own process group and would outlive us (a canceled
             # rebase never reaches its --abort path, wedging the worktree).
-            # kill_and_reap is best-effort throughout, so an already-reaped
+            # _stop_tree is best-effort throughout, so an already-reaped
             # child cannot REPLACE the in-flight CancelledError with
             # ProcessLookupError and swallow the cancellation.
-            await _kill_tree(proc.pid)
-            await kill_and_reap(proc)
+            await _stop_tree(proc)
             raise
         return (
             # An unknown status is a FAILURE, not a success. ``or 0`` mapped None to
@@ -932,44 +938,56 @@ async def _run_uninterruptible(coro: Any) -> Any:
             raise
 
 
-def _kill_tree_sync(pid: int) -> None:
-    """Kill *pid*'s group, then any descendant that escaped it.
+#: Seconds a stopped child's process group has between SIGTERM and the kill. git removes
+#: its ``index.lock`` on SIGTERM and cannot on SIGKILL, and a build tool can stop what it
+#: started; two seconds keeps a gateway shutdown short.
+_TERM_GRACE_S = 2.0
 
-    The group kill alone is not sufficient: a descendant spawned with its own
-    session (``start_new_session`` / ``CREATE_NEW_PROCESS_GROUP``) sits in a
-    different process group, so POSIX ``killpg`` never reaches it. Sync/provision
-    run worktree-controlled build tooling that does exactly this, and an escaped
-    npm/vite keeps building and publishing into ``website/dist`` after the run
-    is declared dead — a later sync then stages a bundle a live writer is still
-    replacing.
 
-    Descendants are enumerated FIRST: killing reparents survivors to init and
-    erases the PPID links that identify them. Each survivor is killed via its
-    own tree kill so a nested group (npm -> vite) goes down with it.
+async def _term_group(proc: "asyncio.subprocess.Process") -> bool:
+    """SIGTERM *proc*'s own process group, then wait up to ``_TERM_GRACE_S`` for it to end.
+
+    POSIX only, and only while the child is not reaped: ``start_new_session=True`` made
+    it the leader of a group of its own, so the group id is its pid, which an unreaped
+    child still holds. Windows has no such step. Returns ``True`` when a cancellation
+    arrived during the grace; the caller kills and reaps anyway, then raises it.
     """
-
-    descendants = platform_compat.process_descendants(pid)
+    if not IS_POSIX or proc.returncode is not None:
+        return False
     try:
-        platform_compat.kill_process_tree(pid)
-    except (ProcessLookupError, OSError, ValueError):
-        pass
-    for child in descendants:
-        try:
-            platform_compat.kill_process_tree(child)
-        except (ProcessLookupError, OSError, ValueError):
-            # Already reaped by the group kill, or a pid we may not be able
-            # to signal — the primary kill has happened either way.
-            continue
-
-
-async def _kill_tree(pid: int) -> None:
-    """Kill a process tree without blocking the event loop (taskkill/killpg/ps
-    are synchronous syscalls/subprocesses — run them on the executor)."""
-    loop = asyncio.get_running_loop()
+        os.killpg(proc.pid, signal.SIGTERM)
+    except OSError:
+        # Gone already, or a group this process may not signal: the kill decides.
+        return False
     try:
-        await loop.run_in_executor(blocking_executor(), _kill_tree_sync, pid)
-    except (ProcessLookupError, OSError):
+        await asyncio.wait_for(proc.wait(), timeout=_TERM_GRACE_S)
+    except asyncio.TimeoutError:
         pass
+    except asyncio.CancelledError:
+        return True
+    return False
+
+
+async def _stop_tree(proc: "asyncio.subprocess.Process") -> None:
+    """Stop *proc* and its tree: SIGTERM and a bounded grace, then the SDK's kill and reap.
+
+    The grace is :func:`_term_group`'s. Then the backend SDK's
+    ``kill_and_reap(proc, tree=True)``: while the child is unreaped, each descendant
+    still bound to its start is killed, then the child and its group, and the child is
+    reaped with a bounded ``communicate()``. On Windows the SDK ends the child's tree
+    through its exact process handles. Every start here is the SDK's (``spawn_limited``,
+    ``spawn_python``), which is the only kind of handle ``tree=True`` takes.
+
+    When the child ends inside the grace, asyncio reaps it, and the SDK then signals
+    neither its group nor its descendants, since a reaped pid may name another process:
+    a group member that ignores SIGTERM, or a descendant in a session of its own, keeps
+    running. A cancellation during the grace still kills and reaps, then is raised.
+    The reap reads the child's pipes, so no other reader of them may be pending.
+    """
+    cancelled = await _term_group(proc)
+    await kill_and_reap(proc, tree=True)
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 # Active background runs: rid -> (worker task, subprocess). Tracked so
@@ -1060,14 +1078,18 @@ def _parse_step_marker(text: str) -> tuple[int | None, str | None]:
 
 async def _start_run(
     label: str,
-    cmd: list[str],
+    start: Callable[[], Awaitable[Any]],
     *,
-    cwd: str | None = None,
-    env: dict | None = None,
     cleanup_paths: list[str] | None = None,
     on_finish: Callable[[], None] | None = None,
 ) -> str:
-    """Start a background subprocess with output streaming and watchdog.
+    """Start a background subprocess with output streaming and a run deadline.
+
+    ``start`` takes no argument and starts the child through the backend SDK, with
+    stdout PIPE, stderr STDOUT, the ``"build"`` resource profile and a process group of
+    its own: ``spawn_limited`` on an issued plan (``pod provision``) or ``spawn_python``
+    on the staged sync runner, bound with ``functools.partial``. Only such a handle is
+    one ``_stop_tree`` can stop.
 
     ``cleanup_paths``: sandbox launcher/profile temp files from
     ``sandboxed_argv_async`` — deleted when the run finishes.
@@ -1116,32 +1138,9 @@ async def _start_run(
                 # completion on its own task regardless of our cancellation; the
                 # handler below retrieves the handle from ``spawn_task`` and
                 # reaps it even when the shielded await itself raised.
-                spawn_task = asyncio.ensure_future(
-                    create_subprocess_limited(
-                        *cmd,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.STDOUT,
-                        cwd=cwd,
-                        env=env,
-                        # Kernel RLIMIT ceilings: sync/provision execute
-                        # worktree-controlled pip/npm code; on hosts without
-                        # delegated cgroup v2 the scope limiter is a no-op, so
-                        # the per-process rlimit backstop must be present. Build
-                        # variant: vite/npm need thousands of descriptors — the
-                        # default 1024 NOFILE hard cap EMFILEs the SPA build.
-                        profile=RLIMIT_PROFILE_BUILD,
-                        # Own process group so a timeout kill reaps descendants
-                        # (pip/npm children), not just the immediate CLI process.
-                        start_new_session=IS_POSIX,
-                        creationflags=(
-                            subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-                            if IS_WINDOWS
-                            else 0
-                        ),
-                    )
-                )
+                spawn_task = asyncio.ensure_future(start())
                 proc = await asyncio.shield(spawn_task)
-            except OSError as exc:
+            except _START_FAILURES as exc:
                 async with _RUNS_LOCK:
                     _RUNS[rid]["status"] = "done"
                     _RUNS[rid]["exit_code"] = -1
@@ -1153,15 +1152,14 @@ async def _start_run(
             # existed; cleanup snapshots ``(task, proc)`` tuples and only kills
             # a proc it can SEE. Without this guard a child spawned in the
             # window between registration and this stamp is invisible to a
-            # cleanup that already snapshotted -- it skips _kill_tree (proc was
+            # cleanup that already snapshotted -- it stops no tree (proc was
             # None) and only cancels the task, orphaning the child to keep
             # mutating the shared checkout after the gateway exits. If shutdown
             # already snapshotted, reap the just-spawned child ourselves and
             # abort, since our cancellation may not have arrived yet.
             async with _SHUTDOWN_ADMISSION_LOCK:
                 if _SHUTDOWN_IN_PROGRESS:
-                    await _kill_tree(proc.pid)
-                    await kill_and_reap(proc)
+                    await _stop_tree(proc)
                     async with _RUNS_LOCK:
                         _RUNS[rid]["status"] = "done"
                         _RUNS[rid]["exit_code"] = -1
@@ -1176,8 +1174,9 @@ async def _start_run(
             while True:
                 if asyncio.get_event_loop().time() > deadline:
                     timed_out = True
-                    await _kill_tree(proc.pid)
-                    proc.kill()
+                    # No read is pending here (the readline wait below has returned),
+                    # so the stop's reap can drain the pipe.
+                    await _stop_tree(proc)
                     break
                 try:
                     line = await asyncio.wait_for(proc.stdout.readline(), timeout=5.0)
@@ -1256,16 +1255,15 @@ async def _start_run(
                         await asyncio.shield(spawn_task)
                     except asyncio.CancelledError:
                         continue
-                    except OSError:
+                    except _START_FAILURES:
                         break
                 if spawn_task.done():
                     try:
                         proc = spawn_task.result()
-                    except (OSError, asyncio.CancelledError):
+                    except (*_START_FAILURES, asyncio.CancelledError):
                         proc = None
             if proc is not None and proc.returncode is None:
-                await _kill_tree(proc.pid)
-                await kill_and_reap(proc)
+                await _stop_tree(proc)
             raise
         except Exception as exc:  # noqa: BLE001
             # readline() raising (e.g. a single output line exceeding the
@@ -1273,8 +1271,7 @@ async def _start_run(
             # here with the subprocess still running — reap the whole tree
             # so a worktree-controlled build can't outlive its run record.
             if proc is not None and proc.returncode is None:
-                await _kill_tree(proc.pid)
-                await kill_and_reap(proc)
+                await _stop_tree(proc)
             async with _RUNS_LOCK:
                 _RUNS[rid]["status"] = "done"
                 _RUNS[rid]["exit_code"] = -1
@@ -1556,8 +1553,8 @@ __all__ = (
     "_find_cli",
     "_invalidate_toolchain_cache",
     "_is_safe_env_key",
-    "_kill_tree",
-    "_kill_tree_sync",
+    "_stop_tree",
+    "_term_group",
     "_load_cfg",
     "_parse_step_marker",
     "_redact",

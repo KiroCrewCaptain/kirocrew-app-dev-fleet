@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from dev_fleet_sdk_starts import issued_plan
 
 from backend import release_worktree, runtime
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -36,12 +37,13 @@ def _stub_spawn_prep(monkeypatch, argv: list[str]) -> None:
     """Skip sandbox preparation and run ``argv`` as the real child.
 
     The backend SDK's ``sandboxed_argv_async`` is the step that wraps the command for
-    the OS sandbox; standing it in with the bare argv keeps every other part of
-    ``_run_cmd`` real (trusted-bin pin aside), including the spawn and the read.
+    the OS sandbox; standing it in with a plan for the bare argv keeps every other part
+    of ``_run_cmd`` real (trusted-bin pin aside), including the SDK's spawn, the read
+    and the stop.
     """
 
     async def _prep(cmd, *, mode, env=None):
-        return (list(argv), {}, None)
+        return issued_plan(list(argv), {})
 
     monkeypatch.setattr(runtime, "sandboxed_argv_async", _prep)
     monkeypatch.setattr(runtime, "_trusted_bin", lambda name: sys.executable)
@@ -252,7 +254,7 @@ async def test_the_install_tier_reaches_the_scan_and_the_spawn_but_not_the_helpe
 
     async def _prep(cmd, *, mode, env=None):
         seen.append(("spawn", mode, "GIT_CONFIG_KEY_99" in (env or {})))
-        return ([sys.executable, "-c", "pass"], {}, None)
+        return issued_plan([sys.executable, "-c", "pass"], {})
 
     monkeypatch.setattr(runtime, "_with_config_hooks_off_sandboxed", _scan)
     monkeypatch.setattr(runtime, "sandboxed_argv_async", _prep)
@@ -292,10 +294,10 @@ async def test_the_cap_returns_full_output_under_the_limit(monkeypatch):
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
 async def test_the_cap_stops_a_child_that_floods_and_stays_alive(monkeypatch, stream):
     """The shape a hostile remote takes: past the cap the child is still alive, holding
-    both pipes, while the two drains await them. The kill must not read those pipes
-    itself (asyncio refuses a second reader with a RuntimeError, which would escape as a
-    500): the child is stopped and the step answers -- a refusal for a stdout flood, a
-    failed exit with a bounded stderr tail for a stderr flood."""
+    both pipes, while the two drains await them. The SDK's reap reads those pipes, so
+    the drains stop first (asyncio refuses a second reader with a RuntimeError, which
+    would escape as a 500): the child is stopped and the step answers -- a refusal for
+    a stdout flood, a failed step with a bounded stderr tail for a stderr flood."""
     limit = 16 * 1024
     # Writes until it is killed, so a full pipe buffer is still unread when the cap trips.
     code = "import sys\n" f"w = sys.{stream}.buffer.write\n" "while True:\n" "    w(b'x' * 65536)\n"
@@ -350,21 +352,28 @@ class _FakeProc:
         return self.returncode
 
 
-def _record_kills(monkeypatch) -> list[int]:
-    """Stand in the tree kill; return the list each kill appends the pid to. The reader's
-    own ``proc.kill()`` lands on the fake child, and ``kill_and_reap`` must not run at all:
-    its reap reads the pipes the drains hold."""
-    killed: list[int] = []
+def _record_stops(monkeypatch) -> list[tuple[str, Any]]:
+    """Stand in the two signals of a stop; return each, in order.
 
-    async def _kill_tree(pid: int) -> None:
-        killed.append(pid)
+    The SIGTERM to the child's group is recorded instead of sent, and the SDK's
+    ``kill_and_reap`` is a double that marks the fake child killed, so no signal can
+    reach a real process. The reader's own grace runs: the fake's ``wait()`` answers
+    at once.
+    """
+    calls: list[tuple[str, Any]] = []
 
-    async def _no_reap(p: Any) -> None:
-        raise AssertionError("the capped reader must not reap through communicate()")
+    def _killpg(pgid: int, sig: int) -> None:
+        calls.append(("SIGTERM", pgid))
 
-    monkeypatch.setattr(runtime, "_kill_tree", _kill_tree)
-    monkeypatch.setattr(runtime, "kill_and_reap", _no_reap)
-    return killed
+    async def _reap(p: Any, *, tree: bool = False) -> None:
+        calls.append(("kill_and_reap", tree))
+        if p.returncode is None:
+            p.returncode = -9
+
+    monkeypatch.setattr(runtime, "IS_POSIX", True)
+    monkeypatch.setattr(runtime.os, "killpg", _killpg, raising=False)
+    monkeypatch.setattr(runtime, "kill_and_reap", _reap)
+    return calls
 
 
 @pytest.mark.asyncio
@@ -374,11 +383,14 @@ async def test_the_reader_kills_and_flags_a_child_that_floods_stdout(monkeypatch
     fill the gateway nor wedge a half-drained pipe until the timeout."""
     limit = 16 * 1024
     proc = _FakeProc(stdout=b"x" * (limit * 4))
-    killed = _record_kills(monkeypatch)
+    calls = _record_stops(monkeypatch)
     out, _err, exceeded = await runtime._communicate_capped(proc, limit)
     assert exceeded is True
     assert len(out) <= limit
-    assert killed == [proc.pid], "the flooding child must be killed exactly once"
+    assert calls == [
+        ("SIGTERM", proc.pid),
+        ("kill_and_reap", True),
+    ], "the flooding child must be stopped exactly once"
 
 
 @pytest.mark.asyncio
@@ -387,11 +399,11 @@ async def test_the_reader_returns_all_output_under_the_cap(monkeypatch):
     is killed: the honest-remote path."""
     payload = b"%s\trefs/tags/v1.2.3\n" % (b"a" * 40)
     proc = _FakeProc(stdout=payload * 50, stderr=b"warning: minor\n")
-    killed = _record_kills(monkeypatch)
+    calls = _record_stops(monkeypatch)
     out, err, exceeded = await runtime._communicate_capped(proc, 1024 * 1024)
     assert exceeded is False
     assert out == payload * 50 and err == b"warning: minor\n"
-    assert killed == []
+    assert calls == []
     assert proc.returncode == 0, "wait() runs on the non-killed path"
 
 
@@ -399,15 +411,16 @@ async def test_the_reader_returns_all_output_under_the_cap(monkeypatch):
 async def test_the_reader_does_not_tree_kill_a_child_that_was_already_reaped(monkeypatch):
     """A child that exited and was reaped while its output still sat in the pipes has given
     up its pid, which may already name another process. Crossing the cap then caps and
-    flags the output but skips the tree kill."""
+    flags the output, sends no SIGTERM to that pid's group, and leaves the rest to the
+    SDK's reap, which signals no tree of a reaped child."""
     limit = 16 * 1024
     proc = _FakeProc(stdout=b"x" * (limit * 4))
     proc.returncode = 0  # exited and reaped, its output still buffered
-    killed = _record_kills(monkeypatch)
+    calls = _record_stops(monkeypatch)
     out, _err, exceeded = await runtime._communicate_capped(proc, limit)
     assert exceeded is True
     assert len(out) <= limit
-    assert killed == [], "a reaped child's pid must not be tree-killed"
+    assert calls == [("kill_and_reap", True)], "a reaped child's group must not be signalled"
 
 
 @pytest.mark.asyncio
@@ -418,9 +431,12 @@ async def test_the_reader_keeps_the_stderr_tail_and_kills_a_stderr_flood(monkeyp
     limit = 8 * 1024
     tail = b"\nfatal: the real last line"
     proc = _FakeProc(stdout=b"", stderr=b"e" * (limit * 3) + tail)
-    killed = _record_kills(monkeypatch)
+    calls = _record_stops(monkeypatch)
     out, err, exceeded = await runtime._communicate_capped(proc, limit)
     assert out == b"" and exceeded is False
     assert len(err) <= limit
     assert err.endswith(tail), "the final stderr line must survive in the bounded tail"
-    assert killed == [proc.pid], "a stderr flood past the cap must also kill the child once"
+    assert calls == [
+        ("SIGTERM", proc.pid),
+        ("kill_and_reap", True),
+    ], "a stderr flood past the cap must also stop the child once"

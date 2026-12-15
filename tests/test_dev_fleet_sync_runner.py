@@ -878,35 +878,38 @@ def test_main_exits_restore_failed_when_a_leftover_backup_will_not_rename(
 
 
 class TestBootstrap:
-    """EXECUTED coverage for the argv-pinned snapshot bootstrap.
+    """EXECUTED coverage for the pinned snapshot start, the backend SDK's ``spawn_python``.
 
-    The staged snapshot file is mutable between staging and exec while argv is
-    not, so the gateway runs the snapshot THROUGH a fixed ``-c`` bootstrap that
-    reads the file once, verifies its sha256 against the argv-pinned digest,
-    and compiles the same buffer. A snapshot rewritten in that window must be
-    refused with nothing executed.
+    The staged snapshot file is mutable between staging and exec while the start's
+    argv is not, so the sync starts the snapshot through the SDK, whose fixed bootstrap
+    reads the file once, checks its sha256 against the pinned digest and compiles the
+    same buffer. A snapshot rewritten in that window is refused with nothing of it run.
     """
 
-    def _bootstrap_cmd(self, snap, digest, *runner_args):
-        import sys as _sys
+    @staticmethod
+    async def _run(snap, digest, *runner_args):
+        import asyncio
 
-        from backend.worktree_ops import (
-            _SYNC_RUNNER_BOOTSTRAP,
+        from kiro_crew.apps.backend_sdk import kill_and_reap, spawn_python
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+        proc = await spawn_python(
+            snap,
+            list(runner_args),
+            sha256=digest,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), FALLBACK_TIMEOUT_SECS)
+        except BaseException:
+            await kill_and_reap(proc, tree=True)
+            raise
+        return proc.returncode, out.decode("utf-8"), err.decode("utf-8")
 
-        return [
-            _sys.executable,
-            "-I",
-            "-c",
-            _SYNC_RUNNER_BOOTSTRAP,
-            str(snap),
-            digest,
-            *runner_args,
-        ]
-
-    def test_verified_snapshot_executes_with_runner_argv(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_verified_snapshot_executes_with_runner_argv(self, tmp_path):
         import hashlib
-        import subprocess
 
         payload = (
             "import sys\n"
@@ -916,21 +919,16 @@ class TestBootstrap:
         snap = tmp_path / "sync_runner.py"
         snap.write_bytes(payload)
         digest = hashlib.sha256(payload).hexdigest()
-        proc = subprocess.run(  # nosec B603 - fixed argv, test-owned inputs
-            self._bootstrap_cmd(snap, digest, "steps.json", "/repo"),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
-        assert proc.returncode == 0, proc.stderr
-        # The bootstrap re-exposes the runner's own argv (sys.argv[3:]).
-        assert "ran-with:steps.json|/repo" in proc.stdout
+        rc, out, err = await self._run(snap, digest, "steps.json", "/repo")
+        assert rc == 0, err
+        # The runner's own arguments are its argv after the snapshot path.
+        assert "ran-with:steps.json|/repo" in out
         # And the snapshot path is presented as __file__, like a by-path run.
-        assert "sync_runner.py" in proc.stdout
+        assert "sync_runner.py" in out
 
-    def test_tampered_snapshot_is_refused_and_nothing_runs(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_tampered_snapshot_is_refused_and_nothing_runs(self, tmp_path):
         import hashlib
-        import subprocess
 
         staged = b"print('SHOULD NEVER RUN')\n"
         snap = tmp_path / "sync_runner.py"
@@ -938,13 +936,8 @@ class TestBootstrap:
         # same-UID watcher racing the staging window would.
         digest = hashlib.sha256(staged).hexdigest()
         snap.write_bytes(b"print('INJECTED')\n")
-        proc = subprocess.run(  # nosec B603 - fixed argv, test-owned inputs
-            self._bootstrap_cmd(snap, digest),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
-        assert proc.returncode == 1
-        assert "does not match the staged source" in proc.stdout
-        assert "INJECTED" not in proc.stdout
-        assert "SHOULD NEVER RUN" not in proc.stdout
+        rc, out, err = await self._run(snap, digest)
+        assert rc == 1
+        assert "sha256" in err
+        assert "INJECTED" not in out + err
+        assert "SHOULD NEVER RUN" not in out + err

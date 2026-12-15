@@ -9,6 +9,7 @@ sync run in flight, which ``_sync_start_locked`` rebinds.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ from ._host import (
     locked_console_scripts,
     pid_identity_alive,
     sandboxed_argv_async,
+    spawn_python,
     venv_not_mapped_to,
 )
 from .thread_pool import blocking_executor
@@ -225,31 +227,6 @@ def _frontend_build_steps(
             "npm build + stage",
         ),
     ]
-
-
-#: Trusted loader for the sync-runner snapshot. A FIXED literal — nothing is
-#: ever interpolated into it — so unlike the pre-extraction inline script it
-#: carries no program logic beyond verify-and-exec. It exists because a file
-#: on disk is mutable between staging and exec while argv is not: a sandboxed
-#: same-UID process could rewrite the staged snapshot in that window and have
-#: its code run UNSANDBOXED as the runner. The bootstrap travels in argv
-#: (immutable once this process exists) together with the snapshot's expected
-#: sha256, reads the file ONCE, hashes and compiles the SAME buffer (no
-#: re-read between check and use), and refuses on mismatch. The runner's own
-#: argv follows and is re-exposed as ``sys.argv``.
-_SYNC_RUNNER_BOOTSTRAP = (
-    "import hashlib, sys\n"
-    "path, digest = sys.argv[1], sys.argv[2]\n"
-    "with open(path, 'rb') as fh:\n"
-    "    raw = fh.read()\n"
-    "if hashlib.sha256(raw).hexdigest() != digest:\n"
-    "    print('sync runner: snapshot does not match the staged source '\n"
-    "          '(refusing to execute)', flush=True)\n"
-    "    sys.exit(1)\n"
-    "code = compile(raw, path, 'exec')\n"
-    "sys.argv = [path] + sys.argv[3:]\n"
-    "exec(code, {'__name__': '__main__', '__file__': path})\n"
-)
 
 
 def _remove_staged(paths: list[str]) -> None:
@@ -754,8 +731,8 @@ async def _sync_start_locked() -> dict:
         runner_snap = runner_dir / "sync_runner.py"
         # The BYTES captured at import, not a copy of the file as it is now.
         await asyncio.to_thread(runner_snap.write_bytes, runtime._SYNC_RUNNER_SOURCE)
-        # Pinned in argv below (same contract as the steps digest): the staged
-        # file is mutable between now and exec, argv is not, so the bootstrap
+        # Pinned in the start below (same contract as the steps digest): the staged
+        # file is mutable between now and exec, argv is not, so the SDK's bootstrap
         # can refuse a snapshot rewritten in that window.
         runner_sha256 = hashlib.sha256(runtime._SYNC_RUNNER_SOURCE).hexdigest()
         steps_json_path = runner_dir / "steps.json"
@@ -782,21 +759,15 @@ async def _sync_start_locked() -> dict:
     # Files before their directory: the run's cleanup unlinks each entry and
     # falls back to rmdir, which only succeeds on an empty one.
     cleanups += [str(runner_snap), str(steps_json_path), str(runner_dir)]
-    # `-I` isolates the interpreter (drops cwd from sys.path and ignores env
-    # vars that alter it), the same hardening the preflight snapshot uses; the
-    # snapshot dir itself is removed from sys.path by `-I` too. The runner is
-    # executed THROUGH the fixed bootstrap above, which verifies the staged
-    # snapshot's bytes against the argv-pinned digest before compiling them —
-    # closing the staging→exec mutation window. The reserved set and the one
-    # trusted label are passed IN so the runner imports nothing from
-    # kiro_crew -- what it does cannot change with the revision merged under it.
-    cmd = [
-        sys.executable,
-        "-I",
-        "-c",
-        _SYNC_RUNNER_BOOTSTRAP,
-        str(runner_snap),
-        runner_sha256,
+    # The backend SDK's ``spawn_python`` starts this interpreter with `-I`, which
+    # isolates it (drops cwd from sys.path and ignores env vars that alter it), the
+    # same hardening the preflight snapshot uses; the snapshot dir itself is removed
+    # from sys.path by `-I` too. The SDK's fixed bootstrap reads the staged snapshot
+    # once and runs it only when its bytes match the pinned digest, closing the
+    # staging→exec mutation window. The reserved set and the one trusted label are
+    # passed IN so the runner imports nothing from kiro_crew -- what it does cannot
+    # change with the revision merged under it.
+    runner_args = [
         str(steps_json_path),
         str(repo),
         "--reserved",
@@ -820,8 +791,21 @@ async def _sync_start_locked() -> dict:
     ]
     rid = await runtime._start_run(
         runtime._SYNC_RUN_LABEL,
-        cmd,
-        env=runtime._build_env(),
+        # Under the build resource profile, as a provision run: the steps run
+        # worktree-controlled pip/npm code. The child runs at this backend's own
+        # confinement, as the runner always has.
+        functools.partial(
+            spawn_python,
+            runner_snap,
+            runner_args,
+            sha256=runner_sha256,
+            env=runtime._build_env(),
+            profile="build",
+            stdin=None,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        ),
         cleanup_paths=cleanups,
         # A dependency sync writes pip installs into the repo .venv and
         # `npm ci` into website/node_modules — both inside trees `du -sm`

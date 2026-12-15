@@ -27,7 +27,6 @@ from dev_fleet_app_helpers import (
 )
 
 import backend.server as mod
-from kiro_crew import platform_compat
 from backend import fleet_state as fleet_state_mod
 from backend import live as live_mod
 from backend import repository as repository_mod
@@ -530,72 +529,6 @@ async def test_sync_builds_and_stages_under_one_lock_holder(monkeypatch, tmp_pat
     # npm ci does not touch website/dist, so it stays its own step.
     ci_i = _index(lambda a: a[1:] == ["ci", "--prefix", "website"])
     assert ci_i < stage_i
-
-
-def test_kill_tree_reaps_a_descendant_that_escaped_the_process_group():
-    """A new-session descendant is outside the group, so killpg alone misses it."""
-    from backend import server as dev
-
-    killed: list[int] = []
-
-    with (
-        patch.object(platform_compat, "process_descendants", return_value=[222]),
-        patch.object(
-            platform_compat,
-            "kill_process_tree",
-            side_effect=lambda pid, *a, **k: killed.append(pid) or True,
-        ),
-    ):
-        dev._kill_tree_sync(111)
-
-    assert killed == [111, 222], "the group kill must run first, then each escaped descendant"
-
-
-def test_kill_tree_enumerates_descendants_before_killing_anything():
-    """Ordering is the whole mechanism.
-
-    A kill reparents survivors to init and erases the PPID links, so a snapshot
-    taken after the kill cannot see the processes that escaped.
-    """
-    from backend import server as dev
-
-    events: list[str] = []
-
-    with (
-        patch.object(
-            platform_compat,
-            "process_descendants",
-            side_effect=lambda pid: events.append("enumerate") or [222],
-        ),
-        patch.object(
-            platform_compat,
-            "kill_process_tree",
-            side_effect=lambda pid, *a, **k: events.append(f"kill{pid}") or True,
-        ),
-    ):
-        dev._kill_tree_sync(111)
-
-    assert events[0] == "enumerate", f"enumeration must precede any kill: {events}"
-    assert events == ["enumerate", "kill111", "kill222"]
-
-
-def test_kill_tree_survives_an_already_dead_descendant():
-    """The group kill usually reaps descendants; a dead pid must not raise."""
-    from backend import server as dev
-
-    def _kill(pid, *a, **k):
-        if pid == 222:
-            raise ProcessLookupError(pid)
-        return True
-
-    with (
-        patch.object(platform_compat, "process_descendants", return_value=[222, 333]),
-        patch.object(platform_compat, "kill_process_tree", side_effect=_kill) as km,
-    ):
-        dev._kill_tree_sync(111)
-
-    # 333 is still attempted after 222's ProcessLookupError.
-    assert [c.args[0] for c in km.call_args_list] == [111, 222, 333]
 
 
 # --- serving install vs managed checkout --------------------------------------

@@ -21,6 +21,7 @@ from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fi
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _POSIX_ONLY, _pass_hook_scan_through, _reap_cleanup_paths
 from dev_fleet_app_helpers import _sync_step_argvs
+from dev_fleet_sdk_starts import issued_plan
 
 import backend.server as mod
 from kiro_crew import platform_compat
@@ -405,7 +406,7 @@ async def test_run_cmd_pins_trusted_path(monkeypatch):
     async def fake_sandbox(argv, *, mode, env=None):
         captured["argv"] = list(argv)
         captured["env"] = dict(env or {})
-        return ["/bin/false"], dict(env or {}), None
+        return issued_plan(["/bin/false"], dict(env or {}))
 
     monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", fake_sandbox)
     mod._TRUSTED_BIN_CACHE.clear()
@@ -855,11 +856,7 @@ async def test_run_records_authoritative_step_index(monkeypatch):
         async def wait(self):
             return 0
 
-    async def fake_exec(*a, **k):
-        return FakeProc()
-
-    monkeypatch.setattr(runtime_mod.asyncio, "create_subprocess_exec", fake_exec)
-    rid = await mod._start_run("sync", ["true"], env={})
+    rid = await mod._start_run("sync", AsyncMock(return_value=FakeProc()))
 
     async def _run_done():
         async with mod._RUNS_LOCK:

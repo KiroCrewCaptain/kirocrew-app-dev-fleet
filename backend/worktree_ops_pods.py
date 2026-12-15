@@ -12,13 +12,14 @@ lowest layer that takes it. Reached through ``worktree_ops``, its facade.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import math
 from pathlib import Path
 from typing import Any
 
 from . import fleet_state, live, pod_cli, pod_trust, pods_seam, repository, runtime
-from ._host import IS_WINDOWS, read_bytes_nofollow, sandboxed_argv_async
+from ._host import IS_WINDOWS, read_bytes_nofollow, sandboxed_argv_async, spawn_limited
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
 from ._vendored import POD_HOLD_BUDGET_SECS, SYSTEMCTL_STOP_WAIT_SECS
@@ -512,14 +513,25 @@ async def _pod_provision(name: str) -> dict:
             if running:
                 return {"ok": False, "error": "provision already running", "run_id": prev}
         await runtime._warm_build_path()
-        p_argv, p_env, p_cleanup = await sandboxed_argv_async(
+        plan = await sandboxed_argv_async(
             runtime._find_cli() + ["pod", "provision", name], mode="strict", env=_pod_env()
         )
+        p_cleanup = plan[2]
         rid = await runtime._start_run(
             "provision " + name,
-            p_argv,
-            cwd=repository._repo(),
-            env=p_env,
+            # The issued plan, started by the backend SDK under the build resource
+            # profile: provisioning runs worktree-controlled pip/npm code, and vite/npm
+            # need more descriptors than the tool profile's 1024.
+            functools.partial(
+                spawn_limited,
+                plan,
+                profile="build",
+                stdin=None,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                cwd=repository._repo(),
+                start_new_session=True,
+            ),
             cleanup_paths=[p_cleanup] if p_cleanup else None,
             # Provisioning builds .venv and the SPA dist INSIDE the worktree
             # that `du -sm` measures, so a completed (or killed-partway) run

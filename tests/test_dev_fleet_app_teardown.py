@@ -12,6 +12,7 @@ import pytest
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
+from dev_fleet_sdk_starts import run_start
 
 from backend import fleet_state as fleet_state_mod
 from backend import live as live_mod
@@ -395,7 +396,9 @@ async def test_start_run_invokes_on_finish_at_terminal_state():
     import backend.server as mod
 
     calls: list[int] = []
-    rid = await mod._start_run("finish-test", ["true"], on_finish=lambda: calls.append(1))
+    rid = await mod._start_run(
+        "finish-test", run_start(["true"]), on_finish=lambda: calls.append(1)
+    )
 
     async def _stamped() -> bool:
         async with mod._RUNS_LOCK:

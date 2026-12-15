@@ -30,6 +30,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from dev_fleet_sdk_starts import issued_plan
 
 from backend import gateway_routes, live, pointer_broker, server
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -1086,7 +1087,7 @@ class TestThePreSpawnGate:
 
         async def _prep(cmd, *, mode, env=None):
             order.append("prepare")
-            return (["/bin/true"], {}, str(launcher))
+            return issued_plan(["/bin/true"], {}, str(launcher))
 
         async def _spawn(*a, **k):
             order.append("spawn")
@@ -1097,7 +1098,7 @@ class TestThePreSpawnGate:
             return "refusing: the gateway could not confirm that no cutover overlaps this removal"
 
         monkeypatch.setattr(runtime, "sandboxed_argv_async", _prep)
-        monkeypatch.setattr(runtime, "create_subprocess_limited", _spawn)
+        monkeypatch.setattr(runtime, "spawn_limited", _spawn)
         monkeypatch.setattr(runtime, "_trusted_bin", lambda name: "/bin/true")
         rc, out, err = await runtime._run_cmd(["true"], pre_spawn=_gate)
         assert (rc, out) == (-1, "")
@@ -1116,7 +1117,7 @@ class TestThePreSpawnGate:
 
         async def _prep(cmd, *, mode, env=None):
             order.append("prepare")
-            return (list(argv), {}, None)
+            return issued_plan(list(argv), {})
 
         async def _gate() -> str | None:
             order.append("gate")

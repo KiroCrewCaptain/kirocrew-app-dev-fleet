@@ -8,6 +8,7 @@ them imports the four autouse fixtures below.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import shutil
 import sys
@@ -55,13 +56,25 @@ def _venv_maps_to_the_synced_checkout():
         yield
 
 
+def _runner_cmd(start):
+    """The sync runner's start as a command: ``[<snapshot>, <snapshot-sha256>, *args]``.
+
+    The sync hands ``_start_run`` a ``functools.partial`` of the backend SDK's
+    ``spawn_python``, which puts the interpreter, ``-I`` and its fixed bootstrap ahead
+    of these itself.
+    """
+    assert isinstance(start, functools.partial), start
+    script, args = start.args
+    return [str(script), start.keywords["sha256"], *args]
+
+
 def _steps_json_path_from_cmd(cmd):
     """The steps-JSON file path from a runner command.
 
-    ``cmd`` is ``[python, -I, -c, <bootstrap>, <snapshot>, <snapshot-sha256>,
-    <steps_json>, <repo>, --reserved, <codes>, ...]``. The steps file is the
-    SECOND positional after the snapshot path (the snapshot ends in
-    ``sync_runner.py``; the argv-pinned snapshot digest sits between them).
+    ``cmd`` is ``[<snapshot>, <snapshot-sha256>, <steps_json>, <repo>, --reserved,
+    <codes>, ...]`` (:func:`_runner_cmd`). The steps file is the SECOND positional
+    after the snapshot path (the snapshot ends in ``sync_runner.py``; the pinned
+    snapshot digest sits between them).
     """
     for i, tok in enumerate(cmd):
         if isinstance(tok, str) and tok.endswith("sync_runner.py"):
@@ -125,7 +138,7 @@ def _start_run_stub(rid: str) -> AsyncMock:
     a test that does must reap them itself once it has read them.
     """
 
-    def _run(label, cmd, **kw):
+    def _run(label, start, **kw):
         _reap_cleanup_paths(kw.get("cleanup_paths"))
         return rid
 
@@ -210,10 +223,11 @@ _LAST_CLEANUP_PATHS: list[str] = []
 async def _run_sync(mod, locked, *, prepare=None):
     """Drive _sync_start_locked with the probe stubbed.
 
-    Returns ``(result, cmd, steps)``: the result dict, the runner command handed
-    to ``_start_run`` (``None`` when the sync refused), and the decoded step
-    dicts read from the steps JSON file BEFORE the harness deletes it (``None``
-    on a refusal). The runner is a snapshot of sync_runner.py run by path with
+    Returns ``(result, cmd, steps)``: the result dict, the runner start handed to
+    ``_start_run`` as a command (:func:`_runner_cmd`; ``None`` when the sync
+    refused), and the decoded step dicts read from the steps JSON file BEFORE the
+    harness deletes it (``None`` on a refusal). The runner is a snapshot of
+    sync_runner.py run by path with
     the step list in a JSON file, so assertions inspect ``cmd`` and ``steps``
     rather than script source text.
 
@@ -246,7 +260,7 @@ async def _run_sync(mod, locked, *, prepare=None):
         async with mod._SYNC_LOCK:
             result = await mod._sync_start_locked()
     repository_mod._UPSTREAM_REMOTE = None
-    cmd = mock_start.call_args[0][1] if mock_start.call_args else None
+    cmd = _runner_cmd(mock_start.call_args[0][1]) if mock_start.call_args else None
     # Decode the steps BEFORE cleanup deletes the staged JSON file — inside
     # try/finally so a malformed file or a changed command shape cannot leave
     # the staged directories behind (the finally owns cleanup either way).
