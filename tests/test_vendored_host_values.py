@@ -131,7 +131,9 @@ def _env_entries(root: Path) -> dict[str, list[Any]]:
     runnable = _file(root / "fake-kiro.cmd", "#!/bin/sh\nexit 1\n", 0o755)
     not_run = _file(root / "fake-kiro.txt", "#!/bin/sh\nexit 1\n", 0o644)
     empty = _file(root / "empty.cmd", "", 0o755)
+    script = _file(root / "replies.json", "[]\n", 0o644)
     key = _vendored.KIRO_BIN_KEY
+    fake = _vendored.FAKE_FILE_KEYS[0]
     return {
         "a runnable file": [f"{key}={runnable}"],
         "a relative path": [f"{key}=relative/kiro"],
@@ -145,12 +147,17 @@ def _env_entries(root: Path) -> dict[str, list[Any]]:
         "no equals sign": [key],
         "not a string": [7],
         "an empty value": [f"{key}="],
+        "a fake file": [f"{fake}={script}", f"{_vendored.FAKE_FILE_KEYS[1]}={script}"],
+        "a fake file by a relative path": [f"{fake}=replies.json"],
+        "a fake file that is missing": [f"{fake}={root / 'missing.json'}"],
+        "a fake file that is a folder": [f"{fake}={root}"],
     }
 
 
 def test_the_env_check_values_are_the_hosts():
     assert _vendored.KIRO_BIN_KEY == host_env_overrides.KIRO_BIN_KEY
     assert _vendored.ENV_OVERRIDE_KEYS == host_env_overrides.ALLOWED_KEYS
+    assert _vendored.FAKE_FILE_KEYS == host_env_overrides.FAKE_FILE_KEYS
     assert _vendored.ENV_OVERRIDE_MAX_LEN == host_env_overrides.MAX_VALUE_LEN
     assert (
         _vendored.WINDOWS_RUNNABLE_SUFFIXES
@@ -174,6 +181,10 @@ def test_the_env_check_values_are_the_hosts():
         "no equals sign",
         "not a string",
         "an empty value",
+        "a fake file",
+        "a fake file by a relative path",
+        "a fake file that is missing",
+        "a fake file that is a folder",
     ],
 )
 def test_the_env_check_answers_as_the_hosts(tmp_path, case):

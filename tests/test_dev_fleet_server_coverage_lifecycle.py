@@ -1,7 +1,7 @@
 """Process lifecycle tests for the Dev Fleet standalone backend.
 
 This module pins the worktree path lookup that make-live relies on, the cleanup hook
-that kills runs and cancels workers, the app factory's hooks and health routes,
+that stops runs and cancels workers, the app factory's hooks and health routes,
 ``main()``'s loopback bind, and the per-call fail-closed refusal that replaced its
 platform boot. The helper, pod and rebase cases live in
 ``test_dev_fleet_server_coverage.py`` and the HTTP layer in
@@ -78,8 +78,8 @@ async def test_cleanup_kills_runs_and_cancels_workers(monkeypatch):
     proc = MagicMock()
     proc.returncode = None
     proc.pid = UNALLOCATABLE_PID
-    kill_tree = AsyncMock()
-    monkeypatch.setattr(runtime, "_kill_tree", kill_tree)
+    stop_tree = AsyncMock()
+    monkeypatch.setattr(runtime, "_stop_tree", stop_tree)
     monkeypatch.setattr(runtime, "_ACTIVE_RUNS", {"r1": (run_task, proc)})
     monkeypatch.setattr(worktree_ops, "_refresher_task", refresher)
     monkeypatch.setattr(worktree_ops, "_warm_task", None)
@@ -87,8 +87,7 @@ async def test_cleanup_kills_runs_and_cancels_workers(monkeypatch):
 
     await mod.dev_fleet_cleanup(MagicMock())
 
-    kill_tree.assert_awaited_once_with(UNALLOCATABLE_PID)
-    proc.kill.assert_called_once()
+    stop_tree.assert_awaited_once_with(proc)
     assert runtime._ACTIVE_RUNS == {}
     assert run_task.cancelled() or run_task.done()
     assert refresher.cancelled() or refresher.done()
@@ -110,8 +109,8 @@ async def test_cleanup_tolerates_already_dead_process(monkeypatch):
     proc = MagicMock()
     proc.returncode = None
     proc.pid = UNALLOCATABLE_PID
-    proc.kill.side_effect = ProcessLookupError
-    monkeypatch.setattr(runtime, "_kill_tree", AsyncMock())
+    # A stop that raises (the child went away under it) must not stop the cleanup.
+    monkeypatch.setattr(runtime, "_stop_tree", AsyncMock(side_effect=ProcessLookupError))
     monkeypatch.setattr(runtime, "_ACTIVE_RUNS", {"r1": (run_task, proc)})
     monkeypatch.setattr(worktree_ops, "_refresher_task", None)
     monkeypatch.setattr(worktree_ops, "_warm_task", None)
@@ -131,15 +130,15 @@ async def test_cleanup_skips_finished_process(monkeypatch):
 
     proc = MagicMock()
     proc.returncode = 0
-    kill_tree = AsyncMock()
-    monkeypatch.setattr(runtime, "_kill_tree", kill_tree)
+    stop_tree = AsyncMock()
+    monkeypatch.setattr(runtime, "_stop_tree", stop_tree)
     monkeypatch.setattr(runtime, "_ACTIVE_RUNS", {"r1": (run_task, proc)})
     monkeypatch.setattr(worktree_ops, "_refresher_task", None)
     monkeypatch.setattr(worktree_ops, "_warm_task", None)
     monkeypatch.setattr(worktree_ops, "_reaper_task", None)
 
     await mod.dev_fleet_cleanup(MagicMock())
-    kill_tree.assert_not_awaited()
+    stop_tree.assert_not_awaited()
     proc.kill.assert_not_called()
 
 
@@ -208,7 +207,7 @@ async def test_a_context_that_cannot_compose_fails_each_call_closed(monkeypatch,
         raise AssertionError("nothing may spawn without a platform context")
 
     monkeypatch.setattr("kiro_crew.platform.bootstrap.resolve_context_unbooted", _boom)
-    monkeypatch.setattr(runtime, "create_subprocess_limited", _no_spawn)
+    monkeypatch.setattr(runtime, "spawn_limited", _no_spawn)
 
     rc, out, err = await runtime._run_cmd([sys.executable, "-c", "pass"])
     assert (rc, out, err) == (-1, "", "sandbox unavailable: companion missing")

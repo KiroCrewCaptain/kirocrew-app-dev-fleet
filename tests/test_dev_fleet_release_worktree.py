@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from dev_fleet_sdk_starts import issued_plan
 from git_maintenance_helpers import git_maintenance_off_entries
 
 from backend import release_worktree, repository, runtime
@@ -725,7 +726,7 @@ async def test_the_fallback_spawn_carries_no_helper_and_starts_limited(tmp_path,
 
     async def _prepare(cmd, *, mode, env):
         preps.append({"cmd": list(cmd), "mode": mode, "env": dict(env)})
-        return list(cmd), dict(env), None
+        return issued_plan(list(cmd), dict(env))
 
     class _Proc:
         returncode = 0
@@ -734,8 +735,8 @@ async def test_the_fallback_spawn_carries_no_helper_and_starts_limited(tmp_path,
         async def communicate(self):
             return _PEELED.encode() + b"\n", b""
 
-    async def _start(*cmd, **kw):
-        starts.append({"cmd": list(cmd), **kw})
+    async def _start(plan, **kw):
+        starts.append({"cmd": list(plan[0]), **kw})
         return _Proc()
 
     spy = _AsyncioSpy()
@@ -743,7 +744,7 @@ async def test_the_fallback_spawn_carries_no_helper_and_starts_limited(tmp_path,
     monkeypatch.setattr(runtime, "_trusted_bin", lambda name: git if name == "git" else None)
     monkeypatch.setattr(runtime, "git_hook_disable_args_async", _scan)
     monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
-    monkeypatch.setattr(runtime, "create_subprocess_limited", _start)
+    monkeypatch.setattr(runtime, "spawn_limited", _start)
     monkeypatch.setattr(runtime, "_GIT_TRUSTED_HELPERS", {"KC_TEST_CREDENTIAL_HELPER": "1"})
     monkeypatch.setattr(runtime, "asyncio", spy)
 

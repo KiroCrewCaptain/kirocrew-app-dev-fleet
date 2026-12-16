@@ -17,8 +17,8 @@ pinned commit, so the tree must be something it can take over unchanged:
   an agent that uses ``pod-e2e`` or ``feature-demo-recording`` reads what it read,
   save the ``pod-e2e`` files that now leave the config, sign-in and browser phases to
   the owner;
-- the agent tools as the wheel's built-in copy declares them, save the pod tools
-  named as ahead of it;
+- the agent tools as the wheel's built-in copy declares them, save any named as
+  ahead of it;
 - no symlinks or file names a Windows checkout cannot hold, and no hardcoded
   model id.
 """
@@ -62,13 +62,12 @@ _GRANTS_AHEAD = {"pods": True}
 #: through ``pod_api``, and the config, sign-in and browser phases are the owner's.
 _SKILLS_AHEAD = {"pod-e2e/SKILL.md", "pod-e2e/scripts/pod-e2e.sh"}
 
-#: The agent tools this repository declares ahead of the wheel's built-in copy: no pod
-#: start answers with a credential, ``pod_api`` sends only GET and HEAD, and
-#: ``pod_down`` waits out a hold of the pod's lock. An adopted host serves a tool only
-#: while it equals that copy (see
+#: The agent tools this repository declares ahead of the wheel's built-in copy. An
+#: adopted host serves a tool only while it equals that copy (see
 #: ``test_lifecycle_declarations_stay_compatible_with_adopted_hosts``), so the set is
-#: named here and shrinks as the copy catches up or leaves.
-_TOOLS_AHEAD = {"pod_api", "pod_down", "pod_restart", "pod_up"}
+#: named here and shrinks as the copy catches up or leaves. The pinned Kiro Crew's copy
+#: is this app's 1.1.5 (kirodotdev/KiroCrew#53257), so none is ahead of it.
+_TOOLS_AHEAD: set[str] = set()
 
 #: The API entries this repository declares ahead of the built-in: the fleet row's pod
 #: buttons and the backend's pod relay run in the gateway, because Kiro Crew's sandbox

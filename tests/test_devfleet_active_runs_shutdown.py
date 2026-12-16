@@ -47,7 +47,7 @@ def _make_fake_proc(*, running: bool = True):
     return proc
 
 
-async def _noop_run(label, cmd, *, cwd=None, env=None, cleanup_paths=None):
+async def _noop_run(label, start, *, cleanup_paths=None, on_finish=None):
     """Replacement _start_run that registers immediately without spawning."""
     rid = uuid.uuid4().hex[:12]
     async with runtime._RUNS_LOCK:
@@ -76,20 +76,20 @@ async def test_run_before_cleanup_is_captured_and_cancelled():
     rid = "before_run"
     runtime._ACTIVE_RUNS[rid] = (task, fake_proc)
 
-    killed_pids = []
+    stopped = []
 
-    async def fake_kill_tree(pid):
-        killed_pids.append(pid)
+    async def fake_stop_tree(proc):
+        stopped.append(proc)
 
     with (
-        patch.object(runtime, "_kill_tree", side_effect=fake_kill_tree),
+        patch.object(runtime, "_stop_tree", side_effect=fake_stop_tree),
         patch.object(worktree_ops, "_refresher_task", None),
         patch.object(worktree_ops, "_warm_task", None),
         patch.object(worktree_ops, "_reaper_task", None),
     ):
         await mod.dev_fleet_cleanup(app=None)
 
-    assert fake_proc.pid in killed_pids
+    assert stopped == [fake_proc]
     # cancelled() turns True only after a yield.
     await asyncio.sleep(0)
     assert task.cancelled()
@@ -119,7 +119,7 @@ async def test_run_after_snapshot_is_refused():
         # Now do the (empty) cleanup loop.
         for rid, (task, proc) in _snapshot:
             if proc is not None and proc.returncode is None:
-                await runtime._kill_tree(proc.pid)
+                await runtime._stop_tree(proc)
             if not task.done():
                 task.cancel()
                 try:
@@ -142,21 +142,13 @@ async def test_run_after_snapshot_is_refused():
         # At this point _SHUTDOWN_IN_PROGRESS is True. Attempt to start a run.
         # Patch the internals that _start_run needs so it doesn't actually spawn.
         fake_proc = _make_fake_proc()
+        start = AsyncMock(return_value=fake_proc)
 
-        async def fake_create_subprocess(*args, **kwargs):
-            return fake_proc
-
-        with patch(
-            "backend.runtime.create_subprocess_limited",
-            side_effect=fake_create_subprocess,
-        ):
-            with pytest.raises(RuntimeError, match="shutdown in progress"):
-                await runtime._start_run(
-                    "test_label",
-                    ["/bin/echo", "hi"],
-                    cwd=None,
-                    env={},
-                )
+        with pytest.raises(RuntimeError, match="shutdown in progress"):
+            await runtime._start_run("test_label", start)
+        # The refused run's worker is cancelled before it starts anything.
+        await asyncio.sleep(0)
+        start.assert_not_called()
 
         assert len(runtime._ACTIVE_RUNS) == 0
 
@@ -172,7 +164,7 @@ async def test_admission_lock_released_before_slow_work():
     kill_started = asyncio.Event()
     kill_may_finish = asyncio.Event()
 
-    async def slow_kill_tree(pid):
+    async def slow_stop_tree(proc):
         kill_started.set()
         await kill_may_finish.wait()
 
@@ -182,7 +174,7 @@ async def test_admission_lock_released_before_slow_work():
     runtime._ACTIVE_RUNS[rid] = (task, fake_proc)
 
     with (
-        patch.object(runtime, "_kill_tree", side_effect=slow_kill_tree),
+        patch.object(runtime, "_stop_tree", side_effect=slow_stop_tree),
         patch.object(worktree_ops, "_refresher_task", None),
         patch.object(worktree_ops, "_warm_task", None),
         patch.object(worktree_ops, "_reaper_task", None),
@@ -218,16 +210,12 @@ async def test_start_run_refused_after_cleanup():
     assert runtime._SHUTDOWN_IN_PROGRESS is True
 
     fake_proc = _make_fake_proc()
+    start = AsyncMock(return_value=fake_proc)
 
-    async def fake_create(*args, **kwargs):
-        return fake_proc
-
-    with patch(
-        "backend.runtime.create_subprocess_limited",
-        side_effect=fake_create,
-    ):
-        with pytest.raises(RuntimeError, match="shutdown in progress"):
-            await runtime._start_run("after_shutdown", ["/bin/echo"])
+    with pytest.raises(RuntimeError, match="shutdown in progress"):
+        await runtime._start_run("after_shutdown", start)
+    await asyncio.sleep(0)
+    start.assert_not_called()
 
     assert len(runtime._ACTIVE_RUNS) == 0
 
