@@ -27,7 +27,8 @@ built-in from Kiro Crew, not pinning this copy.
   the changes after that, `1.1.2` with the changes after that, `1.1.3` with
   the changes after that, `1.1.4` with the changes after that, `1.1.5` with the
   changes after that, `1.1.6` with the changes after that, `1.1.7` with the
-  changes after that, `1.1.8` with every change merged here since),
+  changes after that, `1.1.8` with the changes after that, `1.1.9` with every
+  change merged here since),
   `permissions`
   (`api: ["/apps/dev-fleet/api", "/apps/dev-fleet/api/*"]` plus the host routes
   of gap 3, `network`, `terminal`),
