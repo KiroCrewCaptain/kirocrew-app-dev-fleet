@@ -1591,23 +1591,26 @@ async def _worktree_detail(name: str) -> dict:
 
     design_docs: list[str] = []
     if not is_main:
+        # -z: without it git C-quotes a name holding a non-ASCII byte, a control
+        # character, a quote or a backslash, and the quoted spelling fails the
+        # docs/ test below.
         diff_out = await repository._git(
             path,
             "diff",
             "--name-only",
+            "-z",
             f"refs/remotes/{remote}/{repository.BASE_BRANCH}...HEAD",
             timeout=15,
         )
         if diff_out:
             seen: set[str] = set()
-            for line in diff_out.splitlines():
-                line = line.strip()
-                if not line or line in seen:
+            for changed_path in diff_out.split("\0"):
+                if not changed_path or changed_path in seen:
                     continue
-                seen.add(line)
-                low = line.lower()
+                seen.add(changed_path)
+                low = changed_path.lower()
                 if low.startswith("docs/") or "/docs/" in low or "design" in low:
-                    design_docs.append(runtime._redact(line))
+                    design_docs.append(runtime._redact(changed_path))
                 if len(design_docs) >= 12:
                     break
 
