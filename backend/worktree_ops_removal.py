@@ -992,9 +992,10 @@ async def _stop_or_reclaim_pod(name: str, path: str, home: object) -> dict:
     A STOPPED pod still owns its HOME, and removing the worktree is the last moment
     anything can attribute that directory to this checkout: afterwards the pin naming it
     is gone and only a bulk sweep could find it. So a HOME left behind is reclaimed too,
-    and only one the listing names as unused: on systemd a HOME something still uses can
-    be a gateway started outside the unit and serving from THIS checkout, which must not
-    be removed under it. *home* is the pod's HOME as ``pod status --json`` names it, read
+    and only one the listing names as unused: on systemd a HOME something still uses, and
+    on Task Scheduler one whose ``gateway.lock`` is held, can be a gateway started outside
+    the pod's own definition and serving from THIS checkout, which must not be removed
+    under it. *home* is the pod's HOME as ``pod status --json`` names it, read
     only when the HOMEs left behind cannot be listed (:func:`_reclaim_unlisted`).
 
     Answers ``{"ok": True, "stopped_pod", "reclaimed_pod_home"}`` to go on, or the
@@ -1053,12 +1054,13 @@ async def _reclaim_unlisted(name: str, path: str, home: object) -> dict:
     """The reclaim when ``pod ls --json --orphans`` could not list the HOMEs left behind.
 
     That listing is what proves a HOME unused, so without it only the CLI's own teardown
-    can: on systemd ``pod down`` refuses to delete a HOME it sees in use. A HOME that is
-    not there is nothing to reclaim, and the removal goes on. One that is there, or cannot
-    be looked at, gets ``pod down --json --expect-checkout``, and only ``stopped`` and
-    ``reclaimed`` go on. A pin refusal refuses too: the CLI refuses on the pin before it
-    looks at the HOME's use, so a HOME a gateway started by hand still uses, pinned
-    nowhere or to another checkout, would otherwise lose the checkout it serves.
+    can: on systemd and Task Scheduler ``pod down`` refuses to delete a HOME it sees in
+    use. A HOME that is not there is nothing to reclaim, and the removal goes on. One
+    that is there, or cannot be looked at, gets ``pod down --json --expect-checkout``,
+    and only ``stopped`` and ``reclaimed`` go on. A pin refusal refuses too: the CLI
+    refuses on the pin before it looks at the HOME's use, so a HOME a gateway started by
+    hand still uses, pinned nowhere or to another checkout, would otherwise lose the
+    checkout it serves.
     """
     runtime.logger.warning(
         "dev-fleet worktree_remove: could not look for %r's pod HOME among the pod homes "
