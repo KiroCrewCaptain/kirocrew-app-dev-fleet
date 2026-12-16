@@ -678,8 +678,12 @@ async def _communicate_capped(
         # A caller's cancellation lands here too: no read stays pending on either pipe,
         # so the caller's own stop can reap through them.
         await _halted(drains)
-    if not drains.cancelled() and drains.exception() is not None:
-        raise drains.exception()  # type: ignore[misc]
+    # ``_halted`` cancels a drain that is still reading, and a gather turns a cancelled
+    # child into its own exception rather than its own cancellation, so a CancelledError
+    # left here is that halt. A caller's cancellation leaves through the ``try`` instead.
+    exc = None if drains.cancelled() else drains.exception()
+    if exc is not None and not isinstance(exc, asyncio.CancelledError):
+        raise exc
     # Both pipes are at EOF or the child is reaped, so this cannot block on a full buffer.
     await proc.wait()
     return bytes(head), bytes(tail), exceeded

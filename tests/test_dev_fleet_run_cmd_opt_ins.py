@@ -314,6 +314,28 @@ async def test_the_cap_stops_a_child_that_floods_and_stays_alive(monkeypatch, st
         assert len(err) <= limit
 
 
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX: the child ignores the SIGTERM step")
+async def test_the_cap_refuses_a_flood_from_a_child_that_ignores_sigterm(monkeypatch):
+    """A child that ignores SIGTERM is still flooding when the grace ends, so the drains
+    are halted while they read, as they always are on Windows, which has no SIGTERM step.
+    The halt is the stop's own and the step is refused, not cancelled."""
+    limit = 16 * 1024
+    code = (
+        "import signal, sys\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "while True:\n"
+        "    sys.stdout.buffer.write(b'x' * 65536)\n"
+    )
+    argv = [sys.executable, "-c", code]
+    _stub_spawn_prep(monkeypatch, argv)
+    rc, out, err = await runtime._run_cmd(
+        list(argv), max_output_bytes=limit, timeout=FALLBACK_TIMEOUT_SECS
+    )
+    assert (rc, out) == (-1, "")
+    assert f"more than {limit} bytes" in err
+
+
 # --------------------------------------------------------------------------
 # the capped reader, against a fake child
 # --------------------------------------------------------------------------
