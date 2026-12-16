@@ -332,6 +332,7 @@ pins this release sets the wheel copy to `1.0.1` with it.
 | kirodotdev/KiroCrew#38909 | The demo skill's narration refuses on a host without directory descriptors before its first speech call | `skills/feature-demo-recording/references/` |
 | kirodotdev/KiroCrew#44217 | The `git worktree` commands a refusal shows are shell-quoted, so a path with spaces can be pasted as is | `release_worktree.py`, `shell_quoting.py` (the app's copy, see "What changed, and why") |
 | kirodotdev/KiroCrew#50267 | On Windows those commands also double-quote a path holding `&`, `;`, `'` or a typographic single quote, so cmd or PowerShell reads it as one argument | `shell_quoting.py` (the app's copy) |
+| kirodotdev/KiroCrew#53428 | `pod_up`'s `env` also takes `KIROCREW_FAKE_ACP_SCRIPT` and `KIROCREW_DEV_FAKE_USAGE_FILE`, each an absolute path to a file | `_vendored.py` (the app's copy of the check). The `pod_up` description in `app.json` keeps the built-in's words, since an adopted host serves a tool only while it equals the built-in's copy |
 
 Test-only changes carried with them: kirodotdev/KiroCrew#31863 (synthetic credentials,
 read here from `kiro_crew.testing.synthetic_credentials`), kirodotdev/KiroCrew#33542 and
