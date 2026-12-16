@@ -30,8 +30,16 @@ from pathlib import Path
 
 import pytest
 
-from backend import gateway_hooks, pod_trust, repository, runtime, server, thread_pool, worktree_ops
-from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from backend import (
+    fleet_state,
+    gateway_hooks,
+    pod_trust,
+    repository,
+    runtime,
+    server,
+    thread_pool,
+    worktree_ops,
+)
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 CODE_DIRS = ("backend", "skills")
@@ -242,15 +250,18 @@ async def test_the_spawned_backend_starts_its_pool_and_stops_it_at_cleanup(monke
 
 
 @pytest.mark.asyncio
-async def test_a_call_runs_on_the_apps_pool(monkeypatch):
-    """One call site end to end: the tree kill runs on a ``dev-fleet_<n>`` thread."""
+async def test_a_call_runs_on_the_apps_pool(monkeypatch, tmp_path):
+    """One call site end to end: the disk walk runs on a ``dev-fleet_<n>`` thread."""
     names: list[str] = []
-    monkeypatch.setattr(
-        runtime, "_kill_tree_sync", lambda pid: names.append(threading.current_thread().name)
-    )
+
+    def _walk(path: str) -> int:
+        names.append(threading.current_thread().name)
+        return 0
+
+    monkeypatch.setattr(fleet_state, "_dir_size_bytes", _walk)
     monkeypatch.setattr(thread_pool, "_pool", None)
     try:
-        await asyncio.wait_for(runtime._kill_tree(UNALLOCATABLE_PID), _BOUND_SECS)
+        await asyncio.wait_for(fleet_state._walk_dir_bytes(str(tmp_path)), _BOUND_SECS)
     finally:
         thread_pool.stop_blocking_executor()
     assert len(names) == 1 and names[0].startswith("dev-fleet_"), names

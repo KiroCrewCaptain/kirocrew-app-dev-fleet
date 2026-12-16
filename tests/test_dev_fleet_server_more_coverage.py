@@ -9,9 +9,10 @@ fleet view reads from the pointer read.
 No real subprocess, no git, no gh, no network, no sleeps beyond a single 10 ms
 ``wait_for`` deadline, and no writes outside ``tmp_path``. Every spawn is
 intercepted at EACH chokepoint the product uses -- the SDK's git hook-name scan and
-``sandboxed_argv_async`` (which raise on a runner with no sandbox backend) and
-``create_subprocess_limited`` -- so nothing here depends on the host having a
-sandbox, a service manager, or POSIX process groups.
+``sandboxed_argv_async`` (which raise on a runner with no sandbox backend), the SDK's
+``spawn_limited`` and a ``_start_run`` start, and every stop at ``_stop_tree`` or below
+it -- so nothing here depends on the host having a sandbox, a service manager, or
+POSIX process groups.
 """
 from __future__ import annotations
 
@@ -23,8 +24,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from dev_fleet_sdk_starts import issued_plan
 
-from kiro_crew import platform_compat
 from backend import (
     fleet_state,
     http_api,
@@ -88,29 +89,52 @@ class _FakeProc:
 
 
 def _spawn_returns(monkeypatch, proc: _FakeProc) -> list[tuple]:
-    """Install a ``create_subprocess_limited`` double; return the call log."""
+    """Install a ``spawn_limited`` double; return the call log of each plan's argv."""
     calls: list[tuple] = []
 
-    async def _fake(*argv, **kwargs):
-        calls.append((argv, kwargs))
+    async def _fake(plan, **kwargs):
+        calls.append((tuple(plan[0]), kwargs))
         return proc
 
-    monkeypatch.setattr(runtime, "create_subprocess_limited", _fake)
+    monkeypatch.setattr(runtime, "spawn_limited", _fake)
     return calls
 
 
 def _spawn_raises(monkeypatch, exc: BaseException) -> None:
-    async def _fake(*argv, **kwargs):
+    async def _fake(plan, **kwargs):
         raise exc
 
-    monkeypatch.setattr(runtime, "create_subprocess_limited", _fake)
+    monkeypatch.setattr(runtime, "spawn_limited", _fake)
+
+
+def _start_returning(proc: _FakeProc):
+    """A ``_start_run`` start that hands back *proc*."""
+
+    async def _start():
+        return proc
+
+    return _start
+
+
+def _start_raising(exc: BaseException):
+    async def _start():
+        raise exc
+
+    return _start
+
+
+def _stops(monkeypatch) -> list:
+    """Record each ``_stop_tree`` call instead of signalling a fake pid."""
+    stopped: list = []
+    monkeypatch.setattr(runtime, "_stop_tree", AsyncMock(side_effect=stopped.append))
+    return stopped
 
 
 def _passthrough_sandbox(monkeypatch, cleanup: str | None = None) -> None:
     """Spawn-preparation double: identity argv, no OS isolation, and no hook names."""
 
     async def _prepare(argv, *, mode, env=None):
-        return list(argv), dict(env or {}), cleanup
+        return issued_plan(list(argv), dict(env or {}), cleanup)
 
     monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
     monkeypatch.setattr(runtime, "git_hook_disable_args", lambda *_a, **_kw: [])
@@ -207,23 +231,15 @@ async def test_run_cmd_timeout_kills_tree_and_reports(monkeypatch, tmp_path):
     _passthrough_sandbox(monkeypatch, cleanup=str(tmp_path / "never-written"))
     proc = _FakeProc(communicate_delay=5.0)
     _spawn_returns(monkeypatch, proc)
-    killed: list[int] = []
-    monkeypatch.setattr(runtime, "_kill_tree", AsyncMock(side_effect=killed.append))
-    # The shared reap helper also signals the tree; intercept it so a fake pid
-    # never reaches a real killpg on the host.
-    monkeypatch.setattr(platform_compat, "kill_process_tree_async", AsyncMock())
+    stopped = _stops(monkeypatch)
 
     rc, out, err = await runtime._run_cmd(["git", "status"], timeout=0)
 
     assert (rc, out, err) == (-1, "", "timeout (0s)")
-    assert killed == [proc.pid]
-    # The reap drains pipes via communicate() after kill(); a bare wait() on
-    # a killed child blocked writing into a full pipe would hang the caller
-    # forever. With timeout=0 the site's own communicate() is
-    # cancelled before it ever runs, so the single recorded call IS the reap.
-    # The missing cleanup file was tolerated. The group kill worked, so no
-    # pid-scoped kill() follows it (that would race asyncio's reap; Kiro Crew #45006).
-    assert (proc.kills, proc.communicates, proc.waits) == (0, 1, 0)
+    # Stopped once; the reap that drains the pipes is the SDK's (the stop's own tests
+    # are in test_dev_fleet_stop_tree.py). The missing cleanup file was tolerated.
+    assert stopped == [proc]
+    assert proc.kills == 0
 
 
 @pytest.mark.asyncio
@@ -241,22 +257,10 @@ async def test_run_cmd_success_removes_cleanup_file(monkeypatch, tmp_path):
     assert not launcher.exists()
 
 
-@pytest.mark.asyncio
-async def test_kill_tree_swallows_process_lookup_error(monkeypatch):
-    """A pid that vanished between enumeration and signalling is not an error."""
-    def _boom(pid: int) -> None:
-        raise ProcessLookupError(pid)
-
-    monkeypatch.setattr(runtime, "_kill_tree_sync", _boom)
-    assert await runtime._kill_tree(999999) is None
-
-
 # _start_run -- background streaming worker
 @pytest.mark.asyncio
 async def test_start_run_records_spawn_failure(monkeypatch):
-    _spawn_raises(monkeypatch, OSError("no fork"))
-
-    rid = await runtime._start_run("provision", ["kirocrew", "pod", "up"])
+    rid = await runtime._start_run("provision", _start_raising(OSError("no fork")))
     rec = await _drain_run(rid)
 
     assert rec["exit_code"] == -1
@@ -271,11 +275,9 @@ async def test_start_run_parses_step_markers_and_caps_output(monkeypatch, tmp_pa
     done.write_text("{}", encoding="utf-8", newline="\n")
     lines = [b"::step::2::npm ci\n", b"::step::nope::\n"]
     lines += [b"line %d\n" % i for i in range(510)]
-    _spawn_returns(monkeypatch, _FakeProc(lines=lines, rc=0))
-
     rid = await runtime._start_run(
         "build",
-        ["kirocrew", "pod", "provision"],
+        _start_returning(_FakeProc(lines=lines, rc=0)),
         cleanup_paths=[str(done), str(tmp_path / "absent")],
     )
     rec = await _drain_run(rid)
@@ -291,58 +293,53 @@ async def test_start_run_parses_step_markers_and_caps_output(monkeypatch, tmp_pa
 
 @pytest.mark.asyncio
 async def test_start_run_deadline_marks_timeout(monkeypatch):
-    """A run past _RUN_DEADLINE_S is killed and recorded as timeout, not done."""
+    """A run past _RUN_DEADLINE_S is stopped and recorded as timeout, not done."""
     monkeypatch.setattr(runtime, "_RUN_DEADLINE_S", -1)
     proc = _FakeProc(lines=[b"never read\n"], rc=0)
-    _spawn_returns(monkeypatch, proc)
-    killed: list[int] = []
-    monkeypatch.setattr(runtime, "_kill_tree", AsyncMock(side_effect=killed.append))
+    stopped = _stops(monkeypatch)
 
-    rid = await runtime._start_run("sync", ["kirocrew", "sync"])
+    rid = await runtime._start_run("sync", _start_returning(proc))
     rec = await _drain_run(rid)
 
     assert rec["status"] == "timeout"
     assert rec["exit_code"] == -1
     assert rec["output"] == ["[timeout] process killed after -1s deadline"]
-    assert killed == [proc.pid]
+    assert stopped == [proc]
 
 
 @pytest.mark.asyncio
 async def test_start_run_stream_error_reaps_live_child(monkeypatch):
     """A readline() blowup still reaps the subprocess before recording."""
     proc = _FakeProc(readline_error=ValueError("line too long"))
-    _spawn_returns(monkeypatch, proc)
-    killed: list[int] = []
-    monkeypatch.setattr(runtime, "_kill_tree", AsyncMock(side_effect=killed.append))
-    # The shared reap helper also signals the tree; intercept it so the fake
-    # pid never reaches a real killpg on the host.
-    monkeypatch.setattr(platform_compat, "kill_process_tree_async", AsyncMock())
+    stopped = _stops(monkeypatch)
 
-    rid = await runtime._start_run("sync", ["kirocrew", "sync"])
+    rid = await runtime._start_run("sync", _start_returning(proc))
     rec = await _drain_run(rid)
 
     assert rec["status"] == "done"
     assert rec["exit_code"] == -1
     assert rec["output"] == ["[error] line too long"]
-    assert killed == [proc.pid]
-    # The group kill worked, so no pid-scoped kill() follows it (Kiro Crew #45006).
+    assert stopped == [proc]
     assert proc.kills == 0
 
 
 @pytest.mark.asyncio
 async def test_start_run_stream_error_tolerates_already_reaped_child(monkeypatch):
-    """kill() raising ProcessLookupError must not mask the original error."""
+    """A SIGTERM that finds the group gone must not mask the original error."""
     proc = _FakeProc(readline_error=ValueError("boom"), kill_error=ProcessLookupError(4321))
-    _spawn_returns(monkeypatch, proc)
-    monkeypatch.setattr(runtime, "_kill_tree", AsyncMock())
-    # The shared reap helper also signals the tree; intercept it so the fake
-    # pid never reaches a real killpg on the host.
-    monkeypatch.setattr(platform_compat, "kill_process_tree_async", AsyncMock())
+    # The real _stop_tree: its SIGTERM finds no group, and the SDK's reap (a double
+    # here, so the fake pid reaches no real kill) suppresses its own errors.
+    monkeypatch.setattr(
+        runtime.os, "killpg", MagicMock(side_effect=ProcessLookupError), raising=False
+    )
+    reap = AsyncMock()
+    monkeypatch.setattr(runtime, "kill_and_reap", reap)
 
-    rid = await runtime._start_run("sync", ["kirocrew", "sync"])
+    rid = await runtime._start_run("sync", _start_returning(proc))
     rec = await _drain_run(rid)
 
     assert rec["output"] == ["[error] boom"]
+    reap.assert_awaited_once_with(proc, tree=True)
 
 
 # PR query layer (gh / git through _run_cmd)
@@ -756,44 +753,6 @@ def _body_request(raw: bytes) -> MagicMock:
     request.content_length = len(raw)
     request.can_read_body = True
     return request
-
-
-def test_kill_tree_sync_kills_descendants_first(monkeypatch):
-    """Descendants are enumerated before the group kill erases their PPIDs."""
-    order: list[str] = []
-    monkeypatch.setattr(
-        platform_compat,
-        "process_descendants",
-        lambda pid: (order.append(f"enum:{pid}"), [11, 12])[1],
-    )
-
-    def _kill(pid: int) -> None:
-        order.append(f"kill:{pid}")
-        if pid == 11:
-            raise ProcessLookupError(pid)
-
-    monkeypatch.setattr(platform_compat, "kill_process_tree", _kill)
-
-    runtime._kill_tree_sync(7)
-
-    assert order == ["enum:7", "kill:7", "kill:11", "kill:12"]
-
-
-def test_kill_tree_sync_tolerates_primary_kill_failure(monkeypatch):
-    """A group kill that fails still lets the descendant sweep run."""
-    killed: list[int] = []
-    monkeypatch.setattr(platform_compat, "process_descendants", lambda pid: [21])
-
-    def _kill(pid: int) -> None:
-        killed.append(pid)
-        if pid == 9:
-            raise OSError("EPERM")
-
-    monkeypatch.setattr(platform_compat, "kill_process_tree", _kill)
-
-    runtime._kill_tree_sync(9)
-
-    assert killed == [9, 21]
 
 
 # pod config + request-body validation

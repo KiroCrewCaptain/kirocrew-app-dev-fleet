@@ -162,15 +162,18 @@ async def dev_fleet_cleanup(app: web.Application) -> None:
     async with runtime._SHUTDOWN_ADMISSION_LOCK:
         runtime._SHUTDOWN_IN_PROGRESS = True
         active_snapshot = list(runtime._ACTIVE_RUNS.items())
-    # Kill active sync/provision subprocess trees first, then cancel workers —
-    # otherwise a gateway restart leaves pip/npm mutating shared checkouts.
-    for rid, (task, proc) in active_snapshot:
-        if proc is not None and proc.returncode is None:
-            await runtime._kill_tree(proc.pid)
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
+    # Stop active sync/provision subprocess trees first, then cancel workers:
+    # otherwise a gateway restart leaves pip/npm mutating shared checkouts. The stops
+    # run together, so the SIGTERM grace is paid once, not once per run.
+    await asyncio.gather(
+        *(
+            runtime._stop_tree(proc)
+            for _rid, (_task, proc) in active_snapshot
+            if proc is not None and proc.returncode is None
+        ),
+        return_exceptions=True,
+    )
+    for rid, (task, _proc) in active_snapshot:
         if not task.done():
             task.cancel()
             try:
@@ -200,8 +203,8 @@ async def dev_fleet_cleanup(app: web.Application) -> None:
     worktree_ops._warm_task = None
     worktree_ops._reaper_task = None
     worktree_ops._prune_task = None
-    # Last: the tree kills above run on the pool. A call still on it finishes; the
-    # loop does not wait for one here.
+    # Last: the app's own pool. A call still on it finishes; the loop does not wait
+    # for one here.
     thread_pool.stop_blocking_executor()
 
 

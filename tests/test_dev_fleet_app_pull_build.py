@@ -358,11 +358,10 @@ async def test_only_the_sync_kind_can_be_stamped_with_a_diagnosis(monkeypatch):
                 self.returncode = npm_preflight.EXIT_AUTH
                 return npm_preflight.EXIT_AUTH
 
-        async def fake_exec(*a, **k):
+        async def fake_start():
             return FakeProc()
 
-        monkeypatch.setattr(runtime_mod.asyncio, "create_subprocess_exec", fake_exec)
-        rid = await mod._start_run(kind, ["true"], env={})
+        rid = await mod._start_run(kind, fake_start)
         for _ in range(80):
             # flake-ok: pre-existing bounded 50 ms poll of the run status, moved verbatim; on expiry the test reads the record as it stands and its assertions fail
             await runtime_mod.asyncio.sleep(0.05)

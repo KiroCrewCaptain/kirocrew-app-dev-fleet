@@ -830,7 +830,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from .worktree_ops_sync import (  # noqa: F401
         _SYNC_RID,
-        _SYNC_RUNNER_BOOTSTRAP,
         _frontend_build_steps,
         _prune_dead_sync_base_refs,
         _remove_staged,

@@ -20,6 +20,7 @@ from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _POSIX_ONLY, _pass_hook_scan_through
+from dev_fleet_sdk_starts import issuing_prepare, run_start
 
 import backend.server as mod
 from kiro_crew import platform_compat
@@ -209,7 +210,7 @@ async def test_run_record_includes_started():
     import backend.server as mod
 
     before = time.time()
-    rid = await mod._start_run("test-label", ["true"])
+    rid = await mod._start_run("test-label", run_start(["true"]))
     async with mod._RUNS_LOCK:
         rec = dict(mod._RUNS[rid])
     assert rec["started"] >= before - 1
@@ -627,7 +628,7 @@ async def test_completed_runs_are_evicted_beyond_cap():
             "started": 999.0,
         }
     try:
-        rid = await mod._start_run("evict-test", ["true"])
+        rid = await mod._start_run("evict-test", run_start(["true"]))
         async with mod._RUNS_LOCK:
             completed = [k for k, v in mod._RUNS.items() if v["status"] != "running"]
             assert len(completed) <= mod._RUNS_MAX_COMPLETED
@@ -818,20 +819,23 @@ async def test_run_cmd_cancel_with_reaped_child_propagates_cancellation(monkeypa
         async def wait(self):
             return 0
 
-    async def fake_spawn(*args, **kwargs):
+    async def fake_spawn(plan, **kwargs):
         return FakeProc()
 
-    async def fake_prepare(cmd, *, mode, env=None):
-        return cmd, env, None
+    reaped: list[bool] = []
 
-    monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", fake_prepare)
-    monkeypatch.setattr(runtime_mod, "create_subprocess_limited", fake_spawn)
-    monkeypatch.setattr(runtime_mod, "_kill_tree", AsyncMock())
-    # The shared reap helper also signals the tree; intercept it so the fake
-    # pid never reaches a real killpg, and shrink its bound so the reap of a
-    # still-blocking communicate() cannot stall this test.
-    monkeypatch.setattr(platform_compat, "kill_process_tree_async", AsyncMock())
-    monkeypatch.setattr(platform_compat, "REAP_TIMEOUT_SECS", 0.01)
+    async def fake_kill_and_reap(proc, *, tree=False):
+        # The SDK's reap suppresses every error of its own; this fake stands in for
+        # it so the fake pid never reaches a real kill.
+        reaped.append(tree)
+
+    monkeypatch.setattr(runtime_mod, "sandboxed_argv_async", issuing_prepare())
+    monkeypatch.setattr(runtime_mod, "spawn_limited", fake_spawn)
+    # The child is already reaped, so its group is gone: the SIGTERM finds nothing.
+    monkeypatch.setattr(
+        runtime_mod.os, "killpg", MagicMock(side_effect=ProcessLookupError), raising=False
+    )
+    monkeypatch.setattr(runtime_mod, "kill_and_reap", fake_kill_and_reap)
 
     task = asyncio.ensure_future(mod._run_cmd(["/bin/true"]))
     try:
@@ -843,6 +847,7 @@ async def test_run_cmd_cancel_with_reaped_child_propagates_cancellation(monkeypa
         assert not pending, "_run_cmd did not finish after cancel"
         with pytest.raises(asyncio.CancelledError):
             task.result()
+        assert reaped == [True]
     finally:
         release.set()
 
@@ -852,10 +857,10 @@ async def test_run_cmd_cancel_with_reaped_child_propagates_cancellation(monkeypa
 async def test_start_run_readline_overrun_kills_process_tree(monkeypatch):
     """When the output stream loop raises (e.g. a single line exceeding the
     64 KiB asyncio stream limit), the still-running subprocess tree is
-    killed instead of being orphaned past its run record."""
+    stopped instead of being orphaned past its run record."""
     import backend.server as mod
 
-    killed: list[int] = []
+    stopped: list[object] = []
 
     class FakeStdout:
         async def readline(self):
@@ -865,50 +870,22 @@ async def test_start_run_readline_overrun_kills_process_tree(monkeypatch):
         pid = 424242
         returncode: int | None = None
         stdout = FakeStdout()
-        wait_calls = 0
-        communicate_calls = 0
 
-        def kill(self):
-            FakeProc.returncode = -9
+    async def fake_stop_tree(proc):
+        # The stop itself (SIGTERM, grace, the SDK's kill and reap) is covered in
+        # test_dev_fleet_stop_tree.py; here only that the run asks for it once.
+        stopped.append(proc)
+        proc.returncode = -9
 
-        async def communicate(self):
-            FakeProc.communicate_calls += 1
-            FakeProc.returncode = FakeProc.returncode or -9
-            return b"", b""
-
-        async def wait(self):
-            FakeProc.wait_calls += 1
-            FakeProc.returncode = FakeProc.returncode or -9
-            return FakeProc.returncode
-
-    async def fake_exec(*a, **kw):
-        return FakeProc()
-
-    async def fake_kill_tree(pid):
-        killed.append(pid)
-
-    monkeypatch.setattr(runtime_mod.asyncio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(runtime_mod, "_kill_tree", fake_kill_tree)
-    # The shared reap helper also signals the tree; intercept it so the fake
-    # pid never reaches a real killpg on the host.
-    monkeypatch.setattr(platform_compat, "kill_process_tree_async", AsyncMock())
-    FakeProc.returncode = None
-
-    # Absolute: the spawn shim execs without a PATH search, so only a bare name
-    # would be resolved (and rejected) before fake_exec is ever reached. The
-    # command itself is irrelevant to this test.
-    rid = await mod._start_run("overrun-test", ["/usr/bin/whatever"])
+    monkeypatch.setattr(runtime_mod, "_stop_tree", fake_stop_tree)
+    proc = FakeProc()
+    rid = await mod._start_run("overrun-test", AsyncMock(return_value=proc))
     await _run_settled(rid)
     async with mod._RUNS_LOCK:
         rec = dict(mod._RUNS[rid])
     assert rec["status"] == "done" and rec["exit_code"] == -1
     assert any("chunk is longer than limit" in line for line in rec["output"])
-    assert killed == [424242]  # tree reaped exactly once
-    assert FakeProc.returncode is not None  # proc.kill() ran
-    # The reap drains pipes via communicate(), never a bare wait() that a
-    # full pipe could hang.
-    assert FakeProc.communicate_calls == 1
-    assert FakeProc.wait_calls == 0
+    assert stopped == [proc]  # tree stopped exactly once
 
 
 # --- Codex R35 regressions ---

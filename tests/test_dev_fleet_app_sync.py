@@ -7,6 +7,8 @@ fleet payload's build-pending, run-pointer and provision-run fields.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import os
 import time
@@ -26,6 +28,7 @@ from backend import fleet_state as fleet_state_mod
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
 from backend import worktree_ops as worktree_ops_mod
+from backend import worktree_ops_sync as worktree_ops_sync_mod
 from kiro_crew.testing.wait import async_wait_until
 
 # Removal and the fleet payload run in the backend: their pointer reads go to Kiro
@@ -68,10 +71,21 @@ async def test_sync_script_emits_step_markers(monkeypatch):
     # temporary directories (no test side effects).
     _cleanup_sync_tempdirs(mock_start)
     assert result["ok"] is True
-    cmd_args = mock_start.call_args[0]
-    runner_cmd = cmd_args[1]
-    assert runner_cmd[0].endswith("python") or "python" in runner_cmd[0]
-    assert any(str(a).endswith("sync_runner.py") for a in runner_cmd)
+    start = mock_start.call_args[0][1]
+    # The backend SDK starts this interpreter on the staged runner snapshot, by path,
+    # pinned to the bytes captured at import, under the build profile, in a group of
+    # its own.
+    assert start.func is worktree_ops_sync_mod.spawn_python
+    assert str(start.args[0]).endswith("sync_runner.py")
+    assert start.keywords["sha256"] == hashlib.sha256(runtime_mod._SYNC_RUNNER_SOURCE).hexdigest()
+    assert isinstance(start.keywords["env"], dict)
+    assert {k: v for k, v in start.keywords.items() if k not in ("sha256", "env")} == {
+        "profile": "build",
+        "stdin": None,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.STDOUT,
+        "start_new_session": True,
+    }
     src = Path(sync_runner.__file__).read_text(encoding="utf-8")
     assert "::step::" in src
     repository_mod._UPSTREAM_REMOTE = None

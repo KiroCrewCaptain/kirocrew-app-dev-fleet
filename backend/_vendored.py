@@ -23,6 +23,7 @@ from pathlib import Path
 __all__ = [
     "ENV_OVERRIDE_KEYS",
     "ENV_OVERRIDE_MAX_LEN",
+    "FAKE_FILE_KEYS",
     "GRANTS_LEAF",
     "KIRO_BIN_KEY",
     "POD_ENV_DIR_ENV",
@@ -151,8 +152,13 @@ def env_key_allowed(key: str, allowed: frozenset[str] | tuple[str, ...]) -> bool
 #: The agent binary a pod's gateway spawns, the test seam for an agent that fails.
 KIRO_BIN_KEY = "KIROCREW_KIRO_BIN"
 
+#: Data files for test doubles: the fake ACP backend's reply script
+#: (``kiro_crew.testing.fake_acp_backend.SCRIPT_ENV``) and the fake usage answer
+#: (``kiro_crew.usage_limit_dev_fakes.ENV_FAKE_USAGE_FILE``).
+FAKE_FILE_KEYS: tuple[str, ...] = ("KIROCREW_FAKE_ACP_SCRIPT", "KIROCREW_DEV_FAKE_USAGE_FILE")
+
 #: Every key ``pod up --env`` accepts. Each names a path to a test double, never a secret.
-ENV_OVERRIDE_KEYS: tuple[str, ...] = (KIRO_BIN_KEY,)
+ENV_OVERRIDE_KEYS: tuple[str, ...] = (KIRO_BIN_KEY, *FAKE_FILE_KEYS)
 
 #: Bound on one value, so an unbounded string never reaches argv or the env file.
 ENV_OVERRIDE_MAX_LEN = 1024
@@ -182,7 +188,8 @@ def _checked_override(key: str, value: str) -> str:
 
     An empty value means "no override". A non-empty ``KIROCREW_KIRO_BIN`` must be an
     absolute path to a non-empty executable file, or the pod would boot the real
-    ``kiro-cli`` while it looks overridden.
+    ``kiro-cli`` while it looks overridden. A non-empty :data:`FAKE_FILE_KEYS` value must
+    be an absolute path to a file.
     """
     if len(value) > ENV_OVERRIDE_MAX_LEN:
         raise EnvOverrideError(
@@ -204,6 +211,11 @@ def _checked_override(key: str, value: str) -> str:
             raise EnvOverrideError(f"--env {key}: {value!r} cannot be read ({exc})") from exc
         if empty:
             raise EnvOverrideError(f"--env {key}: {value!r} is an empty file")
+        return path
+    if key in FAKE_FILE_KEYS:
+        path = os.path.expanduser(value)
+        if not os.path.isabs(path) or not os.path.isfile(path):
+            raise EnvOverrideError(f"--env {key}: {value!r} is not an absolute path to a file")
         return path
     return value
 

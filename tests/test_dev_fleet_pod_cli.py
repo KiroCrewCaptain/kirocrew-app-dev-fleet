@@ -337,6 +337,11 @@ async def test_a_backend_the_cli_could_not_ask_is_a_refusal_not_absent(cli):
     assert (str(caught.value), caught.value.refused) == (refusal, True)
 
 
+def _unbuilt(*_args: object, **_kwargs: object) -> bool:
+    """The fleet's build read, answering "not built" with nothing read."""
+    return False
+
+
 @pytest.mark.asyncio
 async def test_a_fleet_refresh_runs_one_pod_ls_and_never_pod_status(cli, monkeypatch):
     """NOTE-2: a refresh asks the CLI once, whatever the number of worktrees and pods.
@@ -355,7 +360,11 @@ async def test_a_fleet_refresh_runs_one_pod_ls_and_never_pod_status(cli, monkeyp
     ]
 
     fleet = await _fleet_with(
-        worktrees, _POD_AVAILABLE=True, _POD_IMPORTED=False, listing=pod_cli.listing
+        worktrees,
+        _POD_AVAILABLE=True,
+        checkout_has_venv=_unbuilt,
+        checkout_has_dist=_unbuilt,
+        listing=pod_cli.listing,
     )
 
     assert cli.verbs == [["ls", "--json", "--orphans", "--usage"]]
@@ -385,7 +394,8 @@ async def test_a_fleet_refresh_the_cli_cannot_answer_shows_no_pod_state(cli):
     fleet = await _fleet_with(
         [{"path": "/repo-wt-a", "branch": "b", "is_main": False}],
         _POD_AVAILABLE=True,
-        _POD_IMPORTED=False,
+        checkout_has_venv=_unbuilt,
+        checkout_has_dist=_unbuilt,
         listing=pod_cli.listing,
     )
 

@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from . import git_facts, live, pod_cli, repository, runtime
-from ._host import is_link_or_junction, running_package_dir
+from ._host import (
+    checkout_has_dist,
+    checkout_has_venv,
+    is_link_or_junction,
+    running_package_dir,
+)
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
 
@@ -1302,9 +1307,10 @@ async def _build_fleet() -> dict:
         has_venv = False
         has_dist = False
         # Build state is a filesystem probe gated by the artifact's provenance
-        # (see ``prov.has_venv`` / ``prov.has_dist``) and is therefore knowable
-        # on EVERY platform — report it even where pods cannot run, so the
-        # Fleet view still tells the truth about which worktrees are built.
+        # (the backend SDK's ``checkout_has_venv`` / ``checkout_has_dist``,
+        # the checks ``pod up`` makes) and is therefore knowable on EVERY platform:
+        # report it even where pods cannot run, so the Fleet view still tells the
+        # truth about which worktrees are built.
         # That includes the MAIN checkout: during a cutover the panel is
         # exactly the surface a human checks, and reporting main as
         # unprovisioned reads as "the cutover failed". Main's venv is rebuilt
@@ -1312,19 +1318,19 @@ async def _build_fleet() -> dict:
         # gets the presence-only venv probe (``require_stamp=False``); every
         # other worktree keeps the stamp requirement. The ``not is_main``
         # restriction on pods belongs to the POD-state check below. The pod CLI
-        # names build state only in `pod status`, one process per worktree, which
-        # a refresh must not run, so this read stays on the pod runtime.
-        if runtime._POD_IMPORTED:
-            try:
-                has_venv = await loop.run_in_executor(
-                    blocking_executor(),
-                    functools.partial(runtime.prov.has_venv, Path(path), require_stamp=not is_main),
-                )
-                has_dist = await loop.run_in_executor(
-                    blocking_executor(), runtime.prov.has_dist, Path(path)
-                )
-            except Exception:  # noqa: BLE001
-                pass
+        # reports build state only for a pod's pinned checkout (`pod status`, the
+        # `provisioned` of `pod ls --json`), and this row needs it for every
+        # worktree, so the read is the SDK's, in this process and off the loop.
+        try:
+            has_venv = await loop.run_in_executor(
+                blocking_executor(),
+                functools.partial(checkout_has_venv, Path(path), require_stamp=not is_main),
+            )
+            has_dist = await loop.run_in_executor(
+                blocking_executor(), checkout_has_dist, Path(path)
+            )
+        except Exception:  # noqa: BLE001
+            pass
         # Pod state, by contrast, only exists where pods can run.
         if not is_main and name in active_pods:
             running = True

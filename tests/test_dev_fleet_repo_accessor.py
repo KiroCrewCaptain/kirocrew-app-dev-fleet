@@ -30,6 +30,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from dev_fleet_sdk_starts import issued_plan
 
 from backend import (
     fleet_state,
@@ -894,7 +895,7 @@ async def test_run_cmd_puts_the_neutralizers_in_the_child_env(
 
     async def _prepare(cmd, *, mode, env=None):
         seen.update(env or {})
-        return list(cmd), dict(env or {}), None
+        return issued_plan(list(cmd), dict(env or {}))
 
     monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
     monkeypatch.setattr(runtime, "_trusted_bin", lambda _name: "/usr/bin/git")
@@ -911,7 +912,7 @@ async def test_run_cmd_puts_the_neutralizers_in_the_child_env(
     async def _no_child(*_a, **_kw):
         raise AssertionError("the env is read before the child spawns")
 
-    monkeypatch.setattr(runtime.asyncio, "create_subprocess_exec", _no_child)
+    monkeypatch.setattr(runtime, "spawn_limited", _no_child)
     with pytest.raises(AssertionError):
         await runtime._run_cmd(["git", "-C", "/somewhere/other-project", "status"])
 
@@ -984,17 +985,17 @@ async def test_an_unknown_exit_status_is_reported_as_a_failure(
             return b"out", b""
 
     async def _prepare(cmd, *, mode, env=None):
-        return list(cmd), dict(env or {}), None
+        return issued_plan(list(cmd), dict(env or {}))
 
     monkeypatch.setattr(runtime, "sandboxed_argv_async", _prepare)
     monkeypatch.setattr(runtime, "_trusted_bin", lambda _name: "/usr/bin/git")
     monkeypatch.setattr(runtime, "git_hook_disable_args", lambda *_a, **_kw: [])
     monkeypatch.setattr(runtime, "_GIT_TRUSTED_HELPERS", {})
 
-    async def _spawn(*_a, **_kw):
+    async def _spawn(_plan, **_kw):
         return _Proc()
 
-    monkeypatch.setattr(runtime.asyncio, "create_subprocess_exec", _spawn)
+    monkeypatch.setattr(runtime, "spawn_limited", _spawn)
 
     rc, stdout, _stderr = await runtime._run_cmd(["git", "-C", "/r", "status"])
     assert rc == -1, "an unreaped child must not be reported as success"

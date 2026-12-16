@@ -179,7 +179,7 @@ def test_the_hook_scans_take_the_git_keyword():
     """``git=`` (level 70) is the keyword both scans pass, the git the real call runs."""
     from kiro_crew.apps import backend_sdk
 
-    assert set(_host.SDK_KEYWORD_LEVELS) == {"git", "refresh"}
+    assert set(_host.SDK_KEYWORD_LEVELS) == {"git", "refresh", "tree"}
     for name in ("git_hook_disable_args", "git_hook_disable_args_async"):
         param = inspect.signature(getattr(backend_sdk, name)).parameters["git"]
         assert param.kind is inspect.Parameter.KEYWORD_ONLY, name
@@ -193,6 +193,16 @@ def test_the_node_search_takes_the_refresh_keyword():
     param = inspect.signature(backend_sdk.node_bin_dirs).parameters["refresh"]
     assert param.kind is inspect.Parameter.KEYWORD_ONLY
     assert "refresh" not in backend_sdk._KEYWORD_LEVELS
+
+
+def test_the_stop_takes_the_tree_keyword():
+    """``tree=`` (level 75) is the keyword every stop passes to ``kill_and_reap``. The
+    SDK's own table leaves it out, as it does ``git``, so it is stated here."""
+    from kiro_crew.apps import backend_sdk
+
+    param = inspect.signature(backend_sdk.kill_and_reap).parameters["tree"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert "tree" not in backend_sdk._KEYWORD_LEVELS
 
 
 def test_the_install_reads_are_the_sdks():
@@ -829,6 +839,61 @@ def test_the_pod_sync_and_command_spawns_are_prepared_by_the_sdk():
         assert module.sandboxed_argv_async is backend_sdk.sandboxed_argv_async
         for private in ("sandboxed_spawn_argv", "shielded_prepare_off_loop"):
             assert not hasattr(module, private), (module.__name__, private)
+
+
+#: The private modules the backend started and stopped its children through before the
+#: backend SDK published ``spawn_limited`` (level 75) and ``spawn_python`` (level 87).
+_PRIVATE_SPAWN_MODULES = ("kiro_crew.sandbox", "kiro_crew.platform_compat")
+
+
+def test_the_spawns_and_the_stop_are_the_sdks():
+    """Every child starts through the backend SDK and stops through its ``kill_and_reap``.
+
+    ``_run_cmd`` and a provision run start the issued plan with ``spawn_limited``, the
+    sync starts its runner with ``spawn_python``, and no backend module imports the
+    sandbox or ``platform_compat`` module the built-in started and killed them with.
+    """
+    from kiro_crew.apps import backend_sdk
+
+    from backend import runtime, worktree_ops_pods, worktree_ops_sync
+
+    assert runtime.spawn_limited is backend_sdk.spawn_limited
+    assert worktree_ops_pods.spawn_limited is backend_sdk.spawn_limited
+    assert worktree_ops_sync.spawn_python is backend_sdk.spawn_python
+    assert runtime.kill_and_reap is backend_sdk.kill_and_reap
+    for module in (runtime, worktree_ops_pods, worktree_ops_sync):
+        for private in (
+            "create_subprocess_limited",
+            "RLIMIT_PROFILE_BUILD",
+            "platform_compat",
+            "_kill_tree",
+            "_kill_tree_sync",
+            "_SYNC_RUNNER_BOOTSTRAP",
+        ):
+            assert not hasattr(module, private), (module.__name__, private)
+    for path in sorted(BACKEND.glob("*.py")):
+        for node in ast.walk(_tree(path)):
+            for module in _imported_modules(node):
+                assert not any(
+                    module == banned or module.startswith(banned + ".")
+                    for banned in _PRIVATE_SPAWN_MODULES
+                ), (module, path.name)
+
+
+def test_the_build_state_is_the_sdks():
+    """The fleet view's build read is the backend SDK's two checkout checks (level 100).
+
+    They are ``pod up``'s own checks, read for any checkout, so the backend holds no
+    ``kiro_crew.pod.provision`` handle and no flag for whether it imported one.
+    """
+    from kiro_crew.apps import backend_sdk
+
+    from backend import fleet_state, runtime
+
+    assert fleet_state.checkout_has_venv is backend_sdk.checkout_has_venv
+    assert fleet_state.checkout_has_dist is backend_sdk.checkout_has_dist
+    for private in ("prov", "_POD_IMPORTED"):
+        assert not hasattr(runtime, private), private
 
 
 def test_the_git_hook_scans_are_the_sdks():

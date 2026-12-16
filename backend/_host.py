@@ -42,11 +42,16 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: The App Kit seam level that publishes every name in :data:`SDK_NAMES`, every
 #: keyword in :data:`SDK_KEYWORD_LEVELS`, every pod CLI form in :data:`CLI_LEVELS`,
 #: every route field in :data:`ROUTE_LEVELS` and every context seam in
-#: :data:`SEAM_LEVELS`. The newest is ``ctx.pods`` (79), the gateway's reads of a
-#: pinned pod and the owner's sign-in mint; below it the ``service`` object of
-#: ``GET /api/gateway/live-target`` (78), the route's strict git runner
-#: ``run_git_isolated`` (77), ``pod down --json --expect-checkout
-#: --expect-missing`` and ``pod ls --json --usage`` (76), ``pod ls --json --orphans`` and
+#: :data:`SEAM_LEVELS`. The newest are ``checkout_has_venv`` and
+#: ``checkout_has_dist`` (100), the build checks ``pod up`` makes, read for any
+#: checkout; below them ``spawn_python`` (87), the start of this interpreter on a file
+#: pinned by its sha256, which runs the sync runner; ``ctx.pods`` (79), the gateway's
+#: reads of a pinned pod and the owner's sign-in mint;
+#: the ``service`` object of ``GET /api/gateway/live-target`` (78), the route's strict
+#: git runner ``run_git_isolated`` (77), ``pod down --json --expect-checkout
+#: --expect-missing`` and ``pod ls --json --usage`` (76), ``spawn_limited`` and the
+#: ``tree=`` keyword of ``kill_and_reap`` (75), the start of an issued plan under a
+#: resource profile and the stop of its whole tree, ``pod ls --json --orphans`` and
 #: ``pod up --checkout`` (73), the install's own package folder and frontend build argv
 #: (``running_package_dir``, ``frontend_build_argv``) and the ``refresh=`` keyword of
 #: ``node_bin_dirs`` (72), the ``git=`` keyword of the git hook-name scans (70), the
@@ -60,13 +65,13 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: tier lookups (22), the no-reparse open (21), the fixed-folder git and system tool
 #: lookups (``trusted_git_bin``, ``trusted_system_bin``, 18), the git hook-name scans
 #: and their refusal (17), and the rest of the SDK, the sandbox preparation among it (7).
-REQUIRED_SDK_LEVEL = 79
+REQUIRED_SDK_LEVEL = 100
 
 #: Keywords this app passes that the SDK published after the name they belong to, with
 #: the level of each. The SDK's own ``_KEYWORD_LEVELS`` leaves out ``git`` (every tree
-#: that runs git names the word) and ``refresh`` (nearly every tree names it), so they
-#: are stated here.
-SDK_KEYWORD_LEVELS: dict[str, int] = {"git": 70, "refresh": 72}
+#: that runs git names the word), ``refresh`` and ``tree`` (nearly every tree names
+#: them), so they are stated here.
+SDK_KEYWORD_LEVELS: dict[str, int] = {"git": 70, "refresh": 72, "tree": 75}
 
 #: The ``kirocrew pod`` forms this app runs that an App Kit level published, with the
 #: level of each. A gateway older than that answers argparse's exit 2, so the level is
@@ -99,6 +104,8 @@ SDK_NAMES: tuple[str, ...] = (
     "audit_log",
     "blocking_pool",
     "checkout_filter_reason",
+    "checkout_has_dist",
+    "checkout_has_venv",
     "configured_sandbox_mode",
     "dep_sync_module_path",
     "edition_configured",
@@ -123,6 +130,8 @@ SDK_NAMES: tuple[str, ...] = (
     "running_package_dir",
     "sandboxed_argv_async",
     "scrub_outbound",
+    "spawn_limited",
+    "spawn_python",
     "stricter_sandbox_mode",
     "trusted_git_bin",
     "trusted_system_bin",
