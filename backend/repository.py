@@ -1376,7 +1376,13 @@ async def _git(git_dir: str, *args: str, timeout: int = 6, mode: str = "standard
     rc, stdout, _ = await runtime._run_cmd(
         ["git", "-C", git_dir, *args], timeout=timeout, mode=mode
     )
-    return stdout.strip() if rc == 0 else None
+    if rc != 0:
+        return None
+    if "-z" in args:
+        # A -z read is a list of names that may start or end with whitespace, so
+        # only the final record's terminator is dropped.
+        return stdout.removesuffix("\0") if stdout.endswith("\0") else stdout.removesuffix("\n")
+    return stdout.strip()
 
 
 async def _git_info(path: str) -> dict:
@@ -1621,9 +1627,9 @@ async def _dirty_split(path: str) -> tuple[bool | None, list[str]]:
     a plain non-empty test suffices; ``ls-files --others`` prints bare paths
     with no status columns to misparse.
 
-    The untracked half deliberately bypasses the shared ``_git`` helper, which
-    strips its output and would corrupt a first or last filename carrying
-    leading or trailing whitespace. These paths are not merely displayed — they
+    The untracked half reads ``_run_cmd`` directly and keeps every byte, so a
+    first or last filename carrying leading or trailing whitespace survives.
+    These paths are not merely displayed — they
     become the ``git clean`` pathspec deciding which files a discard destroys —
     so they must survive byte-exact. A corrupted path would simply fail to
     match and abort the removal, which is safe but is a refusal nobody earned.

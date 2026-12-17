@@ -217,6 +217,61 @@ async def test_worktree_detail_design_docs_keep_names_git_would_quote(tmp_path):
     assert result["name"] == "feat-x"
 
 
+async def _run_real_git(cmd, **kw):
+    """``runtime._run_cmd`` for git: the real command, its output untouched. Any
+    other command is the ``du -sm`` the detail view sizes the checkout with."""
+    if cmd[0] != "git":
+        return 0, "50\t.\n", ""
+    done = subprocess.run(cmd, capture_output=True, env=_GIT_ENV)
+    return done.returncode, done.stdout.decode(errors="replace"), done.stderr.decode()
+
+
+@pytest.mark.asyncio
+async def test_git_z_read_keeps_a_leading_space_on_the_first_name(tmp_path):
+    """A -z read through the shared helper keeps every name byte-exact, so a first
+    changed path that starts with a space keeps it. Only the record terminator goes.
+    A read without -z is still trimmed both ends."""
+    _branch_adding(tmp_path, [" lead.md", "docs/plain.md"])
+
+    with patch.object(runtime_mod, "_run_cmd", side_effect=_run_real_git):
+        names = await repository_mod._git(
+            str(tmp_path), "diff", "--name-only", "-z", "refs/remotes/origin/main...HEAD"
+        )
+        head = await repository_mod._git(str(tmp_path), "rev-parse", "HEAD")
+
+    assert names is not None and names.split("\0") == [" lead.md", "docs/plain.md"]
+    assert head is not None and len(head) == 40 and head == head.strip()
+
+
+@pytest.mark.asyncio
+async def test_worktree_detail_lists_a_design_doc_whose_name_starts_with_a_space(tmp_path):
+    """The detail view's design-docs list reads real git through the real helper, so a
+    first changed path that starts with a space is listed as named."""
+    _branch_adding(tmp_path, [" design.md", "src/main.py"])
+
+    with (
+        patch.object(
+            repository_mod,
+            "_find_worktree",
+            new_callable=AsyncMock,
+            return_value=({"path": str(tmp_path), "branch": "feat-x", "is_main": False}, None),
+        ),
+        patch.object(
+            fleet_state_mod, "_pr_status_cached", new_callable=AsyncMock, return_value=None
+        ),
+        patch.object(repository_mod, "_own_commits_count", new_callable=AsyncMock, return_value=1),
+        patch.object(repository_mod, "_real_dirty", new_callable=AsyncMock, return_value=False),
+        patch.object(
+            repository_mod, "_upstream_remote", new_callable=AsyncMock, return_value="origin"
+        ),
+        patch.object(runtime_mod, "_run_cmd", side_effect=_run_real_git),
+        patch.object(runtime_mod, "_POD_AVAILABLE", False),
+    ):
+        result = await mod._worktree_detail("feat-x")
+
+    assert result["design_docs"] == [" design.md"]
+
+
 # Restart: Kiro Crew's own POST /api/restart, which no Dev Fleet process serves
 
 
