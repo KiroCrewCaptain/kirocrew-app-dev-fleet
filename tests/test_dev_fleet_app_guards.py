@@ -749,7 +749,7 @@ def _assert_git_neutralizers(env):
     }
     assert pairs == {
         "core.fsmonitor": "false",
-        "core.hooksPath": "/dev/null",
+        "core.hooksPath": os.devnull,
         "credential.helper": "",
         "core.sshCommand": "ssh",
         # Signature verification is the third driver class, and it is reached by a

@@ -924,7 +924,7 @@ def test_git_env_neutralizers_present():
     assert n["GIT_CONFIG_KEY_0"] == "core.fsmonitor"
     assert n["GIT_CONFIG_VALUE_0"] == "false"
     assert n["GIT_CONFIG_KEY_1"] == "core.hooksPath"
-    assert n["GIT_CONFIG_VALUE_1"] == "/dev/null"
+    assert n["GIT_CONFIG_VALUE_1"] == os.devnull
     assert n["GIT_CONFIG_KEY_2"] == "credential.helper"
     assert n["GIT_CONFIG_VALUE_2"] == ""
     assert n["GIT_CONFIG_KEY_3"] == "core.sshCommand"
@@ -950,6 +950,34 @@ def test_git_env_neutralizers_present():
     assert n["GIT_CONFIG_COUNT"] == str(pairs), "the count must cover every pinned pair"
     for i in range(pairs):
         assert f"GIT_CONFIG_VALUE_{i}" in n, f"key {i} has no value beside it"
+
+
+def test_hooks_path_pin_is_the_platform_null_device():
+    """``core.hooksPath`` follows ``os.devnull``, so Windows gets ``nul``.
+
+    On Windows git reads ``/dev/null`` as ``\\dev\\null\\<hook>`` on the working
+    drive, a folder another local user can create. A child interpreter imports the
+    module with ``os.devnull`` set to Windows' value, so the check runs on every
+    host CI has.
+    """
+    import subprocess
+    import sys
+
+    probe = (
+        "import os; os.devnull = 'nul'\n"
+        "from backend import runtime\n"
+        "print(runtime._GIT_ENV_NEUTRALIZERS['GIT_CONFIG_VALUE_1'])\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "nul"
 
 
 def _allowlisted_fixture_git_env() -> dict[str, str]:
