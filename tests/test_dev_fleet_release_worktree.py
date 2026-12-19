@@ -1298,7 +1298,7 @@ def _direct_runners(monkeypatch, env: dict[str, str], *, net_env: dict[str, str]
     """
 
     net = net_env if net_env is not None else env
-    _no_code = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+    _no_code = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false")
     _filter_re = re.compile(r"^filter\.(?P<n>.*)\.(process|smudge|clean)$", re.IGNORECASE)
 
     async def _run_cmd(cmd, **_kw):
@@ -1800,7 +1800,7 @@ async def test_real_git_a_post_checkout_hook_does_not_run(tmp_path, monkeypatch)
     _direct_runners(monkeypatch, env)
     got = await release_worktree.create_release_worktree()
     assert got["ok"] is True, got
-    assert not marker.exists(), "the repo's post-checkout hook ran despite core.hooksPath=/dev/null"
+    assert not marker.exists(), "the repo's post-checkout hook ran despite the core.hooksPath pin"
 
 
 @pytest.mark.asyncio
@@ -1951,7 +1951,7 @@ def test_the_network_neutralizers_pin_the_keys_this_action_relies_on():
     }
     assert pairs.get("core.sshCommand") == "ssh"
     assert pairs.get("credential.helper") == ""
-    assert pairs.get("core.hooksPath") == "/dev/null"
+    assert pairs.get("core.hooksPath") == os.devnull
     assert pairs.get("core.fsmonitor") == "false"
     # Non-https/ssh transports are refused by git itself, which takes `core.gitProxy`,
     # `ext::` and a local-path `uploadpack` with them.
