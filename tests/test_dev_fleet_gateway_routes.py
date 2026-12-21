@@ -528,6 +528,23 @@ class TestTheBackendClient:
         assert pointer_broker._parse_state({"live": "/wt/live"}).live_verified is True
 
     @pytest.mark.asyncio
+    async def test_pinned_crosses_the_broker_and_defaults_false(self) -> None:
+        """The page gates "Restore installed build" on this bit; a gateway before level
+        104 omits it, which reads as not pinned, and a non-bool is an outage."""
+        assert pointer_broker._parse_state({"pinned": True}).pinned is True
+        assert pointer_broker._parse_state({}).pinned is False
+        with pytest.raises(live.PointerUnavailable, match="pinned"):
+            pointer_broker._parse_state({"pinned": "yes"})
+
+    @pytest.mark.asyncio
+    async def test_restore_restart_pending_crosses_the_broker_and_defaults_false(self) -> None:
+        state = pointer_broker._parse_state({"restore_restart_pending": True})
+        assert state.restore_restart_pending is True
+        assert pointer_broker._parse_state({}).restore_restart_pending is False
+        with pytest.raises(live.PointerUnavailable, match="restore_restart_pending"):
+            pointer_broker._parse_state({"restore_restart_pending": 1})
+
+    @pytest.mark.asyncio
     async def test_a_non_bool_live_verified_is_an_outage(self) -> None:
         with pytest.raises(live.PointerUnavailable, match="live_verified"):
             pointer_broker._parse_state({"live": "/wt/live", "live_verified": "no"})
@@ -718,6 +735,8 @@ def test_pointer_state_payload_is_json_shaped() -> None:
         "previous": None,
         "live_verified": True,
         "service": None,
+        "pinned": False,
+        "restore_restart_pending": False,
     }
 
 

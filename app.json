@@ -42,6 +42,7 @@
       "/api/apps/dev-fleet/pod-down",
       "=/api/apps/dev-fleet/pod-relay",
       "=/api/gateway/live-target/cutover",
+      "=/api/gateway/live-target/restore",
       "=/api/gateway/live-target",
       "=/api/gateway/live-target/removal-lease",
       "=/api/restart",

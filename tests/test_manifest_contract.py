@@ -339,6 +339,7 @@ def _matches(entry: str, path: str) -> bool:
 #: from the backend, with its app token (App Kit seam level 34).
 CORE_ROUTES = (
     "/api/gateway/live-target/cutover",
+    "/api/gateway/live-target/restore",
     "/api/restart",
     "/api/gateway/live-target",
     "/api/gateway/live-target/removal-lease",

@@ -383,6 +383,15 @@ def _parse_state(payload: dict[str, Any]) -> live.PointerState:
     cancel = payload.get("staged_cancel_available")
     previous = payload.get("previous")
     verified = payload.get("live_verified", True)
+    # Level 104 fields: a gateway before it omits them, which reads as not pinned.
+    pinned = payload.get("pinned", False)
+    if not isinstance(pinned, bool):
+        raise live.PointerUnavailable("gateway live-target route: 'pinned' is not a bool")
+    pending = payload.get("restore_restart_pending", False)
+    if not isinstance(pending, bool):
+        raise live.PointerUnavailable(
+            "gateway live-target route: 'restore_restart_pending' is not a bool"
+        )
     if not isinstance(verified, bool):
         raise live.PointerUnavailable("gateway live-target route: 'live_verified' is not a bool")
     if live_path is not None and not isinstance(live_path, str):
@@ -398,6 +407,8 @@ def _parse_state(payload: dict[str, Any]) -> live.PointerState:
         previous=previous or None,
         live_verified=verified,
         service=_parse_service(payload.get("service")),
+        pinned=pinned,
+        restore_restart_pending=pending,
     )
 
 
