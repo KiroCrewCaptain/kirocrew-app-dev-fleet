@@ -52,7 +52,7 @@ approve it once. The gateway's ``ctx.pods`` seam checks that approval and the en
 on every call, sends reads and writes to a pod pinned to this worktree's checkout,
 and refuses a route that mints or returns a credential (:func:`pod_api_response`).
 Approving that grant is the owner's one consent to an agent driving the pod's chats
-(its approval mode, chats, messages, approvals) with no click per write. No pod start hands the agent a
+(its approval mode, chats, messages) with no click per write. No pod start hands the agent a
 token: the owner opens a signed-in pod from its Dev Fleet card.
 
 A pod runs the code in a git worktree an agent can write, started by the user systemd

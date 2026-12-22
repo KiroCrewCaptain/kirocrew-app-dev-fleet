@@ -9,7 +9,7 @@ triggers: e2e test, smoke test, pod test, verify worktree, test pod, run e2e, en
 A worktree's full stack (backend API **and** frontend SPA) runs as **one process
 on one port**, exactly like a Docker container. An agent boots one with the
 pod tools, reads it and drives its chats with `pod_api` (YOLO or Trust, chats,
-messages, approvals), and stops it with `pod_down`, the teardown VERIFIED. Nothing an
+messages), and stops it with `pod_down`, the teardown VERIFIED. Nothing an
 agent gets carries the pod's token, so the steps that need it (a config write, the
 Kiro sign-in, the browser phases) are the owner's, in their own terminal or on the
 pod's Dev Fleet card. The live gateway is **never touched**.
@@ -81,9 +81,10 @@ reply, so you never hold it. GET and HEAD read; POST, PUT, PATCH and DELETE writ
 with an optional JSON `body` (text), and only to drive the pod's chats. A write acts
 as the pod's owner, and the owner consented to that once, when they approved Dev
 Fleet's pod access. So turn on YOLO or Trust (`POST /api/chat/mode`), open a chat
-(`POST /api/chat/slots`), send it a message (`POST /api/chat`) and answer its
-approvals yourself: **never ask the owner to click for these.** Any other write (a
-config field, a file, a skill, an import) is refused as `pod_api_write_not_allowed`:
+(`POST /api/chat/slots`, with only `title`, `agent`, `mode` or `start_mode`) and
+send it a message (`POST /api/chat`) yourself; with YOLO or Trust on, no approval
+prompt stops the chat. **Never ask the owner to click for these.** Any other write (an approval answer, a stop, a config field, a
+file, a skill, an import) is refused as `pod_api_write_not_allowed`:
 a pod runs with its owner's home. A route that mints, returns or manages a credential (a token, a sign-in
 link, an invite, a secret, a terminal, a cron job, an MCP server, hook or agent
 definition), and a read only the pod's owner may make (such as
@@ -415,7 +416,7 @@ Feature under test: <one-line description of what this branch adds>.
 Rules:
 - Do NOT `cat` any .local_secret yourself (credential-read blocked), and do not
   look for a pod token: no tool hands one out, by design.
-- Make mode changes, chats, messages and approval answers yourself with pod_api
+- Make mode changes, chats and messages yourself with pod_api
   writes; never ask the owner to click for them. A config change, a Kiro sign-in
   on the pod and the browser suite are the owner's steps; ask for those, then
   confirm with pod_api.
