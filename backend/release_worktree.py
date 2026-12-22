@@ -632,7 +632,7 @@ async def _remove_own_worktree(repo: str, dest: str) -> str:
     so a lock on the record cannot stop it. git does the removal and nothing here
     deletes the path by name, so a tree another writer puts there once this one is gone
     is never touched. Returns ``""`` when git removed it; otherwise the tree is left in
-    place and the returned note, for the refusal, names the command that clears it. A
+    place and the returned note, for the refusal, names the step that clears it. A
     cleanup failure never replaces the caller's error.
     """
     try:
@@ -648,7 +648,31 @@ async def _remove_own_worktree(repo: str, dest: str) -> str:
             "release-worktree: cleanup after a failed create failed: %s",
             _error_detail(proc.stderr),
         )
+    if await _still_registered(repo, dest) is False:
+        return _unregistered_left_note(dest)
     return _left_note(dest)
+
+
+async def _still_registered(repo: str, dest: str) -> bool | None:
+    """Whether git still lists a worktree at *dest*; ``None`` when that cannot be read.
+
+    On Windows a removal that meets a file held open without delete sharing drops git's
+    record and leaves the folder, so `git worktree remove` can no longer clear it.
+    """
+    try:
+        listed = await _local_git(["worktree", "list", "--porcelain"], repo)
+        if listed.returncode != 0:
+            return None
+        for entry in repository._parse_worktree_porcelain(listed.stdout):
+            path = entry.get("path")
+            if path and await asyncio.to_thread(repository._same_path, path, dest):
+                return True
+    except Exception:  # noqa: BLE001 - the caller's error is the news
+        runtime.logger.warning(
+            "release-worktree: cannot list worktrees after a failed cleanup", exc_info=True
+        )
+        return None
+    return False
 
 
 def _left_note(dest: str) -> str:
@@ -656,6 +680,15 @@ def _left_note(dest: str) -> str:
     shown = runtime._redact(dest)
     clear = f"git worktree remove -f -f {shell_quoted(shown)}"
     return f"; the partial worktree was left at {shown} -- clear it with `{clear}`"
+
+
+def _unregistered_left_note(dest: str) -> str:
+    """The refusal's note for a folder git left after it dropped the worktree's record."""
+    shown = runtime._redact(dest)
+    return (
+        f"; the folder {shown} was left behind and git no longer lists it as a worktree "
+        "-- delete that folder by hand once nothing holds a file in it, then create it again"
+    )
 
 
 async def _claim_and_check_out(repo: str, dest: str, oid: str) -> dict | None:

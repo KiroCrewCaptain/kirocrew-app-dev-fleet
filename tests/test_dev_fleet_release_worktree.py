@@ -106,6 +106,7 @@ class _FakeGit:
         times_out_on: str | None = None,
         add_loses_path: bool = False,
         remove_rc: int = 0,
+        remove_drops_record: bool = False,
         sandbox_missing_on: str | None = None,
         promisor: str = "",
         config_rc: int = 0,
@@ -133,6 +134,10 @@ class _FakeGit:
         self._remove_rc = (
             remove_rc  # the exit status of `git worktree remove` (non-zero => refused)
         )
+        # A refused removal that still dropped git's record and left the folder: what
+        # Windows does when a file in the tree is held open without delete sharing.
+        self._remove_drops_record = remove_drops_record
+        self._added: list[str] = []  # trees a successful `worktree add` registered
         # The one step that meets a missing sandbox: a network step (see `_step`) gets
         # `_run_cmd`'s no-sandbox refusal; a local step ("worktree-list", "promisor",
         # "verify", "add" or "readback") gets `run_git_isolated`'s, and then, through
@@ -167,7 +172,7 @@ class _FakeGit:
 
     def _porcelain(self) -> str:
         """``git worktree list --porcelain`` for the primary plus ``self._worktrees``."""
-        paths = ("/fleet/primary-checkout", *self._worktrees)
+        paths = ("/fleet/primary-checkout", *self._worktrees, *self._added)
         blocks = []
         for i, path in enumerate(paths):
             head = "branch refs/heads/main" if i == 0 else "detached"
@@ -270,8 +275,12 @@ class _FakeGit:
             if self._add_loses_path:
                 (Path(args[-2]) / "theirs.txt").write_text("another writer's tree\n", "utf-8")
                 return _Completed(128, "", f"fatal: '{args[-2]}' already exists")
+            if self._add_rc == 0:
+                self._added.append(args[-2])
             return _Completed(self._add_rc, "", "" if self._add_rc == 0 else "fatal: boom")
         if args[:2] == ["worktree", "remove"]:
+            if not self._remove_rc or self._remove_drops_record:
+                self._added = [p for p in self._added if p != args[-1]]
             return _Completed(self._remove_rc, "", "" if not self._remove_rc else "fatal: busy")
         if args[:2] == ["worktree", "prune"]:
             return _Completed(0, "", "")
@@ -1070,6 +1079,51 @@ async def test_a_refused_tree_git_cannot_remove_is_left_with_how_to_clear_it(rep
     assert f"git worktree remove -f -f {_shell_quoted(dest)}" in got["error"]
     assert Path(dest).is_dir(), "the tree was deleted by path after git refused to remove it"
     assert ["worktree", "prune"] not in fake.run_git_calls
+
+
+@pytest.mark.asyncio
+async def test_a_half_removed_tree_git_no_longer_lists_is_left_with_a_step_that_clears_it(
+    repo, monkeypatch
+):
+    """git refused the removal but dropped its record and left the folder, as on Windows
+    when a file in the tree is held open. `git worktree remove` would then answer "is not a
+    working tree", so the refusal names deleting the folder instead, and still deletes
+    nothing by path itself."""
+    fake = _FakeGit(detached=False, remove_rc=1, remove_drops_record=True)
+    _install(monkeypatch, fake)
+    got = await release_worktree.create_release_worktree()
+    dest = release_worktree.worktree_path(repo)
+    assert got["ok"] is False and got["code"] == "git_failed"
+    assert "git worktree remove" not in got["error"]
+    assert "git no longer lists it as a worktree" in got["error"]
+    assert "delete that folder by hand" in got["error"]
+    assert Path(dest).is_dir(), "the folder was deleted by path after git refused to remove it"
+    assert ["worktree", "prune"] not in fake.run_git_calls
+
+
+@pytest.mark.asyncio
+async def test_a_refused_removal_whose_listing_cannot_be_read_keeps_the_remove_command(
+    repo, monkeypatch
+):
+    """When the worktree list cannot be read after a refused removal, the refusal keeps
+    naming `git worktree remove`, as before the list was asked."""
+    fake = _FakeGit(detached=False, remove_rc=1, remove_drops_record=True)
+    _install(monkeypatch, fake)
+    answer = fake._answer
+
+    def _list_fails_after_remove(args):
+        if args == ["worktree", "list", "--porcelain"] and any(
+            a[:2] == ["worktree", "remove"] for a in fake.run_git_calls
+        ):
+            fake.run_git_calls.append(list(args))
+            return _Completed(128, "", "fatal: cannot read worktree records")
+        return answer(args)
+
+    monkeypatch.setattr(fake, "_answer", _list_fails_after_remove)
+    got = await release_worktree.create_release_worktree()
+    dest = release_worktree.worktree_path(repo)
+    assert got["ok"] is False and got["code"] == "git_failed"
+    assert f"git worktree remove -f -f {_shell_quoted(dest)}" in got["error"]
 
 
 @pytest.mark.asyncio
