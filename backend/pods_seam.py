@@ -47,8 +47,10 @@ _TEXTS = {
     ),
     "invalid_argument": "The pod call was refused as malformed.",
     "write_not_allowed": (
-        "pod_api sends only GET and HEAD. A write is the owner's own "
-        "`kirocrew pod api <worktree> PATCH ... --allow-write` in their terminal."
+        "pod_api writes only drive a pod's chats (its approval mode, chats, messages, "
+        "approvals), and an older Kiro Crew sends only GET and HEAD. Any other write is "
+        "the owner's own `kirocrew pod api <worktree> PATCH ... --allow-write` in their "
+        "terminal."
     ),
     "credential_route": (
         "This route mints, returns or manages a credential, or is a read only the pod's "

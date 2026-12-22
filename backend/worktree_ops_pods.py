@@ -418,13 +418,13 @@ async def _pod_token(name: str, request: Any) -> dict:
     return {"ok": True, "token": signed.token, "url": f"{signed.base_url}/?token={signed.token}"}
 
 
-async def _pod_api(name: str, method: str, path: str) -> dict:
-    """One read of worktree *name*'s pod API, through ``ctx.pods.api``.
+async def _pod_api(name: str, method: str, path: str, body: str | None = None) -> dict:
+    """One request to worktree *name*'s pod API, through ``ctx.pods.api``.
 
     The gateway mints the pod's credential, spends it on this one request and drops
-    it, and scrubs it from the answer, so nothing here holds it. Only ``GET`` and
-    ``HEAD`` are sent; a route that mints or returns a credential, or a read only the
-    pod's owner may make, is refused with nothing sent. The pod must be pinned to this
+    it, and scrubs it from the answer, so nothing here holds it. A read goes as ``GET``
+    and a write as named with *body*; a route that mints or returns a credential, or a
+    read only the pod's owner may make, is refused with nothing sent. The pod must be pinned to this
     worktree's checkout, compared under the pod's lock. The seam writes the call's one
     Security Event Log row.
     """
@@ -435,7 +435,7 @@ async def _pod_api(name: str, method: str, path: str) -> dict:
     if error:
         return {"ok": False, "error": error}
     try:
-        answer = await pods.api(name, method, path, expected_checkout=checkout)
+        answer = await pods.api(name, method, path, body, expected_checkout=checkout)
     except (pods.Refused, pods.Failed) as exc:
         return pods_seam.failure(exc)
     return {"ok": True, "status": answer.status, "body": answer.body}

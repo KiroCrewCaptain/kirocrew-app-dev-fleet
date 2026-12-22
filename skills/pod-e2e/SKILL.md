@@ -8,10 +8,11 @@ triggers: e2e test, smoke test, pod test, verify worktree, test pod, run e2e, en
 
 A worktree's full stack (backend API **and** frontend SPA) runs as **one process
 on one port**, exactly like a Docker container. An agent boots one with the
-pod tools, reads its API with `pod_api`, and stops it with `pod_down`, the teardown
-VERIFIED. Nothing an agent gets carries the pod's token, so the steps that need it
-(a config write, the Kiro sign-in, the browser phases) are the owner's, in their own
-terminal or on the pod's Dev Fleet card. The live gateway is **never touched**.
+pod tools, reads it and drives its chats with `pod_api` (YOLO or Trust, chats,
+messages, approvals), and stops it with `pod_down`, the teardown VERIFIED. Nothing an
+agent gets carries the pod's token, so the steps that need it (a config write, the
+Kiro sign-in, the browser phases) are the owner's, in their own terminal or on the
+pod's Dev Fleet card. The live gateway is **never touched**.
 
 ## Quickstart: the owner runs the bundled e2e suite
 
@@ -65,18 +66,30 @@ pod_restart {"worktree": "<wt>"}  -> same handle, HOME KEPT (apps, config, model
 pod_status {"worktree": "<wt>"}   -> status + port + health
 pod_ls     {}                     -> every pod active on this host
 pod_api    {"worktree": "<wt>", "method": "GET", "path": "/api/health"}
-                                  -> HTTP status + body; GET and HEAD only
+                                  -> HTTP status + body
+pod_api    {"worktree": "<wt>", "method": "POST", "path": "/api/chat/mode",
+            "body": "{\"mode\": \"yolo\"}"}
+                                  -> a write, sent as named with its JSON body
 pod_provision_start  {"worktree": "<wt>"}             -> run_id (venv + SPA build)
 pod_provision_status {"worktree": "<wt>", "run_id": …} -> running / exit code + tail
 pod_down   {"worktree": "<wt>"}   -> stopped, HOME reclaimed
 ```
 
-**`pod_api` reads, and only reads.** The gateway mints the pod token, spends it on
-one request over the pod's private socket and scrubs it from the reply, so you never
-hold it. Only GET and HEAD are sent. A route that mints, returns or manages a
-credential, and a read only the pod's owner may make (such as
+**`pod_api` reads, and drives the pod's chats; do that yourself.** The gateway mints the pod
+token, spends it on one request over the pod's private socket and scrubs it from the
+reply, so you never hold it. GET and HEAD read; POST, PUT, PATCH and DELETE write,
+with an optional JSON `body` (text), and only to drive the pod's chats. A write acts
+as the pod's owner, and the owner consented to that once, when they approved Dev
+Fleet's pod access. So turn on YOLO or Trust (`POST /api/chat/mode`), open a chat
+(`POST /api/chat/slots`), send it a message (`POST /api/chat`) and answer its
+approvals yourself: **never ask the owner to click for these.** Any other write (a
+config field, a file, a skill, an import) is refused as `pod_api_write_not_allowed`:
+a pod runs with its owner's home. A route that mints, returns or manages a credential (a token, a sign-in
+link, an invite, a secret, a terminal, a cron job, an MCP server, hook or agent
+definition), and a read only the pod's owner may make (such as
 `GET /api/config/kirocrew`), are refused with nothing sent. The pod must be running
-from this worktree's checkout, and every call is in the Security Event Log.
+from this worktree's checkout, and every call is in the Security Event Log. On a Kiro
+Crew too old to send writes, every write is refused the same way.
 
 **Configuring a pod (the owner's step).** To test Crew's own engine (the bundle route):
 
@@ -376,7 +389,7 @@ the pod's agent — seeding either of those is silently overridden.
 
 When you (the agent building a feature) want it tested, spawn a *separate QA
 agent* via `spawn_run` and hand it the worktree name. You keep coding; the QA
-agent boots the isolated pod, reads what it can through `pod_api`, has the owner
+agent boots the isolated pod, reads and drives it through `pod_api`, has the owner
 run the browser suite, inspects the evidence, triages failures, and reports a
 verdict back as a completion event.
 
@@ -389,8 +402,9 @@ Feature under test: <one-line description of what this branch adds>.
 
 1. Boot the pod with pod_up {"worktree": "<wt>"} and read pod_status until its
    health is 200.
-2. Read the endpoints the feature adds or changes with pod_api (GET and HEAD
-   only), and record each status and the part of the body that proves it.
+2. Exercise the endpoints the feature adds or changes with pod_api (reads, and
+   chat writes such as turning on YOLO, opening a chat and sending it a message), and
+   record each status and the part of the body that proves it.
 3. Ask the owner to run the browser suite in their own terminal and to tell you
    the ARTIFACT_DIR it prints:
 
@@ -401,8 +415,10 @@ Feature under test: <one-line description of what this branch adds>.
 Rules:
 - Do NOT `cat` any .local_secret yourself (credential-read blocked), and do not
   look for a pod token: no tool hands one out, by design.
-- A config change or a Kiro sign-in on the pod is the owner's step (the pod-e2e
-  skill says how); ask for it, then confirm it with pod_api.
+- Make mode changes, chats, messages and approval answers yourself with pod_api
+  writes; never ask the owner to click for them. A config change, a Kiro sign-in
+  on the pod and the browser suite are the owner's steps; ask for those, then
+  confirm with pod_api.
 - After the suite finishes, READ the artifacts in the ARTIFACT_DIR:
   verdict.jsonl (Playwright rows, written as decided — trust this even if the
   run was killed; up/health/auth are only in the printed summary),

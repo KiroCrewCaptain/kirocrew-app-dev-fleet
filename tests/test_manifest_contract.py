@@ -66,8 +66,9 @@ _SKILLS_AHEAD = {"pod-e2e/SKILL.md", "pod-e2e/scripts/pod-e2e.sh"}
 #: adopted host serves a tool only while it equals that copy (see
 #: ``test_lifecycle_declarations_stay_compatible_with_adopted_hosts``), so the set is
 #: named here and shrinks as the copy catches up or leaves. The pinned Kiro Crew's copy
-#: is this app's 1.1.5 (kirodotdev/KiroCrew#53257), so none is ahead of it.
-_TOOLS_AHEAD: set[str] = set()
+#: is this app's 1.1.5 (kirodotdev/KiroCrew#53257). ``pod_api`` is ahead of it: it takes
+#: the write methods and a ``body``, which a Kiro Crew whose seam sends writes serves.
+_TOOLS_AHEAD: set[str] = {"pod_api"}
 
 #: The API entries this repository declares ahead of the built-in: the fleet row's pod
 #: buttons and the backend's pod relay run in the gateway, because Kiro Crew's sandbox

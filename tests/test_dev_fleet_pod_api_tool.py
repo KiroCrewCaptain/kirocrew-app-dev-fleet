@@ -89,7 +89,8 @@ def _reached(seen: list[str], what: str) -> Callable[..., Any]:
 
 @pytest.mark.asyncio
 async def test_pod_api_refuses_a_write_verb(checkout: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The real seam sends only GET and HEAD: a write is refused before any pod is read."""
+    """A Kiro Crew whose seam sends only GET and HEAD refuses a write before any pod is
+    read, and the answer names the owner's terminal command for it."""
     from kiro_crew.pod.config import PodConfig
 
     reached: list[str] = []
@@ -148,6 +149,15 @@ async def test_pod_api_redacts_a_credential_before_cutting_the_body(seam: _Seam)
         ),
         ({"method": "GET", "path": ""}, "invalid_path"),
         ({"method": "GET", "path": "x" * (agent_pod_api._MAX_POD_API_PATH + 1)}, "invalid_path"),
+        ({"method": "POST", "path": "/api/chat", "body": {"a": 1}}, "invalid_body"),
+        (
+            {
+                "method": "POST",
+                "path": "/api/chat",
+                "body": "x" * (agent_pod_api._MAX_POD_API_BODY + 1),
+            },
+            "invalid_body",
+        ),
     ],
 )
 async def test_pod_api_refuses_a_malformed_call(
@@ -228,6 +238,16 @@ async def test_pod_api_forwards_no_body(seam: _Seam, checkout: str) -> None:
     resp = await agent_pod_api.pod_api_response({**body, "allow_write": True})
     assert resp.status == 200
     assert seam.calls == [("w", "GET", "/api/health", None, checkout)]
+
+
+@pytest.mark.asyncio
+async def test_pod_api_hands_a_write_and_its_body_to_the_seam(seam: _Seam, checkout: str) -> None:
+    """A write goes to the seam as named with its JSON text, for this worktree's checkout."""
+    answer = await agent_tools.pod_api(
+        {"worktree": "w", "method": "POST", "path": "/api/chat/mode", "body": '{"mode": "yolo"}'}
+    )
+    assert seam.calls == [("w", "POST", "/api/chat/mode", '{"mode": "yolo"}', checkout)]
+    assert answer["text"].startswith("Pod `w` answered POST /api/chat/mode: HTTP 200\n")
 
 
 class _no_lock:
