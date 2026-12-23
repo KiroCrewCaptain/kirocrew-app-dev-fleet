@@ -49,10 +49,11 @@ local process holding the internal secret (:func:`_machine_only`).
 Reading a pod's API is a capability of its own: ``permissions.pods`` in ``app.json``,
 which the owner approves at install and which an update that adds it holds until they
 approve it once. The gateway's ``ctx.pods`` seam checks that approval and the enable
-on every call, sends only ``GET`` and ``HEAD``, and refuses a route that mints or
-returns a credential (:func:`pod_api_response`). No pod start hands the agent a
-token: the owner opens a signed-in pod from its Dev Fleet card, and a write to a pod
-is the owner's own ``kirocrew pod api --allow-write``.
+on every call, sends reads and writes to a pod pinned to this worktree's checkout,
+and refuses a route that mints or returns a credential (:func:`pod_api_response`).
+Approving that grant is the owner's one consent to an agent driving the pod's chats
+(its approval mode, chats, messages) with no click per write. No pod start hands the agent a
+token: the owner opens a signed-in pod from its Dev Fleet card.
 
 A pod runs the code in a git worktree an agent can write, started by the user systemd
 manager, so it executes outside the agent's sandbox. That is the capability this app
@@ -567,11 +568,14 @@ async def pod_list_response() -> web.Response:
     return web.json_response(result)
 
 
-#: Longest method name ``pod_api`` accepts; the seam sends only ``GET`` and ``HEAD``.
+#: Longest method name ``pod_api`` accepts; the seam itself names the methods it sends.
 _MAX_POD_API_METHOD = 16
 
 #: Longest request path ``pod_api`` accepts.
 _MAX_POD_API_PATH = 2048
+
+#: Longest write body ``pod_api`` accepts, as the tool declares it.
+_MAX_POD_API_BODY = 65536
 
 
 def _pod_api_refusal(code: str, error: str) -> web.Response:
@@ -581,10 +585,11 @@ def _pod_api_refusal(code: str, error: str) -> web.Response:
 async def pod_api_response(body: dict[str, Any]) -> web.Response:
     """What a ``pod_api`` call answers for *body*, past its caller and enablement gates.
 
-    One read through the gateway's ``ctx.pods.api`` (``worktree_ops._pod_api``): the
+    One request through the gateway's ``ctx.pods.api`` (``worktree_ops._pod_api``): the
     gateway mints the pod's credential, spends it on that one request and scrubs it
-    from the answer, so the agent never holds it. The seam sends only ``GET`` and
-    ``HEAD``, refuses a route that mints or returns a credential or that only the
+    from the answer, so the agent never holds it. The seam sends a read as ``GET`` and
+    a write (``POST``, ``PUT``, ``PATCH``, ``DELETE``) as named with *body*'s ``body``
+    text, refuses a route that mints or returns a credential or that only the
     pod's owner may read, and writes one Security Event Log row per call. Its refusal
     is answered as ``pod_api_<code>``, with the status :mod:`pods_seam` gives it, and a
     call that did not complete as ``pod_api_failed``.
@@ -594,13 +599,22 @@ async def pod_api_response(body: dict[str, Any]) -> web.Response:
         return err
     method = body.get("method")
     if not isinstance(method, str) or not method or len(method) > _MAX_POD_API_METHOD:
-        return _pod_api_refusal("invalid_method", "'method' must be GET or HEAD")
+        return _pod_api_refusal(
+            "invalid_method", "'method' must be GET, HEAD, POST, PUT, PATCH or DELETE"
+        )
     path = body.get("path")
     if not isinstance(path, str) or not path.strip() or len(path) > _MAX_POD_API_PATH:
         return _pod_api_refusal(
             "invalid_path", f"'path' must be a non-empty string of at most {_MAX_POD_API_PATH}"
         )
-    result = await _run_op(functools.partial(_ops()._pod_api, name, method, path))
+    payload = body.get("body")
+    if payload is not None and (
+        not isinstance(payload, str) or len(payload) > _MAX_POD_API_BODY
+    ):
+        return _pod_api_refusal(
+            "invalid_body", f"'body' must be JSON text of at most {_MAX_POD_API_BODY}"
+        )
+    result = await _run_op(functools.partial(_ops()._pod_api, name, method, path, payload))
     refusal = _repo_refusal(result)
     if refusal is not None:
         return refusal

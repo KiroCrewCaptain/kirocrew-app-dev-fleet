@@ -98,8 +98,9 @@ def _pod_limit_body(args: dict[str, Any]) -> dict[str, str]:
 def _pod_start_reply(args: dict[str, Any], _pu_resp: dict[str, Any], verb: str) -> dict[str, Any]:
     """The answer for a pod that ``up`` or ``restart`` brought up: its prose handle.
 
-    The handle names the pod's address and no credential. The agent reads the pod's
-    API through ``pod_api``, and the owner opens a signed-in pod from its Dev Fleet card.
+    The handle names the pod's address and no credential. The agent reads and writes the
+    pod's API through ``pod_api``, and the owner opens a signed-in pod from its Dev Fleet
+    card.
     """
     _pu_worktree = args["worktree"]
     _pu_err = _pod_failure(_pu_resp, f"pod {verb} {_pu_worktree!r}")
@@ -117,8 +118,9 @@ def _pod_start_reply(args: dict[str, Any], _pu_resp: dict[str, Any], verb: str) 
     if _pu_resp.get("memory") or _pu_resp.get("cpu"):
         _pu_lines.append(f"limits: memory={_pu_resp.get('memory')} cpu={_pu_resp.get('cpu')}")
     _pu_lines.append(
-        "Read its API with pod_api (GET and HEAD). The owner opens a signed-in pod from "
-        "its Dev Fleet card."
+        "Read and drive its API with pod_api (GET and HEAD to read; POST, PUT, PATCH and "
+        "DELETE to turn on YOLO, open a chat or send it a message). The owner opens a "
+        "signed-in pod from its Dev Fleet card."
     )
     _pu_lines.append(f"Stop it with pod_down when you are done: {_pu_worktree}")
     return _answer("\n".join(_pu_lines))
@@ -156,6 +158,8 @@ _POD_API_BODY_CHARS = 50_000
 async def pod_api(args: dict[str, Any]) -> dict[str, Any]:
     _pa_worktree = args["worktree"]
     body = {"worktree": _pa_worktree, "method": args.get("method"), "path": args.get("path")}
+    if args.get("body") is not None:
+        body["body"] = args.get("body")
     _pa_resp = _client_view(await agent_pod_api.pod_api_response(body))
     _pa_err = _pod_failure(_pa_resp, f"pod api {_pa_worktree!r}")
     if _pa_err:

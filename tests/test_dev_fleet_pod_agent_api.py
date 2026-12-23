@@ -608,8 +608,9 @@ def test_the_core_relays_a_pod_up_reply_byte_for_byte() -> None:
         "base_url: http://127.0.0.1:7913\n"
         "checkout: /home/u/clone-a/kc-wt-1\n"
         "limits: memory=4G cpu=200%\n"
-        "Read its API with pod_api (GET and HEAD). The owner opens a signed-in pod from "
-        "its Dev Fleet card.\n"
+        "Read and drive its API with pod_api (GET and HEAD to read; POST, PUT, PATCH and "
+        "DELETE to turn on YOLO, open a chat or send it a message). The owner opens a "
+        "signed-in pod from its Dev Fleet card.\n"
         "Stop it with pod_down when you are done: kc-wt-1"
     )
 
@@ -1013,7 +1014,8 @@ _AGENT_SURFACES = ("skills/pod-e2e/SKILL.md", "backend/agent_tools.py", "backend
 
 
 def test_no_agent_surface_offers_a_write_or_a_sign_in_link() -> None:
-    """The agent reads a pod with GET and HEAD, and is handed no sign-in link."""
+    """The agent reads a pod and drives its chats, and is handed no sign-in link or write
+    switch: the gateway's seam decides which writes go."""
     root = Path(__file__).resolve().parents[1]
     texts = [json.dumps(_manifest()["agentTools"])]
     texts += [(root / rel).read_text(encoding="utf-8") for rel in _AGENT_SURFACES]
@@ -1021,18 +1023,28 @@ def test_no_agent_surface_offers_a_write_or_a_sign_in_link() -> None:
         assert "allow_write" not in text
         assert "?token=" not in text
     schema = _declared()["pod_api"]["inputSchema"]
-    assert list(schema["properties"]) == ["worktree", "method", "path"]
-    assert schema["properties"]["method"]["enum"] == ["GET", "HEAD"]
+    assert list(schema["properties"]) == ["worktree", "method", "path", "body"]
+    assert schema["properties"]["method"]["enum"] == [
+        "GET",
+        "HEAD",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+    ]
 
 
-def test_pod_e2e_skill_offers_no_write() -> None:
-    """Every ``pod_api`` call the skill shows is a read; a write is the owner's own CLI."""
+def test_pod_e2e_skill_shows_only_chat_writes() -> None:
+    """Every ``pod_api`` call the skill shows is a read or a chat write; a config write is
+    the owner's own CLI."""
     root = Path(__file__).resolve().parents[1] / "skills" / "pod-e2e"
     skill = (root / "SKILL.md").read_text(encoding="utf-8")
     calls = re.findall(r"pod_api\s*\{[^}]*\}", skill)
     assert calls, "the skill shows no pod_api call; the scan is broken"
     for call in calls:
-        assert re.search(r'"method":\s*"(GET|HEAD)"', call), call
+        assert re.search(r'"method":\s*"(GET|HEAD)"', call) or re.search(
+            r'"method":\s*"POST",\s*"path":\s*"/api/chat', call
+        ), call
     assert "--allow-write" in skill
     for text in (skill, (root / "scripts" / "pod-e2e.sh").read_text(encoding="utf-8")):
         assert "--handle-json" not in text
