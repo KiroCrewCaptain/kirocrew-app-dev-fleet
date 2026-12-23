@@ -81,8 +81,7 @@ reply, so you never hold it. GET and HEAD read; POST, PUT, PATCH and DELETE writ
 with an optional JSON `body` (text), and only to drive the pod's chats. A write acts
 as the pod's owner, and the owner consented to that once, when they approved Dev
 Fleet's pod access. So turn on YOLO or Trust (`POST /api/chat/mode`), open a chat
-(`POST /api/chat/slots`, with only `title` or `agent`; set its mode with `POST /api/chat/mode` and its `slot`) and
-send it a message (`POST /api/chat`) yourself; with YOLO or Trust on, no approval
+and send it a message (`POST /api/chat` with `message` and a new `slot` key opens it) yourself; with YOLO or Trust on, no approval
 prompt stops the chat. **Never ask the owner to click for these.** Any other write (an approval answer, a stop, a config field, a
 file, a skill, an import) is refused as `pod_api_write_not_allowed`:
 a pod runs with its owner's home. A route that mints, returns or manages a credential (a token, a sign-in
