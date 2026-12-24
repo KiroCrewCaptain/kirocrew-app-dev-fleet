@@ -21,7 +21,7 @@ export function fmtPercent(ratio: number, options?: NumberOptions): string {
 
 /**
  * A quantity with its unit, never broken across lines: every plain space in the
- * formatted value becomes U+00A0, so all 12 locales wrap the same way.
+ * formatted value becomes U+00A0, so all 13 locales wrap the same way.
  */
 export function fmtUnit(value: number, unit: FormatUnit, options?: NumberOptions): string {
   if (!Number.isFinite(value)) return '—'
