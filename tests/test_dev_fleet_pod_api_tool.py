@@ -243,11 +243,11 @@ async def test_pod_api_forwards_no_body(seam: _Seam, checkout: str) -> None:
 @pytest.mark.asyncio
 async def test_pod_api_hands_a_write_and_its_body_to_the_seam(seam: _Seam, checkout: str) -> None:
     """A write goes to the seam as named with its JSON text, for this worktree's checkout."""
-    answer = await agent_tools.pod_api(
-        {"worktree": "w", "method": "POST", "path": "/api/chat/mode", "body": '{"mode": "yolo"}'}
-    )
-    assert seam.calls == [("w", "POST", "/api/chat/mode", '{"mode": "yolo"}', checkout)]
-    assert answer["text"].startswith("Pod `w` answered POST /api/chat/mode: HTTP 200\n")
+    path, body = "/api/chat/yolo-scope", '{"scope": "gateway"}'
+    call = {"worktree": "w", "method": "POST", "path": path, "body": body}
+    answer = await agent_tools.pod_api(call)
+    assert seam.calls == [("w", "POST", path, body, checkout)]
+    assert answer["text"].startswith(f"Pod `w` answered POST {path}: HTTP 200\n")
 
 
 class _no_lock:
