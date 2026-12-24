@@ -28,7 +28,7 @@ built-in from Kiro Crew, not pinning this copy.
   the changes after that, `1.1.4` with the changes after that, `1.1.5` with the
   changes after that, `1.1.6` with the changes after that, `1.1.7` with the
   changes after that, `1.1.8` with the changes after that, `1.1.9` with the
-  changes after that, `1.1.10` with every change merged here since),
+  changes after that, `1.1.10` with the changes after that, `1.1.11` with every change merged here since),
   `permissions`
   (`api: ["/apps/dev-fleet/api", "/apps/dev-fleet/api/*"]` plus the host routes
   of gap 3, `network`, `terminal`),
@@ -294,7 +294,7 @@ bundle imports exists on a host before App Kit level 1
 | `utils/backendStatus` | Copied into `ui/src/host/backendStatus.ts` |
 | `i18n/format` `fmtNumber`, `fmtRelative`, `compareText` | The SDK's own |
 | `i18n/format` `fmtUnit`, `fmtBytes`, `fmtPercent` | Rebuilt on the SDK's `fmtNumber` with the same rules (`ui/src/host/format.ts`) |
-| `i18n/t.i18nT` with keys in the dashboard's catalogs | `i18nT` in `ui/src/i18n.ts` over the app's own catalogs, `ui/i18n/<locale>.json` for all 12 dashboard locales: the `pages.devFleetPage.*` and `apps.devFleet.*` subtrees copied from Kiro Crew (English from `en.json` plus `en.manual.json`), plus the two `apps.backend.restart_exhausted_*` strings and the two `api.client.*` refusal strings. `{{productName}}` renders "Kiro Crew"; an edition's renamed product is not visible to a bundle |
+| `i18n/t.i18nT` with keys in the dashboard's catalogs | `i18nT` in `ui/src/i18n.ts` over the app's own catalogs, `ui/i18n/<locale>.json` for all 13 dashboard locales: the `pages.devFleetPage.*` and `apps.devFleet.*` subtrees copied from Kiro Crew (English from `en.json` plus `en.manual.json`), plus the two `apps.backend.restart_exhausted_*` strings and the two `api.client.*` refusal strings. `{{productName}}` renders "Kiro Crew"; an edition's renamed product is not visible to a bundle |
 
 ## Tests
 

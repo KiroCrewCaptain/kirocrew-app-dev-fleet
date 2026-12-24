@@ -1046,6 +1046,11 @@ def test_pod_e2e_skill_shows_only_chat_writes() -> None:
             r'"method":\s*"POST",\s*"path":\s*"/api/chat', call
         ), call
     assert "--allow-write" in skill
+    # On a fresh pod the mode route refuses YOLO, so neither text may offer it there.
+    manifest = (root.parents[1] / "app.json").read_text(encoding="utf-8")
+    for text in (skill, manifest):
+        assert not re.search(r"mode\W+yolo", text)
+        assert "/api/chat/yolo-scope" in text and re.search(r"scope\W+gateway", text)
     for text in (skill, (root / "scripts" / "pod-e2e.sh").read_text(encoding="utf-8")):
         assert "--handle-json" not in text
 

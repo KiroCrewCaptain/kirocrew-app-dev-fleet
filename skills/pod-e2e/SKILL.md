@@ -67,8 +67,8 @@ pod_status {"worktree": "<wt>"}   -> status + port + health
 pod_ls     {}                     -> every pod active on this host
 pod_api    {"worktree": "<wt>", "method": "GET", "path": "/api/health"}
                                   -> HTTP status + body
-pod_api    {"worktree": "<wt>", "method": "POST", "path": "/api/chat/mode",
-            "body": "{\"mode\": \"yolo\"}"}
+pod_api    {"worktree": "<wt>", "method": "POST", "path": "/api/chat/yolo-scope",
+            "body": "{\"scope\": \"gateway\"}"}
                                   -> a write, sent as named with its JSON body
 pod_provision_start  {"worktree": "<wt>"}             -> run_id (venv + SPA build)
 pod_provision_status {"worktree": "<wt>", "run_id": …} -> running / exit code + tail
@@ -80,7 +80,8 @@ token, spends it on one request over the pod's private socket and scrubs it from
 reply, so you never hold it. GET and HEAD read; POST, PUT, PATCH and DELETE write,
 with an optional JSON `body` (text), and only to drive the pod's chats. A write acts
 as the pod's owner, and the owner consented to that once, when they approved Dev
-Fleet's pod access. So turn on YOLO or Trust (`POST /api/chat/mode`), open a chat
+Fleet's pod access. So turn on YOLO (`POST /api/chat/yolo-scope` with `scope` `gateway`)
+or Trust (`POST /api/chat/mode` with `mode` `trust`), open a chat
 and send it a message (`POST /api/chat` with `message` and a new `slot` key opens it) yourself; with YOLO or Trust on, no approval
 prompt stops the chat. **Never ask the owner to click for these.** Any other write (an approval answer, a stop, a config field, a
 file, a skill, an import) is refused as `pod_api_write_not_allowed`:
