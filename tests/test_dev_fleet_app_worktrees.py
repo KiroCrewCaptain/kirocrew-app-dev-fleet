@@ -442,6 +442,11 @@ async def test_remove_proceeds_when_session_bus_absent():
     assert all(thread != event_loop_thread for thread in backend_threads)
 
 
+def _systemctl_only(real):
+    """*real* for every program but ``systemctl``, which is ``/usr/bin/systemctl``."""
+    return lambda name, *a, **kw: "/usr/bin/systemctl" if name == "systemctl" else real(name, *a, **kw)
+
+
 @pytest.mark.asyncio
 async def test_remove_refuses_stale_explicit_bus_address(monkeypatch):
     """A stale explicit bus address must never authorize worktree removal."""
@@ -473,11 +478,12 @@ async def test_remove_refuses_stale_explicit_bus_address(monkeypatch):
         patch.object(pinned_rt, "IS_MACOS", False),
         patch.object(pinned_rt, "IS_WINDOWS", False),
         patch.object(pinned_rt, "IS_LINUX", True),
-        patch.object(pinned_rt.shutil, "which", return_value="/usr/bin/systemctl"),
+        # Only systemctl is faked: the removal's git (its hook scan) is found as on this host.
+        patch.object(pinned_rt.shutil, "which", side_effect=_systemctl_only(pinned_rt.shutil.which)),
         patch.object(
             pinned_rt.platform_compat,
             "trusted_system_bin",
-            return_value="/usr/bin/systemctl",
+            side_effect=_systemctl_only(pinned_rt.platform_compat.trusted_system_bin),
         ),
         patch.object(
             pinned_rt,
