@@ -8,10 +8,11 @@ What it does, in order:
    (``kiro_crew.testing.harness.spawn_feature_gateway``): a throwaway
    ``KIROCREW_HOME`` under the system temp directory, a free loopback port and
    approval mode ``reads``. Scenes marked ``"live": true`` (the chats) run
-   against a REAL model through your installed kiro-cli and its existing login
-   (checked before anything is captured; there is no scripted fallback); every
-   other scene runs against the packaged stub ACP backend
-   (``capture/stub_backend.py``). Your own ``~/.kiro/crew`` is never read or
+   against a REAL model on Kiro Crew's own KAS engine, signed in with the
+   ``KIRO_API_KEY`` you export (its presence is checked before anything is
+   captured; there is no scripted fallback); every other scene runs on the
+   harness's fake KAS engine root, which runs Kiro Crew's packaged fake ACP
+   backend. Your own ``~/.kiro/crew`` is never read or
    written. The stub screenshots, the live screenshots and the walkthrough each
    get their OWN freshly seeded gateway, so none shows what another clicked.
 2. Signs a fresh headless Chromium in with the gateway's one-time token and
@@ -176,15 +177,27 @@ CAPTION_JS = r"""
 # closes -- which is how the capture process asks it to stop.
 BOOTSTRAP = r"""
 import json, os, sys
+from pathlib import Path
 STOPPED_LINE = "CAPTURE_GATEWAY_STOPPED"
-fixture, backend = sys.argv[1], sys.argv[2]
-# The program the gateway runs as its "kiro-cli": either the stub ACP backend
-# (capture/stub_backend.py through the launcher capture.py wrote: no model, no
-# credentials, no network) or, for a scene marked "live", the operator's own
-# installed kiro-cli, which signs in with its own existing login.
-os.environ["KIROCREW_KIRO_BIN"] = backend
+fixture, engine = sys.argv[1], sys.argv[2]
 from kiro_crew.testing.harness import spawn_feature_gateway
-with spawn_feature_gateway(fixture=fixture, approval="reads") as gw:
+if engine:
+    # A scene marked "live": the gateway's own engine, from the root capture.py
+    # checked, signed in with the KIRO_API_KEY the operator exported. The harness
+    # hands the gateway this environment, so the key reaches it without being
+    # written anywhere; the throwaway home only turns key sign-in on.
+    os.environ["KIROCREW_BUNDLED_KAS_DIR"] = engine
+    def sign_in_with_the_key(env, _cwd):
+        config = Path(env["KIROCREW_HOME"]) / "config.json"
+        data = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+        data.setdefault("agent", {})["kas_api_key_sign_in"] = True
+        config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    options = {"fake_kas_engine": False, "before_spawn": sign_in_with_the_key}
+else:
+    # Every other scene: the harness's fake KAS engine root, which runs Kiro Crew's
+    # packaged fake ACP backend. No model, no credential, no network.
+    options = {}
+with spawn_feature_gateway(fixture=fixture, approval="reads", **options) as gw:
     print("CAPTURE_GATEWAY:" + json.dumps({
         "port": gw.port, "token": gw.token, "home": str(gw.home), "pid": gw.proc.pid,
     }), flush=True)
@@ -365,92 +378,120 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-STUB_BACKEND = Path(__file__).resolve().parent / "stub_backend.py"
+#: The variable a live scene signs in with. Read for presence only, never printed.
+API_KEY_ENV = "KIRO_API_KEY"
+
+# How long installing the pinned engine, or asking a root for it, may take.
+ENGINE_INSTALL_TIMEOUT = 900
+ENGINE_PROBE_TIMEOUT = 60
+
+# Asks the checkout's own resolver whether the root holds the engine it pins.
+_ENGINE_PROBE = (
+    "import json, sys\n"
+    "from pathlib import Path\n"
+    "from kiro_crew.acp import kas_bundle\n"
+    "found = kas_bundle.installed_bundle(root=Path(sys.argv[1]))\n"
+    "print(json.dumps({'version': kas_bundle.pinned_version(), 'found': found is not None}))\n"
+)
 
 
-def write_backend_launcher(scratch: Path, python: str, src: Path) -> Path:
-    """Write the program the gateway runs as its "kiro-cli": the stub backend.
+def require_api_key() -> None:
+    """Stop unless the operator exported a Kiro API key for the live scenes.
 
-    POSIX gets a ``sh`` script and Windows a ``.cmd`` (Windows cannot run a
-    ``.py`` path, which is why Kiro Crew's own harness writes a ``.cmd`` too).
-    Either one runs ``stub_backend.py`` with the checkout's interpreter and its
-    ``src`` on ``PYTHONPATH``. Named ``kiro-backend``, not ``kiro-cli``, for the
-    same reason the harness's shim is: nothing may be granted by its file name.
+    Only its presence is checked: the value is never printed, logged or written, and
+    the gateway reads it from the environment it inherits.
     """
-    parts = [python, str(src), str(STUB_BACKEND)]
-    if IS_WINDOWS:
-        for part in parts:
-            if '"' in part or "\r" in part or "\n" in part:
-                raise CaptureError(f"cannot quote {part!r} in a Windows batch file")
-        py, src_s, stub = (p.replace("%", "%%") for p in parts)
-        launcher = scratch / "kiro-backend.cmd"
-        launcher.write_text(
-            "@echo off\r\n"
-            f'set "PYTHONPATH={src_s};%PYTHONPATH%"\r\n'
-            f'"{py}" "{stub}" %*\r\n',
-            encoding="utf-8",
-        )
-        return launcher
-    import shlex
-
-    py, src_s, stub = (shlex.quote(p) for p in parts)
-    launcher = scratch / "kiro-backend"
-    launcher.write_text(
-        "#!/bin/sh\n"
-        f'PYTHONPATH={src_s}${{PYTHONPATH:+:$PYTHONPATH}} exec {py} {stub} "$@"\n',
-        encoding="utf-8",
-    )
-    launcher.chmod(0o755)
-    return launcher
-
-
-# How long the sign-in probe of the real kiro-cli may take.
-KIRO_LOGIN_PROBE_TIMEOUT = 60
-
-
-def resolve_live_backend(explicit: str | None) -> Path:
-    """The operator's installed kiro-cli, checked to be signed in.
-
-    A scene marked ``"live": true`` runs against a real model through this
-    binary and its EXISTING login: the harness copies no credential, prints
-    nothing ``kiro-cli whoami`` says, and never falls back to the stub. If the
-    binary is missing or not signed in, the run stops.
-    """
-    found = explicit or os.environ.get("KIROCREW_CAPTURE_KIRO_CLI") or shutil.which("kiro-cli")
-    if not found or not Path(found).is_file():
+    if not os.environ.get(API_KEY_ENV, "").strip():
         raise CaptureError(
-            "a scene is marked \"live\" but no kiro-cli was found: install it, or pass "
-            "--kiro-cli / set KIROCREW_CAPTURE_KIRO_CLI. The capture never falls back "
-            "to scripted replies"
+            f'a scene is marked "live" but {API_KEY_ENV} is not set: export a Kiro API key '
+            "in this shell, then capture again. The capture never signs in for you and "
+            "never falls back to scripted replies"
         )
-    path = Path(found).absolute()
+
+
+def _checkout_env(src: Path, home: Path | None = None) -> dict[str, str]:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(src) + os.pathsep + env.get("PYTHONPATH", "")
+    env.pop(API_KEY_ENV, None)
+    env.pop("KIROCREW_HOME", None)
+    if home is not None:
+        env["KIROCREW_HOME"] = str(home)
+    return env
+
+
+def _engine_answer(python: str, src: Path, root: Path) -> dict[str, Any]:
     try:
-        probe = subprocess.run(
-            [str(path), "whoami"],
+        done = subprocess.run(
+            [python, "-c", _ENGINE_PROBE, str(root)],
+            env=_checkout_env(src),
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=KIRO_LOGIN_PROBE_TIMEOUT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=ENGINE_PROBE_TIMEOUT,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+        answer = json.loads(done.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
         raise CaptureError(
-            f"{path} could not run ({type(exc).__name__}); live scenes need it"
+            f"could not ask {python} about the engine root {root} ({type(exc).__name__})"
         ) from exc
-    if probe.returncode != 0:
+    if not isinstance(answer, dict):
+        raise CaptureError(f"could not ask {python} about the engine root {root}")
+    return answer
+
+
+def resolve_live_engine(kirocrew: Path, python: str, explicit: str | None, scratch: Path) -> Path:
+    """The KAS engine root the live scenes run, holding the engine the checkout pins.
+
+    A root the operator names (``--kas-engine`` or ``KIROCREW_CAPTURE_KAS_ENGINE``) is
+    checked as it is. Otherwise the checkout's ``kirocrew kas install`` lays the pinned
+    engine down in a data home under *scratch*, which the run deletes at the end.
+    """
+    src = kirocrew / "src"
+    named = explicit or os.environ.get("KIROCREW_CAPTURE_KAS_ENGINE")
+    if named:
+        root = Path(named).expanduser().absolute()
+    else:
+        home = scratch / "kas-engine-home"
+        home.mkdir()
+        install_log = scratch / "kas-install.log"
+        log(f"installing the pinned KAS engine for the live scenes (log: {install_log})")
+        try:
+            with install_log.open("wb") as out:
+                done = subprocess.run(
+                    [python, "-m", "kiro_crew", "kas", "install"],
+                    env=_checkout_env(src, home),
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    timeout=ENGINE_INSTALL_TIMEOUT,
+                )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CaptureError(
+                f"`kirocrew kas install` could not run ({type(exc).__name__})"
+            ) from exc
+        if done.returncode != 0:
+            raise CaptureError(
+                f"`kirocrew kas install` exited {done.returncode}; see {install_log}, or "
+                "pass --kas-engine with a root that holds the pinned engine"
+            )
+        root = home / "engines" / "kas"
+    answer = _engine_answer(python, src, root)
+    if not answer.get("found"):
         raise CaptureError(
-            f"{path} is not signed in (`kiro-cli whoami` exited {probe.returncode}): "
-            "run `kiro-cli login` yourself, then capture again. The capture never "
-            "falls back to scripted replies"
+            f"{root} holds no complete KAS engine {answer.get('version')} for {kirocrew}: "
+            "pass --kas-engine with a root that does, or leave it out to install one"
         )
-    return path
+    return root
 
 
 @contextlib.contextmanager
 def isolated_gateway(
     kirocrew: Path, python: str, fixture: str, scratch: Path,
-    live_backend: Path | None = None,
+    live_engine: Path | None = None,
 ) -> Iterator[Gateway]:
-    """Boot one isolated gateway; ``live_backend`` is a signed-in kiro-cli, else the stub."""
+    """Boot one isolated gateway: on ``live_engine`` with the exported API key, else the stub."""
     src = kirocrew / "src"
     if not (src / "kiro_crew" / "testing" / "harness.py").is_file():
         raise CaptureError(f"{kirocrew} is not a Kiro Crew checkout with src/kiro_crew/testing")
@@ -462,17 +503,18 @@ def isolated_gateway(
         )
     bootstrap = scratch / "gateway_bootstrap.py"
     bootstrap.write_text(BOOTSTRAP, encoding="utf-8")
-    backend = live_backend or write_backend_launcher(scratch, python, src)
     stderr_log = scratch / "gateway.stderr.log"
     env = dict(os.environ)
     env["PYTHONPATH"] = str(src) + os.pathsep + env.get("PYTHONPATH", "")
     env.pop("KIROCREW_HOME", None)  # the harness sets its own; never inherit a live one
+    if live_engine is None:
+        env.pop(API_KEY_ENV, None)  # only a live gateway signs in
     env["PYTHONUNBUFFERED"] = "1"
-    kind = "live model through your kiro-cli" if live_backend else "stub ACP backend"
+    kind = "live model on Kiro Crew's own engine" if live_engine else "fake KAS engine"
     log(f"booting an isolated gateway from {kirocrew} (fixture {fixture!r}, {kind})")
     with stderr_log.open("wb") as err:
         proc = subprocess.Popen(
-            [python, str(bootstrap), fixture, str(backend)],
+            [python, str(bootstrap), fixture, str(live_engine or "")],
             cwd=str(scratch),
             env=env,
             stdin=subprocess.PIPE,
@@ -1089,9 +1131,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="Boot and seed, print the sign-in URL, and wait for Enter "
                         "(for writing scenes.json); captures nothing")
     parser.add_argument("--headed", action="store_true", help="Show the browser window")
-    parser.add_argument("--kiro-cli", help="The installed, signed-in kiro-cli that scenes "
-                        'marked "live" run against (default: $KIROCREW_CAPTURE_KIRO_CLI, '
-                        "then PATH)")
+    parser.add_argument("--kas-engine", help='A KAS engine root holding the engine the checkout '
+                        'pins, for the scenes marked "live" (default: '
+                        "$KIROCREW_CAPTURE_KAS_ENGINE, else one installed for this run)")
     return parser.parse_args(argv)
 
 
@@ -1118,7 +1160,8 @@ def main(argv: list[str]) -> int:
             bool(live_shots) or (args.only in ("all", "walkthrough") and walk_live)
         )
         # Checked BEFORE anything is captured: a live scene never falls back to the stub.
-        live_backend = resolve_live_backend(args.kiro_cli) if needs_live else None
+        if needs_live:
+            require_api_key()
     except CaptureError as exc:
         print(f"[capture] FAILED: {exc}", file=sys.stderr)
         return 1
@@ -1131,6 +1174,7 @@ def main(argv: list[str]) -> int:
 
     signal.signal(signal.SIGTERM, _interrupted)
     app_root = Path(__file__).resolve().parent.parent
+    live_engine: Path | None = None
 
     @contextlib.contextmanager
     def seeded(
@@ -1141,7 +1185,7 @@ def main(argv: list[str]) -> int:
         work.mkdir()
         with isolated_gateway(
             kirocrew, python, scenes.get("fixture", "minimal"), work,
-            live_backend if live else None,
+            live_engine if live else None,
         ) as gw:
             browser = pw.chromium.launch(headless=not args.headed)
             try:
@@ -1155,6 +1199,8 @@ def main(argv: list[str]) -> int:
                 browser.close()
 
     try:
+        if needs_live:
+            live_engine = resolve_live_engine(kirocrew, python, args.kas_engine, scratch)
         shots: list[dict[str, Any]] = []
         walkthrough = None
         with sync_playwright() as pw:
@@ -1215,12 +1261,13 @@ def main(argv: list[str]) -> int:
             "agent_backend": {
                 "live": live_names,
                 "live_model": (
-                    "the operator's own installed, signed-in kiro-cli over ACP with model "
-                    "\"auto\"; the replies on screen are that model's and vary from run to run"
+                    "Kiro Crew's own KAS engine, signed in with the operator's exported "
+                    "KIRO_API_KEY, with model \"auto\"; the replies on screen are that "
+                    "model's and vary from run to run"
                     if live_names else None
                 ),
-                "stub": "Kiro Crew's offline stub ACP backend (capture/stub_backend.py) "
-                        "for every other scene; no chat reply is shown from it",
+                "stub": "Kiro Crew's fake KAS engine root, which runs its packaged fake "
+                        "ACP backend, for every other scene; no chat reply is shown from it",
                 "credit_reading": "the browser answers the top bar's credit readout "
                                   "(/api/sessions/usage) with \"no reading\", so no "
                                   "account balance or email can be shown",

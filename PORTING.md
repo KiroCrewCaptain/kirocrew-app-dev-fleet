@@ -28,10 +28,13 @@ built-in from Kiro Crew, not pinning this copy.
   the changes after that, `1.1.4` with the changes after that, `1.1.5` with the
   changes after that, `1.1.6` with the changes after that, `1.1.7` with the
   changes after that, `1.1.8` with the changes after that, `1.1.9` with the
-  changes after that, `1.1.10` with the changes after that, `1.1.11` with every change merged here since),
+  changes after that, `1.1.10` with the changes after that, `1.1.11` with the
+  changes after that, and `1.2.0` with the hosts, remote pods and pod sign-in of
+  [their own section](#hosts-remote-pods-and-pod-sign-in-120)),
   `permissions`
   (`api: ["/apps/dev-fleet/api", "/apps/dev-fleet/api/*"]` plus the host routes
-  of gap 3, `network`, `terminal`),
+  of gap 3, `network`, `terminal`; 1.2.0 adds `hosts`, `hostData` and the entries
+  its section names),
   `platform`, `defaultEnabled` (`false`), `skills`, and every display field.
   `tests/test_manifest_contract.py` compares them with the built-in's manifest
   (`tests/fixtures/builtin-app.json`).
@@ -113,6 +116,14 @@ built-in from Kiro Crew, not pinning this copy.
    `namespace`, `timeoutSeconds` and `result` are App Kit seam level 4; the exact
    `=/api/apps` entry of gap 3 is level 7, so a pin of this tree sets
    `minAppSdkLevel` to 7.
+   Since the wheel copy was deleted, that equality is checked against the pin row's
+   frozen copy (`deletedCopy.agentTools`, the 1.1.9 block), which never moves. Kiro
+   Crew's later rule (the `int/dev-fleet-core` branch) lists a tool equal to that
+   frozen copy at once on an adopted or registry install, and holds every changed or
+   new tool until the owner approves it on the app's page, re-asked when the tool
+   changes; on a folder install every tool waits for that approval. From 1.2.0 on,
+   eight tools take `host` and seven are new, so all fifteen wait once
+   ([Hosts, remote pods and pod sign-in](#hosts-remote-pods-and-pod-sign-in-120)).
 2. **Host grants come from the wheel's package.** The built-in's
    `host_grants.py` asks the host for: the BUILD rlimit profile for its backend
    (`apps/backend.py:1358-1365`), forwarding `KIROCREW_DEVFLEET_REPO` and
@@ -269,6 +280,40 @@ built-in from Kiro Crew, not pinning this copy.
     read could answer 404. It now reads Kiro Crew's `GET /api/gateway/live-target`,
     which every gateway serves from its start.
 
+## Hosts, remote pods and pod sign-in (1.2.0)
+
+1.2.0 adds what the built-in never had. Each part reads a Kiro Crew seam, probes it
+on the seam itself (and the App Kit level where Kiro Crew's contract asks for one),
+and degrades to one sentence on a Kiro Crew without it. The contracts are those of
+Kiro Crew's `int/dev-fleet-core` branch.
+
+| Part | Kiro Crew seam (level) | Here |
+|---|---|---|
+| The **Hosts** list, **Add host**, removal | `ctx.hosts` (104): `overview()` (one read and one audit row; the three calls `providers()`, `limits()`, `list()` on a gateway without it), `launch`, `remove`; `ctx.aws_profiles` (39) for the owner's registered profiles | `backend/hosts_seam.py`, `backend/gateway_hosts_routes.py` (owner-only routes in the gateway), `ui/src/devFleetHosts.ts`, `ui/src/DevFleetPageHosts.tsx`, `ui/src/DevFleetPageHostDialogs.tsx`. Each provider row says what its `profile` is (a registered AWS profile, or a machine name with a prefix, a rule and a room) and whether a host on it signs in with the saved key; `limits().has_saved_key` says whether a key is saved here. AWS profiles are read when Add host opens, never on the rail's poll. A failed launch stays listed for 24 hours with its reason and takes no pod. |
+| Pods on a host | `ctx.hosts.pod`, `pod_api`, `pod_open`, `pod_close` (105) | `backend/remote_pods.py`; the pod buttons' routes and the pod tools take `host`. `pod_up` ships the worktree's committed `HEAD`; the host builds it. |
+| **Pod sign-in** | Kiro Crew's `GET`/`POST /api/pods/sign-in` and `POST /api/pods/sign-in/remove` (exact `permissions.api` entries) | `backend/pod_sign_in.py` (the `pod_sign_in` tool, mode only); the page sends the key on the owner's own session. The key lives only in Kiro Crew's `.env`. Where the route answers `usable` per mode (and `host_login`, a pod borrowing this computer's sign-in by the owner's choice), one function on each side reads it (`pod_sign_in.mode_status`, `signInModeStatus`), and the two choices are `host_login` and `api_key` (the old `host` reads "not set up"); the first `host_login` is the owner's browser request, never the app's. `pod ls --json`'s `sign_in_problem` reaches the fleet row as `pod_sign_in_problem`, and `pod_status` says it. An older route reads as `{mode, has_key}`. |
+| Forgetting a host whose removal keeps failing | Kiro Crew's own `POST /api/cloud/launch/<job>/forget` (owner only; an app token gets 403 `cloud_owner_only`; one `permissions.api` entry, `/api/cloud/launch/*/forget`, whose `*` is one path segment); the host view's `forget_allowed_at`, `error_detail` and `created_nothing` | The page only (`ui/src/devFleetHosts.ts` `forgetHost`, **Forget** on the host's row in `DevFleetPageHosts.tsx`, then the names that may remain). No tool forgets; `pod_host_ls` says the owner can. On a Kiro Crew without `forget_allowed_at` (which has no forget route) no Forget is offered; Details falls back to the last removal failure the app saw. |
+| A host's code sign-in | Kiro Crew's own `POST /api/cloud/launch/<job>/signin` and `.../signin/restart` (the Remote Crew card's routes, which refuse an app token; one `permissions.api` entry, `/api/cloud/launch/*/signin`); the host view's `signed_in`, `awaiting_owner_signin`, `signin_waiting_since`, `pod_key_sent` and `limits().has_saved_pod_key` | The page only, on the owner's session (`ui/src/devFleetHosts.ts`, the code on the host's row in `DevFleetPageHosts.tsx` with its 150-second countdown and **Show a new code**); `pod_host_add sign_in=device_code` leaves the host at `awaiting_signin`. The code never reaches Dev Fleet's backend or a tool. |
+| **New pod from a source** | `release_worktree`'s strict local and network git runners; the pod tools' own verbs (`agent_pod_api`) | `backend/source_pods.py` (sources, channels, the chain), `backend/gateway_source_routes.py` (owner-only page routes), the `pod_source_up`, `pod_source_status` and `pod_sources` tools, `ui/src/devFleetSources.ts`, `ui/src/DevFleetPageSources.tsx`. One ref is fetched with no ref written, verified, then checked out under `.worktrees/`. The nightly is found through the public feed's `pub_date`. |
+| Pods on a Linux host with no systemd | `ctx.pods.cli_required()` and `ctx.pods.cli()` (106) | `backend/pod_cli.py` (`gateway_cli`), `backend/worktree_ops_pods.py`: there every pod CLI call the app makes runs in the gateway, outside the sandbox, through the admitted grammar. `runtime._POD_AVAILABLE` is True on such a host (`_vendored.detached_pods_selected`). The page and the tools say once that no memory, CPU or task limit is enforced, and a crashed pod (no `ls` row, its home left) is read once with `pod status` and shown as "Process died". |
+| The pod CLI child's environment | the data home the gateway runs on (`ctx.data_home`, or the backend spawn's `KIROCREW_HOME`) | `pod_cli.pod_env()` passes `KIROCREW_HOME` and the owner's pod settings (`_vendored.POD_CLI_HOST_ENV`), so a pod Dev Fleet starts records the right `HOST_HOME` and signs in on a non-default data home. |
+
+The manifest adds `permissions.hosts`, `permissions.hostData`
+(`awsProfiles.read`, `awsProfiles.edit`), and exact `permissions.api` entries for
+the host routes, the source routes, the pod sign-in routes and a host's code
+sign-in. Its `agentTools` block gains `host` on eight tools and the new
+`pod_host_ls`, `pod_host_add`, `pod_host_rm`, `pod_sign_in`, `pod_source_up`,
+`pod_source_status` and `pod_sources`. `minKiroCrewVersion` stays `0.17.0`: the hosts parts degrade on an
+older Kiro Crew. The release that ships these parts sets it to the first Kiro Crew
+release with levels 104 to 106 and the agent-tool rule above.
+
+A keyword a seam gained is passed by its level, never by probing alone:
+`_host.OPTIONAL_SEAM_LEVELS["hosts.pod.fetch_bases"]` (107) for `fetch_bases` on
+`ctx.hosts.pod(..., "up", ...)`, which an older host's `pod` raises on. The signature
+probe (`remote_pods.up_takes_fetch_bases`) only guards a gateway that reports the level
+but lacks the keyword; both must hold. Below the level the page offers no "Fetch and
+send smaller next time" and the agent's `pod_up` never asks for it.
+
 ## UI
 
 The page is `ui/src/`, ported from `website/src/apps/dev-fleet/` with the same
@@ -287,7 +332,7 @@ bundle imports exists on a host before App Kit level 1
 | `components/ui` (`Card`, `CardTitle`, `Btn`, `EmptyState`, `ContentSkeleton`, `PageHeader`, `SearchInput`, `Badge`, `StatCard`), `InfoTip`, `Modal`, `Clickable`, `ErrorNotice` | The same components from `@kirocrew/app-sdk/ui` (`ui/src/host/ui.tsx`) |
 | `components/ui` `Checkbox` | Copied (`ui/src/host/ui.tsx`) |
 | `components/ui/dropdown-menu` (Radix) for the toolbar's More actions menu | The page's own `MenuBtn` (`DevFleetPageMenus.tsx`) with a labelled trigger: it opens on click, and its items are the host's `Clickable` buttons |
-| `react-i18next` `<Trans components>` | `i18nNodes` (`ui/src/i18nNodes.tsx`): each self-closing `<name/>` tag of the catalog string becomes the element passed for it |
+| `react-i18next` `<Trans components>` | Not needed any more: the hosts layout (1.2.0) dropped the how-to line above the table, the one string that embedded elements, and `ui/src/i18nNodes.tsx` with it |
 | `components/SimpleSelect` (Radix) | A themed native `<select>` with the same props (`ui/src/host/ui.tsx`); its open list is drawn by the browser |
 | `components/overlayRoot` (`OverlayPortal`, `useCloseWhenCrewHidden`) | `ui/src/host/overlay.tsx`: portals into `document.body`; the crew-overlay close signal has no bundle-side source, so it never fires |
 | `hooks/useImeGuard` `useDocumentImeLatch`, `hooks/useMenuKeyboard` `handleMenuKeydown`, `hooks/useDialogFocusTrap` | Copied into `ui/src/host/keyboard.ts`, without the crew-overlay signal |
@@ -320,12 +365,12 @@ pins this release sets the wheel copy to `1.0.1` with it.
 |---|---|---|
 | kirodotdev/KiroCrew#33272 | `pod_down` reports only once the pod has fully stopped; the tool waits up to 120 seconds for it | `worktree_ops.py`, `worktree_ops_pods.py`, the `pod_down` `timeoutSeconds` in `app.json` |
 | kirodotdev/KiroCrew#33254 | `pod_up` on a worktree inside a session's private scratch names that cause instead of "not found"; the `pod_up` description and the `pod-e2e` skill say where to create a worktree | `scratch_worktrees.py`, `repository.py`, `app.json`, `skills/pod-e2e/SKILL.md` |
-| kirodotdev/KiroCrew#33327 | The how-to paragraph above the table is one translated sentence per language, so Japanese, Korean, Hindi and Bengali read in their own word order | `ui/src/DevFleetPageNotices.tsx`, `ui/src/i18nNodes.tsx` (the bundle's stand-in for the dashboard's `<Trans components>`), `ui/i18n/*.json` |
+| kirodotdev/KiroCrew#33327 | The how-to paragraph above the table is one translated sentence per language, so Japanese, Korean, Hindi and Bengali read in their own word order | `ui/src/DevFleetPageNotices.tsx`, `ui/i18n/*.json` (the line, and its `i18nNodes` stand-in for `<Trans components>`, were dropped with the hosts layout in 1.2.0) |
 | kirodotdev/KiroCrew#33391 | **More actions → Create worktree from latest stable** checks out the newest stable release as `release-channel-stable`; **Refresh** moves into the same menu | `release_worktree.py`, `gateway_routes.py`, `runtime.py`, the page, `ui/i18n/*.json` |
 | kirodotdev/KiroCrew#33556, #33779 | The demo-recording skill finds its tools on Windows from absolute `PATH` entries, with `PATHEXT` applied | `skills/feature-demo-recording/references/` |
 | kirodotdev/KiroCrew#22686 | Provision checks that a worktree's build matches its inputs, not only that a build exists | `fleet_state.py`, `runtime.py` |
 | kirodotdev/KiroCrew#34762 | The backend reads the app's secret and approved grants from where the gateway keeps them, outside the app folder | `http_api.py` |
-| kirodotdev/KiroCrew#35199 | `pod_up` takes an optional `env` (`KIROCREW_KIRO_BIN` only) to point one pod at a test-double kiro-cli | `agent_pod_api.py`, `agent_tools.py`, `worktree_ops_pods.py`, `app.json`, `skills/pod-e2e/SKILL.md` |
+| kirodotdev/KiroCrew#35199 | `pod_up` takes an optional `env` to point one pod at a test double (its first key, a fake agent binary, was retired by kirodotdev/KiroCrew#56048, below) | `agent_pod_api.py`, `agent_tools.py`, `worktree_ops_pods.py`, `app.json`, `skills/pod-e2e/SKILL.md` |
 | kirodotdev/KiroCrew#31124 | A clean worktree whose pull request was closed can be pruned | `fleet_state.py`, `worktree_ops.py` |
 | kirodotdev/KiroCrew#32503 | A malformed request body is refused with a `code` as well as a sentence | `http_api.py` |
 | kirodotdev/KiroCrew#42472 | On Windows the disk walk counts a hardlinked file once, not once per name | `fleet_state.py` |
@@ -334,7 +379,8 @@ pins this release sets the wheel copy to `1.0.1` with it.
 | kirodotdev/KiroCrew#38909 | The demo skill's narration refuses on a host without directory descriptors before its first speech call | `skills/feature-demo-recording/references/` |
 | kirodotdev/KiroCrew#44217 | The `git worktree` commands a refusal shows are shell-quoted, so a path with spaces can be pasted as is | `release_worktree.py`, `shell_quoting.py` (the app's copy, see "What changed, and why") |
 | kirodotdev/KiroCrew#50267 | On Windows those commands also double-quote a path holding `&`, `;`, `'` or a typographic single quote, so cmd or PowerShell reads it as one argument | `shell_quoting.py` (the app's copy) |
-| kirodotdev/KiroCrew#53428 | `pod_up`'s `env` also takes `KIROCREW_FAKE_ACP_SCRIPT` and `KIROCREW_DEV_FAKE_USAGE_FILE`, each an absolute path to a file | `_vendored.py` (the app's copy of the check). The `pod_up` description in `app.json` keeps the built-in's words, since an adopted host serves a tool only while it equals the built-in's copy |
+| kirodotdev/KiroCrew#53428 | `pod_up`'s `env` also takes `KIROCREW_FAKE_ACP_SCRIPT` and `KIROCREW_DEV_FAKE_USAGE_FILE`, each an absolute path to a file | `_vendored.py` (the app's copy of the check). The `pod_up` description in `app.json` keeps the built-in's words, since an adopted host serves a tool only while it equals the built-in's copy (until kirodotdev/KiroCrew#56048, below) |
+| kirodotdev/KiroCrew#56048 | Chats run only Kiro Crew's own KAS engine. `pod_up`'s `env` takes `KIROCREW_BUNDLED_KAS_DIR`, a fake engine root written by `python -m kiro_crew.testing.fake_kas_engine DIR`, beside the two fake files, and refuses the old agent-binary key with that migration | `_vendored.py`, `app.json`, `skills/pod-e2e/SKILL.md`; `capture/` runs stub scenes on the harness's fake engine root and live scenes on the gateway's own engine, signed in with an exported `KIRO_API_KEY`. The `pod_up` description changed, so a host that adopted this app under its pin lists `pod_up` only once Kiro Crew's pin row refreezes `deletedCopy.agentTools` from this release |
 
 Test-only changes carried with them: kirodotdev/KiroCrew#31863 (synthetic credentials,
 read here from `kiro_crew.testing.synthetic_credentials`), kirodotdev/KiroCrew#33542 and
@@ -368,3 +414,12 @@ must be the ported tree.
 4. Check that both files name the same `C`, and that GitHub serves it.
 5. The catalog PR stays a draft, labelled hold-for-release, until the Kiro Crew
    release that ships adoption is published.
+
+For a release after the pin (1.2.0 and later), the pin row does not change: it stays
+at `f418e7b` with its frozen 1.1.9 tool block, which `adoption_pin.py verify` keeps.
+Before moving the KiroCrewApps row to a new commit `C`, run
+`python3 scripts/adoption_pin.py ceiling <checkout of C>` in a Kiro Crew checkout:
+its last line says how many tools an adopted host lists at once and how many wait
+for the owner's approval. Set `minKiroCrewVersion` in `C` to the first Kiro Crew
+release whose rule holds the changed and new tools for approval, so an older Kiro
+Crew refuses the update and keeps listing the 1.1.9 tools.
