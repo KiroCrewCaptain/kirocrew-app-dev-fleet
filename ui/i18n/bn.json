@@ -461,6 +461,7 @@
       "remote_job_stopped": "হোস্টের কাজ থামানো হয়েছে।",
       "already_running": "আগেই চলছে",
       "already_stopped": "আগেই বন্ধ",
+      "recorded_for_next_boot": "চালু রাখা হয়েছে; পরের চালুতে প্রযোজ্য",
       "already_gone": "আগেই সরানো হয়েছে",
       "provision_elsewhere": "অন্য কোথাও তৈরি হচ্ছে",
       "live_changed_elsewhere": "অন্য কোথাও বদলেছে",

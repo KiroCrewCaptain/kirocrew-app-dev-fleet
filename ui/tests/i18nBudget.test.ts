@@ -1,8 +1,9 @@
 /**
  * A ratchet on how much the page says, so the text stays short.
  *
- *  - the English catalog holds at most 10,456 characters: 10,280 of the app's own text
- *    (raised from 10,200 for the head commit a fork's confirm names and the line shown
+ *  - the English catalog holds at most 10,486 characters: 10,310 of the app's own text
+ *    (raised from 10,280 for a running pod left running with settings for its next start,
+ *    from 10,200 for the head commit a fork's confirm names and the line shown
  *    when it cannot be read, from 9,850 for an existing machine attached over SSH, from 9,500 for the
  *    checkout choice, a host being removed, and what a remote start sent) plus exactly
  *    the 176 characters of Kiro Crew's two attach risk sentences (`pages.coreNotices`),
@@ -21,7 +22,7 @@ import { CATALOGS } from '../src/i18n'
 
 type Tree = { [key: string]: string | Tree }
 
-const EN_TOTAL = 10280 + 176
+const EN_TOTAL = 10310 + 176
 const LINE = 80
 const LONG = 200
 const RATIO = 1.3

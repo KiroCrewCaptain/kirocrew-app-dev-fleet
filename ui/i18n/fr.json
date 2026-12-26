@@ -472,6 +472,7 @@
       "remote_job_stopped": "Tâche de l'hôte arrêtée.",
       "already_running": "Déjà en cours",
       "already_stopped": "Déjà arrêté",
+      "recorded_for_next_boot": "Laissé en cours ; s'applique au prochain démarrage",
       "already_gone": "Déjà supprimé",
       "provision_elsewhere": "Compilé ailleurs",
       "live_changed_elsewhere": "Modifié ailleurs",

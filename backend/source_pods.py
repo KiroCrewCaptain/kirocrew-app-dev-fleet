@@ -1363,8 +1363,9 @@ async def _run(j: Job, source: Source, confirm: tuple[object, object], verbs: Po
             # commit is restarted below.
             j.steps[step] = "skipped"
         else:
-            await _start_pod(j, verbs)
-            if not j.host:
+            # Marked only when the pod was started: an ``up`` that found it running
+            # left it on the commit it booted from, so a later run still restarts it.
+            if await _start_pod(j, verbs) and not j.host:
                 await _mark(path, BOOTED, resolved.oid)
             j.steps[step] = "done"
         j.status = "done"
@@ -1407,7 +1408,12 @@ async def _build(j: Job, verbs: PodVerbs) -> None:
     raise SourceError("build_failed", "The build did not finish within 30 minutes.")
 
 
-async def _start_pod(j: Job, verbs: PodVerbs) -> None:
+#: What ``up`` answers for a pod it found running and left running, not started.
+_NOT_STARTED = ("already_running", "recorded_for_next_boot")
+
+
+async def _start_pod(j: Job, verbs: PodVerbs) -> bool:
+    """Start or restart the job's pod; whether it was started from the worktree now."""
     body: dict[str, Any] = {"worktree": j.name}
     if j.host:
         body["host"] = j.host
@@ -1419,6 +1425,7 @@ async def _start_pod(j: Job, verbs: PodVerbs) -> None:
         raise SourceError("busy_elsewhere" if doc.get("code") == "busy_elsewhere" else "start_failed", why)
     port = doc.get("port")
     j.port = port if isinstance(port, int) else None
+    return verb == "restart" or doc.get("code") not in _NOT_STARTED
 
 
 async def _running(name: str) -> bool:

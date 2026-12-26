@@ -472,6 +472,7 @@
       "remote_job_stopped": "Tarefa do host parada.",
       "already_running": "Já em execução",
       "already_stopped": "Já parado",
+      "recorded_for_next_boot": "Mantido em execução; vale no próximo início",
       "already_gone": "Já removido",
       "provision_elsewhere": "Compilando em outro lugar",
       "live_changed_elsewhere": "Alterado em outro lugar",

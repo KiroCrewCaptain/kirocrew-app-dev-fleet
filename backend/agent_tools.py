@@ -145,16 +145,25 @@ def _pod_start_reply(args: dict[str, Any], _pu_resp: dict[str, Any], verb: str) 
         return _answer(_pu_err)
     _pu_port = _pu_resp.get("port")
     _pu_base = _pu_resp.get("base_url") or (f"http://127.0.0.1:{_pu_port}" if _pu_port else "")
-    _pu_state = "restarted with its data kept" if verb == "restart" else "up"
+    # A pod that already ran was left running: settings given now wait for its restart.
+    _pu_recorded = _pu_resp.get("code") == "recorded_for_next_boot"
+    if verb == "restart":
+        _pu_state = "restarted with its data kept"
+    elif _pu_recorded or _pu_resp.get("code") == "already_running":
+        _pu_state = "already up"
+    else:
+        _pu_state = "up"
     _pu_lines = [
         f"Pod `{_pu_worktree}` is {_pu_state} on port {_pu_port}.",
         f"base_url: {_pu_base}",
     ]
+    if _pu_resp.get("notice"):
+        _pu_lines.append(f"note: {_pu_resp['notice']}")
     if _pu_resp.get("checkout"):
         _pu_lines.append(f"checkout: {_pu_resp['checkout']}")
     if pod_cli.limits_not_enforced(_pu_resp):
         _pu_lines.append(NOT_ENFORCED_TEXT)
-    elif _pu_resp.get("memory") or _pu_resp.get("cpu"):
+    elif not _pu_recorded and (_pu_resp.get("memory") or _pu_resp.get("cpu")):
         _pu_lines.append(f"limits: memory={_pu_resp.get('memory')} cpu={_pu_resp.get('cpu')}")
     _pu_lines.append(
         "Read and drive its API with pod_api (GET and HEAD to read; POST, PUT, PATCH and "

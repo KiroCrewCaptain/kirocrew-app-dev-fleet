@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from backend import _vendored, repository, runtime
+from backend import _vendored, agent_pod_api, agent_tools, repository, runtime
 from backend import worktree_ops_pods as pods
 
 
@@ -84,3 +84,38 @@ def test_the_env_read_keeps_the_pin_read_as_it_was(tmp_path: Path) -> None:
     assert pods._read_pin_strict(files, "feat-x") == (True, "/wt")
     assert pods._read_env_strict(files, "feat-x") == {"CHECKOUT": "/wt", "MEMORY": "4G"}
     assert pods._read_pin_strict(files, "other") == (False, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [
+    {"memory": "16G"},
+    {"env": ["KIROCREW_FAKE_ACP_SCRIPT={script}"]},
+    {"sign_in": "api_key"},
+])
+async def test_the_pod_up_tool_says_the_settings_wait_for_a_restart(
+    tmp_path: Path, args: dict[str, Any],
+) -> None:
+    """The agent reads the tool's text: the pod was left running, nothing new is in force."""
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    script = tmp_path / "script.json"
+    script.write_text("{}", encoding="utf-8")
+    if "env" in args:
+        args = {"env": [e.format(script=script) for e in args["env"]]}
+    # What the CLI answers for a running pod it recorded settings for: the recorded ceiling.
+    locked = AsyncMock(return_value={"ok": True, "checkout": str(wt), "port": 9201, "memory": "16G", "cpu": ""})
+
+    async def _run(op: Any) -> dict[str, Any]:
+        return await op()
+
+    with ExitStack() as s:
+        s.enter_context(patch.object(repository, "_find_worktree", AsyncMock(return_value=({"path": str(wt)}, None))))
+        s.enter_context(patch.object(pods, "_already_running", AsyncMock(return_value=_running(str(wt)))))
+        s.enter_context(patch.object(runtime, "_load_cfg", lambda: _env_dir(tmp_path, None)))
+        s.enter_context(patch.object(pods, "_pod_up_locked", locked))
+        s.enter_context(patch.object(agent_pod_api, "_run_op", _run))
+        text = (await agent_tools.pod_up({"worktree": "feat-x", **args}))["text"]
+    assert locked.await_count == 1, text
+    assert f"note: {pods.RECORDED_NOTE}" in text.splitlines()
+    assert "limits:" not in text
+    assert "Pod `feat-x` is already up on port 9201." in text.splitlines()

@@ -483,6 +483,7 @@
       "remote_job_stopped": "Задание хоста остановлено.",
       "already_running": "Уже запущен",
       "already_stopped": "Уже остановлен",
+      "recorded_for_next_boot": "Оставлен запущенным; применится при следующем запуске",
       "already_gone": "Уже удалён",
       "provision_elsewhere": "Собирается в другом месте",
       "live_changed_elsewhere": "Изменено в другом месте",

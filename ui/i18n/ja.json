@@ -450,6 +450,7 @@
       "remote_job_stopped": "ホストのジョブが停止。",
       "already_running": "すでに実行中",
       "already_stopped": "すでに停止済み",
+      "recorded_for_next_boot": "実行中のまま。次回の起動で反映",
       "already_gone": "すでに削除済み",
       "provision_elsewhere": "別の場所でビルド中",
       "live_changed_elsewhere": "別の場所で変更済み",

@@ -450,6 +450,7 @@
       "remote_job_stopped": "主机任务已停止。",
       "already_running": "已在运行",
       "already_stopped": "已停止",
+      "recorded_for_next_boot": "保持运行，下次启动时生效",
       "already_gone": "已被移除",
       "provision_elsewhere": "正在别处构建",
       "live_changed_elsewhere": "已在别处更改",

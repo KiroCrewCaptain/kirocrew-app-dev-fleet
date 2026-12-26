@@ -461,6 +461,7 @@
       "remote_job_stopped": "Ana makine işi durdu.",
       "already_running": "Zaten çalışıyor",
       "already_stopped": "Zaten durmuş",
+      "recorded_for_next_boot": "Çalışmaya devam ediyor; bir sonraki başlatmada geçerli",
       "already_gone": "Zaten kaldırılmış",
       "provision_elsewhere": "Başka yerde derleniyor",
       "live_changed_elsewhere": "Başka yerde değişti",

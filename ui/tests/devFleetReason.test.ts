@@ -1,6 +1,6 @@
 /** The page's reading of captured CLI output: logger records out, the CLI's own refusal first. */
 import { describe, it, expect } from 'vitest'
-import { cleanReason, isLogRecord, splitReason } from '../src/devFleetReason'
+import { cleanReason, isLogRecord, outcomeToast, splitReason } from '../src/devFleetReason'
 
 describe('a reason from captured output', () => {
   it.each([
@@ -39,5 +39,14 @@ describe('a reason from captured output', () => {
     const { summary, details } = splitReason('x'.repeat(500))
     expect(summary.length).toBe(300)
     expect(details.length).toBe(500)
+  })
+})
+
+describe('a pod start that recorded settings for the next boot', () => {
+  it('says the pod was left running and the change waits for its next start', () => {
+    expect(outcomeToast({ ok: true, code: 'recorded_for_next_boot' }, 'Pod feat is up', 'failed')).toEqual({
+      text: 'Left running; applies at next start',
+      type: 'info',
+    })
   })
 })

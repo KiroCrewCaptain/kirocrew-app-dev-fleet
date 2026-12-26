@@ -461,6 +461,7 @@
       "remote_job_stopped": "Host job stopped.",
       "already_running": "Already running",
       "already_stopped": "Already stopped",
+      "recorded_for_next_boot": "Left running; applies at next start",
       "already_gone": "Already removed",
       "provision_elsewhere": "Building elsewhere",
       "live_changed_elsewhere": "Changed elsewhere",

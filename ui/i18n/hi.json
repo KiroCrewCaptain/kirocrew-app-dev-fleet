@@ -461,6 +461,7 @@
       "remote_job_stopped": "होस्ट जॉब रोका गया।",
       "already_running": "पहले से चल रहा है",
       "already_stopped": "पहले से बंद",
+      "recorded_for_next_boot": "चलता छोड़ा; अगली बार शुरू होने पर लागू",
       "already_gone": "पहले से हटाया गया",
       "provision_elsewhere": "कहीं और बन रहा है",
       "live_changed_elsewhere": "कहीं और बदला गया",

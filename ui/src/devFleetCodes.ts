@@ -13,6 +13,8 @@ const CODE_KEYS: Record<string, string> = {
   // Something other than this app already did what the action asked.
   already_running: 'pages.devFleetPage.already_running',
   already_stopped: 'pages.devFleetPage.already_stopped',
+  // A running pod was left running; the settings it was given wait for its next start.
+  recorded_for_next_boot: 'pages.devFleetPage.recorded_for_next_boot',
   already_gone: 'pages.devFleetPage.already_gone',
   provision_elsewhere: 'pages.devFleetPage.provision_elsewhere',
   // The live target moved since the page read it (Kiro Crew's cutover codes).

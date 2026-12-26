@@ -31,6 +31,8 @@ from backend import source_pods as sp
 
 A = "a" * 40
 B = "b" * 40
+#: The chain's own read of the running pods, before a fixture stands in for it.
+_REAL_RUNNING = sp._running
 C = "c" * 40
 D = "d" * 40
 E = "e" * 40
@@ -624,6 +626,7 @@ class Chain:
         self.verbs: list[tuple[str, dict]] = []
         self.audit: list[tuple[str, str, str]] = []
         self.build_fails = False
+        self.up_code = ""
         self.gate = asyncio.Event()
         self.gate.set()
 
@@ -636,6 +639,8 @@ class Chain:
             if self.build_fails:
                 return {"status": "done", "exit_code": 1, "output": ["boom"], "_status": 200}
             return {"status": "done", "exit_code": 0, "_status": 200}
+        if verb == "up" and self.up_code:
+            return {"ok": True, "port": 9123, "code": self.up_code, "_status": 200}
         return {"ok": True, "port": 9123, "_status": 200}
 
 
@@ -808,6 +813,26 @@ async def test_a_pod_still_on_an_older_commit_is_restarted(chain: Chain) -> None
     view = await _finish(chain, "feat/x")
     assert view["status"] == "done" and _steps(view)["build"] == "skipped" and _steps(view)["start"] == "done"
     assert [v for v, _ in chain.verbs] == ["restart"] and chain.records[path]["booted"] == B
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["already_running", "recorded_for_next_boot"])
+async def test_a_pod_up_left_running_is_not_marked_booted(
+    chain: Chain, monkeypatch: pytest.MonkeyPatch, code: str,
+) -> None:
+    """``pod ls`` fails, so the chain uses ``up``; the pod runs on, still on the older commit."""
+    from backend import pod_cli
+
+    async def _no_listing() -> Any:
+        raise RuntimeError("pod ls failed")
+
+    path = _current_at_b(chain, built=B, booted=A)
+    monkeypatch.setattr(sp, "_running", _REAL_RUNNING)
+    monkeypatch.setattr(pod_cli, "listing", _no_listing)
+    chain.up_code = code
+    view = await _finish(chain, "feat/x")
+    assert view["status"] == "done" and [v for v, _ in chain.verbs] == ["up"]
+    assert chain.records[path]["booted"] == A
 
 
 @pytest.mark.asyncio
