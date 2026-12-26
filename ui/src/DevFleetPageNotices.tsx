@@ -169,7 +169,9 @@ export function DevFleetStandingNotes({ notes, id }: { notes: StandingNotes; id:
           <Info size={14} className="lucide-inline" aria-hidden />
           <span className="dfl-note-text">
             {i18nT('pages.devFleetPage.the_primary_checkout_this_fleet_is_discovered_fr')}:{' '}
-            <code className="dfl-note-code">{notes.inferredRepo}</code>
+            <code className="dfl-note-code">{notes.inferredRepo}</code>{' '}
+            {/* Read only until chosen: no fetch, so "behind" counts are from the last one. */}
+            <span data-testid="inferred-main-checkout-not-fetched">{i18nT('pages.devFleetPage.inferred_not_fetched')}</span>
           </span>
           {notes.onChooseRepo ? (
             <button type="button" className="dfl-link" onClick={notes.onChooseRepo} aria-haspopup="dialog" data-testid="inferred-main-checkout-choose">

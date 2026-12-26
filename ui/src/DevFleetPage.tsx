@@ -49,7 +49,7 @@ import { MovedSourcesStrip, SourcePickerDialog, type SourcePreset } from './DevF
 import { ReasonText, outcomeToast, reasonSummary, remoteFailureReason } from './devFleetReason'
 import { DEV_FLEET_CSS } from './DevFleetPageStyles'
 import {
-  fetchHosts, remoteRow, fetchRemotePod, closeRemoteLink, hostHasPodRoom, hostTakesPods, fetchRemotePodLogs, fetchSignIn, hostsPollMs, remotePodPollMs, podPhaseWord, type PodPhaseWord, type RemotePodState, removeHost as removeHostCall, forgetHost as forgetHostCall, podIsOnHost, LOCAL_HOST_ID, type Host,
+  fetchHosts, remoteRow, fetchRemotePod, closeRemoteLink, hostHasPodRoom, hostTakesPods, fetchRemotePodLogs, fetchSignIn, hostsPollMs, remotePodPollMs, podPhaseWord, type PodPhaseWord, type RemotePodState, removeHost as removeHostCall, forgetHost as forgetHostCall, remotePodRead, podIsOnHost, LOCAL_HOST_ID, type Host,
   remoteSendOf, type RemoteSend,
 } from './devFleetHosts'
 import { detachHost } from './devFleetAttach'
@@ -390,7 +390,7 @@ export default function DevFleetPage() {
     queries: remotePodNames.map((podName) => ({
       queryKey: appQueryKey('host-pod', remoteHostId(), podName),
       queryFn: () => fetchRemotePod(remoteHostId() as string, podName),
-      refetchInterval: (query: { state: { data?: RemotePodState } }) => remotePodPollMs(query.state.data, pageVisible),
+      refetchInterval: (query: { state: { data?: RemotePodState; error?: unknown } }) => remotePodPollMs(query.state.data, pageVisible, !!query.state.error),
       refetchIntervalInBackground: false,
       retry: false,
     })),
@@ -398,8 +398,10 @@ export default function DevFleetPage() {
   const remotePods: Record<string, RemotePodState | undefined> = {}
   const remotePodUnread: Record<string, boolean> = {}
   remotePodNames.forEach((podName, i) => {
-    remotePods[podName] = remotePodReads[i]?.data
-    remotePodUnread[podName] = !remotePodReads[i]?.data && !!remotePodReads[i]?.error
+    // Reads that keep failing do not leave the last good answer standing (`remotePodRead`).
+    const r = remotePodRead(remoteHostId() as string, podName, remotePodReads[i] ?? {})
+    remotePods[podName] = r.data
+    remotePodUnread[podName] = r.failed
   })
   remoteInFlightRef.current = Object.values(remotePods).some((s) => !s || s.inFlight)
   // The pods on every other remote host, read the same way (the same query per pod), so a
@@ -412,14 +414,14 @@ export default function DevFleetPage() {
     queries: otherPodKeys.map(({ job, podName }) => ({
       queryKey: appQueryKey('host-pod', job, podName),
       queryFn: () => fetchRemotePod(job, podName),
-      refetchInterval: (query: { state: { data?: RemotePodState } }) => remotePodPollMs(query.state.data, pageVisible),
+      refetchInterval: (query: { state: { data?: RemotePodState; error?: unknown } }) => remotePodPollMs(query.state.data, pageVisible, !!query.state.error),
       refetchIntervalInBackground: false,
       retry: false,
     })),
   })
   const podRead: Record<string, { data?: RemotePodState; failed: boolean }> = {}
   otherPodKeys.forEach(({ job, podName }, i) => {
-    podRead[job + '/' + podName] = { data: otherPodReads[i]?.data, failed: !otherPodReads[i]?.data && !!otherPodReads[i]?.error }
+    podRead[job + '/' + podName] = remotePodRead(job, podName, otherPodReads[i] ?? {})
   })
   const chosenJob = remoteHostId()
   if (chosenJob) for (const podName of remotePodNames) podRead[chosenJob + '/' + podName] = { data: remotePods[podName], failed: remotePodUnread[podName] }
@@ -1418,6 +1420,9 @@ export default function DevFleetPage() {
     // Every status read of its pods failed: the host's "Online" is not known any more.
     .map((h) => (h.podNames.length && h.podNames.every((n) => podRead[(h.jobId || h.id) + '/' + n]?.failed) ? { ...h, unreachable: true } : h))
   const selectedRemote = selectedHost && selectedHost !== localId ? remotes.find((h) => h.id === selectedHost) ?? null : null
+  // The host chosen in the rail is not in the list just read: its side stays empty with a
+  // note, never this computer's pods, so a Stop or a Remove there cannot land here.
+  const lostHost = !!selectedHost && selectedHost !== localId && !selectedRemote
   const hostId = selectedRemote?.id ?? localId
   const localPods = wts.filter((w) => !w.is_main && w.running && podIsOnHost(w, localId, localId)).length
   const remoteNames = new Set(remotePodNames)
@@ -1470,7 +1475,11 @@ export default function DevFleetPage() {
     else if (s.inFlight) remoteProv[podName] = { status: 'running', lines: [i18nT('pages.devFleetPage.remote_phase', { phase: s.phase, host: selectedRemote?.name ?? '' })], startedAt: started }
   }
   const errMessage = (e: unknown) => (e ? (e instanceof Error ? e.message : String(e)) : null)
-  const hostsError = errMessage(hostsQueryError)
+  const hostsQueryMessage = errMessage(hostsQueryError)
+  // A list the gateway could not read (its hosts kept, each marked) says so on the rail.
+  const hostsError = hostsQueryMessage
+    || (hostsState?.available && hostsState.unavailable && hostsState.unavailable.code !== 'hosts_need_newer_kiro_crew'
+      ? hostsState.unavailable.error : null)
   const signInError = errMessage(signInQueryError)
 
   async function removeHost(h: Host) {
@@ -1505,6 +1514,8 @@ export default function DevFleetPage() {
     const ok = await askConfirm(i18nT('pages.devFleetPage.detach_host_name', { name: h.name }), (
       <span data-testid="fleet-detach-confirm">
         <span style={{ display: 'block' }}>{i18nT('pages.devFleetPage.detach_keeps')}</span>
+        {/* Kiro Crew stops the pods Dev Fleet runs there before it lets the machine go. */}
+        {h.podNames.length ? <span style={{ display: 'block' }} data-testid="fleet-detach-stops-pods">{i18nT('pages.devFleetPage.detach_stops_pods', { count: h.podNames.length })}</span> : null}
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
           <input type="checkbox" onChange={(e) => { clean.on = e.target.checked }} data-testid="fleet-detach-clean" />
           {i18nT('pages.devFleetPage.also_delete_pods_folder')}
@@ -1660,7 +1671,7 @@ export default function DevFleetPage() {
       <div className="dfl-two">
         <DevFleetHostRail
           localId={localId} localPods={podsUnreadable ? null : localPods} remotes={remotes} hostsError={hostsError}
-          selected={hostId} onSelect={(id) => setSelectedHost(id === localId ? null : id)}
+          selected={lostHost && selectedHost ? selectedHost : hostId} onSelect={(id) => setSelectedHost(id === localId ? null : id)}
           onAddHost={() => setAddHostOpen(true)} onRemoveHost={(h) => { void removeHost(h) }} removing={hostBusy}
           signIn={signInState} onSignIn={() => setSignInOpen(true)} maxPodsPerHost={maxPodsPerHost}
           onSignInChanged={() => { queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') }) }}
@@ -1679,12 +1690,12 @@ export default function DevFleetPage() {
           <DevFleetMainStrip w={mainRow} c={listCtx} />
           <MovedSourcesStrip refresh={movedReads} onPull={(m) => setPicker({ source: m.source, stopAfter: 'start', autoStart: true })} />
           <DevFleetRowLists
-            pods={pods} branches={branches} hostLabel={selectedRemote ? selectedRemote.name : null}
+            pods={lostHost ? [] : pods} branches={lostHost ? [] : branches} hostLabel={selectedRemote ? selectedRemote.name : null}
             podsCtx={selectedRemote ? { ...hostCtx, prov: { ...listCtx.prov, ...remoteProv }, dismissProv: async (n: string) => { if (n in remoteProv) setRemoteDismissed((d) => ({ ...d, [n]: true })); else await listCtx.dismissProv(n) }, closeRemoteLink: (n: string) => { void closeLink(n) } } : undefined}
             branchesCtx={selectedRemote
               ? hostCtx
               : podsUnreadable ? { ...listCtx, podsAvailable: false, stateUnknown: true } : undefined}
-            note={selectedRemote && !remoteReady
+            note={lostHost ? i18nT('pages.devFleetPage.host_not_listed') : selectedRemote && !remoteReady
               ? i18nT(
                 // Being removed, or failing to be: say that, never "not online yet".
                 selectedRemote.removing
@@ -1736,14 +1747,17 @@ export default function DevFleetPage() {
         }}
       />}
       {addHostOpen && <AddHostDialog
-        open onClose={() => setAddHostOpen(false)} hosts={hostsState} hostsError={hostsError}
+        open onClose={() => setAddHostOpen(false)} hosts={hostsState} hostsError={hostsQueryMessage}
         onLaunched={(hostId) => {
           setOffRail((l) => [...l, hostId])
           queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
         }}
-        onAdded={(hostId) => {
+        onAdded={(hostId, attached) => {
           setOffRail((l) => l.filter((id) => id !== hostId))
-          notify(i18nT('pages.devFleetPage.host_launch_started'), { type: 'success' })
+          // An existing machine is attached, not launched; its check decides what is said.
+          if (!attached) notify(i18nT('pages.devFleetPage.host_launch_started'), { type: 'success' })
+          else if (attached.canRunPods) notify(i18nT('pages.devFleetPage.host_attached'), { type: 'success' })
+          else notify(i18nT('pages.devFleetPage.host_attached_no_pods'), { type: 'error' })
           if (hostId) setLaunchedHere((l) => [...l, hostId])
           queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
         }}

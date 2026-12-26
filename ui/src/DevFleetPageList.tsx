@@ -421,7 +421,7 @@ function Row({ w, c }: { w: Worktree; c: DevFleetListCtx }) {
               {w.remote_host ? (
                 <span className="dfl-clip">{w.remote_send_fresh && remoteFact(w.remote_send) ? <span className="dfl-tag" data-testid={`fleet-remote-fact-${w.name}`}>{remoteFact(w.remote_send)}</span> : null}</span>
               ) : (
-                <span className="dfl-mut dfl-clip" title={behind > 0 ? i18nT('pages.devFleetPage.commits_behind_main_2', { count: behind }) : i18nT('pages.devFleetPage.up_to_date_with_main')}>
+                <span className="dfl-mut dfl-clip" title={[behind > 0 ? i18nT('pages.devFleetPage.commits_behind_main_2', { count: behind }) : i18nT('pages.devFleetPage.up_to_date_with_main'), c.fleet?.main_repo_inferred ? i18nT('pages.devFleetPage.not_fetched') : ''].filter(Boolean).join(' \u00b7 ')}>
                   {behind > 0 ? <span style={{ marginRight: 8 }}>{'\u2193'}{fmtNumber(behind)}</span> : null}{c.relTime(w.last_updated_at)}
                 </span>
               )}
@@ -465,6 +465,8 @@ export function DevFleetMainStrip({ w, c }: { w: Worktree | undefined; c: DevFle
           : <span className="dfl-mut" title={i18nT('pages.devFleetPage.the_primary_checkout_this_fleet_is_discovered_fr')}>{i18nT('pages.devFleetPage.main')}</span>}
         <LiveBadges w={w} c={c} />
         {(w.behind ?? 0) > 0 ? <span className="dfl-mut" title={i18nT('pages.devFleetPage.commits_behind_main_2', { count: w.behind ?? 0 })}>{'\u2193'}{fmtNumber(w.behind ?? 0)}</span> : null}
+        {/* A checkout nobody chose is not fetched: its count is from the last fetch. */}
+        {(w.behind ?? 0) > 0 && c.fleet?.main_repo_inferred ? <span className="dfl-tag" data-testid="fleet-main-not-fetched">{i18nT('pages.devFleetPage.not_fetched')}</span> : null}
         <span className="dfl-mut">{c.relTime(w.last_updated_at)}</span>
         {c.fleet?.main_repo ? (
           <>

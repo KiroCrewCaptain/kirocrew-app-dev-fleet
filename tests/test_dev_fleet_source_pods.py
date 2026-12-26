@@ -629,9 +629,13 @@ class Chain:
         self.up_code = ""
         self.gate = asyncio.Event()
         self.gate.set()
+        #: What each status read of a pod on another host answers, in turn; the last stays.
+        self.remote: list[dict] = [{"ok": True, "status": "up", "phase": "up", "in_flight": False, "_status": 200}]
 
     async def verb(self, verb: str, body: dict) -> dict:
         self.verbs.append((verb, dict(body)))
+        if verb == "status":
+            return dict(self.remote.pop(0) if len(self.remote) > 1 else self.remote[0])
         if verb == "provision":
             await self.gate.wait()
             return {"ok": True, "run_id": "r1", "_status": 200}
@@ -852,7 +856,53 @@ async def test_a_remote_host_builds_there(chain: Chain, monkeypatch: pytest.Monk
     view = await _finish(chain, "feat/x", host="0f0f0f0f0f0f")
     assert view["status"] == "done" and view["host"] == "0f0f0f0f0f0f"
     assert _steps(view)["build"] == "skipped"
-    assert chain.verbs == [("up", {"worktree": "feat-x", "host": "0f0f0f0f0f0f"})]
+    assert chain.verbs == [
+        ("up", {"worktree": "feat-x", "host": "0f0f0f0f0f0f"}),
+        ("status", {"worktree": "feat-x", "host": "0f0f0f0f0f0f"}),
+    ]
+
+
+_STARTING = {"ok": True, "status": "down", "phase": "provisioning", "in_flight": True, "_status": 200}
+
+
+@pytest.mark.asyncio
+async def test_a_remote_start_is_starting_until_the_pod_answers(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sending the start is not the pod being up: the step stays active while the host builds."""
+    monkeypatch.setattr(hosts_seam, "pod_host_refusal", lambda _h: None)
+    monkeypatch.setattr(sp, "_PROVISION_POLL_SECS", 0.0)
+    chain.remote = [dict(_STARTING), {"ok": False, "error": "no answer", "_status": 502}, dict(_STARTING),
+                    {"ok": True, "status": "up", "phase": "up", "in_flight": False, "port": 7400, "_status": 200}]
+    seen: list[str] = []
+    real = chain.verb
+
+    async def _verb(verb: str, body: dict) -> dict:
+        if verb == "status":
+            seen.append(_steps(sp._JOBS[next(iter(sp._JOBS))].view())["start"] + "/" + sp._JOBS[next(iter(sp._JOBS))].status)
+        return await real(verb, body)
+
+    chain.verb = _verb  # type: ignore[method-assign]
+    view = await _finish(chain, "feat/x", host="0f0f0f0f0f0f")
+    assert seen and set(seen) == {"active/running"}
+    assert view["status"] == "done" and _steps(view)["start"] == "done" and view["port"] == 7400
+    assert [v for v, _b in chain.verbs].count("status") == 4
+
+
+@pytest.mark.asyncio
+async def test_a_failed_build_on_the_host_fails_the_start(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hosts_seam, "pod_host_refusal", lambda _h: None)
+    chain.remote = [dict(_STARTING), {"ok": True, "status": "failed", "phase": "failed", "failed": True,
+                                      "error": "The build failed: npm ERR", "_status": 200}]
+    view = await _finish(chain, "feat/x", host="0f0f0f0f0f0f")
+    assert view["status"] == "failed" and _steps(view)["start"] == "failed"
+    assert view["code"] == "start_failed" and "npm ERR" in view["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_never_answers_leaves_the_start_unconfirmed(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hosts_seam, "pod_host_refusal", lambda _h: None)
+    chain.remote = [{"ok": False, "error": "no answer", "_status": 502}]
+    view = await _finish(chain, "feat/x", host="0f0f0f0f0f0f")
+    assert view["status"] == "failed" and view["code"] == "start_unconfirmed"
 
 
 @pytest.mark.asyncio

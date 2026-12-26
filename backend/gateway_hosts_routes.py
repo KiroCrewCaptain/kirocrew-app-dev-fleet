@@ -19,6 +19,8 @@ Routes, under ``/api/apps/dev-fleet/``:
     ``{ok, host}`` at once; the launch runs in the background for about ten minutes.
 ``POST hosts/remove``
     Body ``{job_id}``. DELETES the machine Dev Fleet launched. Answers ``{ok, host}``.
+    The machine's owner alone: a Shared Crew teammate is refused, as core refuses them
+    the delete of a remote Crew (``remote_crew.delete``).
 ``POST host-pod``
     Body ``{job_id, name, verb, lines?}`` with ``verb`` ``status``, ``logs`` or ``close``:
     a pod on another host, for the rail's "Pods on <host>", the logs panel, and closing
@@ -32,7 +34,9 @@ Routes, under ``/api/apps/dev-fleet/``:
     reads when it opens. The AWS CLI runs only when the owner asks to register one.
 ``POST aws-profiles``
     Body ``{name, region}``. Registers a profile the AWS CLI reports. Only here: no agent
-    tool registers a profile.
+    tool registers a profile. The machine's owner alone: a Shared Crew
+    teammate is refused, as core refuses them its own profile routes
+    (``saved_credentials.write``).
 
 A refusal is ``{ok: false, code, error}`` with the status ``hosts_seam.status`` gives.
 No answer carries a key, a token or a profile credential: the registry holds names and
@@ -88,7 +92,7 @@ async def handle_host_add(request: web.Request) -> web.Response:
 
 
 @_require_enabled
-@_require_owner_human("dev_fleet_host_remove")
+@_require_owner_human("dev_fleet_host_remove", host_only=True)
 async def handle_host_remove(request: web.Request) -> web.Response:
     """POST /api/apps/dev-fleet/hosts/remove: delete a host Dev Fleet launched."""
     body, err = await _object_body(request)
@@ -162,7 +166,7 @@ async def handle_profiles(request: web.Request) -> web.Response:
 
 
 @_require_enabled
-@_require_owner_human("dev_fleet_aws_profile_add")
+@_require_owner_human("dev_fleet_aws_profile_add", host_only=True)
 async def handle_profile_add(request: web.Request) -> web.Response:
     """POST /api/apps/dev-fleet/aws-profiles: register a profile, for the owner alone."""
     body, err = await _object_body(request)

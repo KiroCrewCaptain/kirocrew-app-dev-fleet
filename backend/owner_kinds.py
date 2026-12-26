@@ -106,6 +106,14 @@ async def _discard_facts(args: dict[str, Any]) -> dict[str, Any]:
         detail = await fleet_tool._detail(name)
     except fleet_tool.FleetError as exc:
         raise Refused(exc.code, exc.text, 404) from None
+    if detail.get("dirty_tracked"):
+        # The removal refuses changed tracked files of a branch that is not merged, every
+        # time: the owner is not asked for a discard that cannot happen.
+        raise Refused(
+            "tracked_changes",
+            f"{name} has changes to tracked files, which Dev Fleet does not discard; commit "
+            "or restore them first.",
+        )
     files = [p for p in detail.get("dirty_untracked_paths") or [] if isinstance(p, str)]
     if int(detail.get("dirty_untracked") or len(files)) > len(files):
         # The backend lists at most a sample: the owner cannot consent to files never shown.

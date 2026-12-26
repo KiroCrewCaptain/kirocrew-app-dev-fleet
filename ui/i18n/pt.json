@@ -539,7 +539,16 @@
       "provider": "Provedor",
       "billed_for": "Cobrado: {{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} GB"
+      "size_gb": "{{n}} GB",
+      "inferred_not_fetched": "Nada é buscado nem alterado até você escolhê-lo.",
+      "not_fetched": "não buscado",
+      "host_attached": "Máquina conectada",
+      "host_attached_no_pods": "Máquina conectada, mas ainda não pode rodar pods",
+      "detach_stops_pods_one": "O pod dela lá é parado.",
+      "detach_stops_pods_other": "Os {{count}} pods dela lá são parados.",
+      "host_failed_still_bills": "A máquina ainda roda e cobra até ser removida",
+      "host_not_listed": "Este host não está na lista agora.",
+      "detach_stops_pods_many": "Os {{count}} pods dela lá são parados."
     },
     "coreNotices": {
       "attach_notice": "Um pod ali roda como {{user}} e pode ler e alterar os arquivos desse usuário.",

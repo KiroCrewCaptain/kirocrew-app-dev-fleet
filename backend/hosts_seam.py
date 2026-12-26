@@ -1149,13 +1149,30 @@ async def _read_all(host_seam: Any) -> tuple[Any, Any, Any]:
     return await host_seam.providers(), await host_seam.limits(), await host_seam.list()
 
 
+#: The other hosts of the last list that could be read, with its limits and
+#: capabilities: what a failed read answers, each host marked ``read_failed``, so the
+#: page keeps them (and never takes a click on one for this computer) and says the list
+#: could not be read.
+_LAST_READ: dict[str, Any] = {}
+
+
+def _last_read(out: dict[str, Any]) -> dict[str, Any]:
+    if _LAST_READ:
+        out["hosts"].extend(dict(h, read_failed=True) for h in _LAST_READ["hosts"])
+        out["limits"] = _LAST_READ["limits"]
+        out["capabilities"] = dict(_LAST_READ["capabilities"], launch=False)
+    return out
+
+
 async def overview() -> dict[str, Any]:
     """What ``GET /hosts`` and ``pod_host_ls`` answer: hosts, providers, limits.
 
     This computer is first. ``unavailable`` names why nothing else can be listed or
     launched (``{"code", "error"}``), or is ``None``. The owner's AWS profiles are not
     read here: the page reads them when Add host opens (:func:`registered_profiles`),
-    so the rail's poll costs one ``ctx.hosts`` read and nothing else.
+    so the rail's poll costs one ``ctx.hosts`` read and nothing else. When the list
+    cannot be read, the hosts of the last list read are answered with ``read_failed``
+    (:data:`_LAST_READ`), and nothing can be launched until a read succeeds.
     """
     host_seam = seam()
     profiles = profiles_seam()
@@ -1177,7 +1194,7 @@ async def overview() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - every failure reads as one refusal
         err = seam_error(host_seam, exc)
         out["unavailable"] = {"code": err.code, "error": err.text}
-        return out
+        return _last_read(out)
     hosts = listed if isinstance(listed, list) else []
     rows = {r.get("id"): r for r in raw_providers if isinstance(r, dict)} if isinstance(raw_providers, list) else {}
     for view in (host_view(h) for h in hosts):
@@ -1207,6 +1224,9 @@ async def overview() -> dict[str, Any]:
         register_profile=profiles is not None,
         remote_pods=remote_pods_supported(),
         api_key_sign_in=key_sign_in,
+    )
+    _LAST_READ.update(
+        hosts=[dict(h) for h in out["hosts"][1:]], limits=out["limits"], capabilities=out["capabilities"]
     )
     return out
 

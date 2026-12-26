@@ -539,7 +539,16 @@
       "provider": "Proveedor",
       "billed_for": "Se factura: {{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} GB"
+      "size_gb": "{{n}} GB",
+      "inferred_not_fetched": "No se descarga ni cambia nada hasta que lo elijas.",
+      "not_fetched": "sin descargar",
+      "host_attached": "Máquina conectada",
+      "host_attached_no_pods": "Máquina conectada, pero aún no puede ejecutar pods",
+      "detach_stops_pods_one": "Su pod allí se detiene.",
+      "detach_stops_pods_other": "Sus {{count}} pods allí se detienen.",
+      "host_failed_still_bills": "La máquina sigue en marcha y cobrando hasta quitarla",
+      "host_not_listed": "Este host no está en la lista ahora mismo.",
+      "detach_stops_pods_many": "Sus {{count}} pods allí se detienen."
     },
     "coreNotices": {
       "attach_notice": "Un pod allí se ejecuta como {{user}} y puede leer y cambiar los archivos de ese usuario.",

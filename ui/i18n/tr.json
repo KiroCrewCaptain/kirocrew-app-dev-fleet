@@ -528,7 +528,15 @@
       "provider": "Sağlayıcı",
       "billed_for": "Ücretlendirilen: {{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} GB"
+      "size_gb": "{{n}} GB",
+      "inferred_not_fetched": "Siz seçene kadar hiçbir şey alınmaz veya değiştirilmez.",
+      "not_fetched": "alınmadı",
+      "host_attached": "Makine bağlandı",
+      "host_attached_no_pods": "Makine bağlandı ama henüz pod çalıştıramıyor",
+      "detach_stops_pods_one": "Oradaki pod'u durdurulur.",
+      "detach_stops_pods_other": "Oradaki {{count}} pod'u durdurulur.",
+      "host_failed_still_bills": "Makine kaldırılana kadar çalışıyor ve ücret yazıyor",
+      "host_not_listed": "Bu host şu anda listede yok."
     },
     "coreNotices": {
       "attach_notice": "Oradaki bir pod {{user}} olarak çalışır ve bu kullanıcının dosyalarını okuyup değiştirebilir.",

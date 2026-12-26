@@ -517,7 +517,14 @@
       "provider": "공급자",
       "billed_for": "과금: {{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} GB"
+      "size_gb": "{{n}} GB",
+      "inferred_not_fetched": "선택할 때까지 가져오거나 바꾸지 않습니다.",
+      "not_fetched": "가져오지 않음",
+      "host_attached": "머신 연결됨",
+      "host_attached_no_pods": "연결됐지만 아직 포드를 실행할 수 없음",
+      "detach_stops_pods_other": "그곳의 포드 {{count}}개는 중지됩니다.",
+      "host_failed_still_bills": "제거할 때까지 머신이 실행되고 요금이 듭니다",
+      "host_not_listed": "이 호스트는 지금 목록에 없습니다."
     },
     "coreNotices": {
       "attach_notice": "그곳의 Pod는 {{user}}(으)로 실행되며 그 사용자의 파일을 읽고 변경할 수 있습니다.",

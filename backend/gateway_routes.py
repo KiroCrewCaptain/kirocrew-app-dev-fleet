@@ -100,7 +100,9 @@ def _require_enabled(handler: _Handler) -> _Handler:
     return _wrapped
 
 
-def _require_owner_human(operation: str) -> Callable[[_Handler], _Handler]:
+def _require_owner_human(
+    operation: str, *, host_only: bool = False
+) -> Callable[[_Handler], _Handler]:
     """The write gate: the dashboard OWNER, on a request that is not an app's.
 
     The context's ``require_owner`` decides, and audits the denial: it admits the
@@ -110,11 +112,15 @@ def _require_owner_human(operation: str) -> Callable[[_Handler], _Handler]:
     which the token middleware sets on every authenticated path (``""`` for a
     dashboard user, the app name for an app token), only picks the wording of the
     refusal, so an app token is told the actual reason.
+
+    *host_only* is for an action core keeps for the machine's owner alone (a security
+    setting, or one that destroys something of the owner's for good): a Shared Crew
+    teammate is refused too, as core's own routes for the same action refuse them.
     """
 
     def _decorate(handler: _Handler) -> _Handler:
         async def _wrapped(request: web.Request) -> web.Response:
-            refused = await require_owner(request, operation)
+            refused = await require_owner(request, operation, host_only=host_only)
             if refused is None:
                 return await handler(request)
             if request.get("app"):

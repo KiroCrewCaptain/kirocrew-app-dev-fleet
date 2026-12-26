@@ -78,8 +78,8 @@ export function AttachHostDialog({ open, onClose, kindSwitch, limitLine, atLimit
   /** "n of max", the attached machines' own count. */
   limitLine: string
   atLimit: boolean
-  /** A host was attached (its preflight may still say what is missing). */
-  onAttached: (jobId: string) => void
+  /** A host was attached, or checked again: whether its check says it can run pods. */
+  onAttached: (jobId: string, canRunPods: boolean) => void
   /** Kiro Crew's risk sentence on the lane's row (`{user}` in it), shown until its attach route names the one for this host. */
   notice?: string
   noticeId?: string
@@ -88,6 +88,8 @@ export function AttachHostDialog({ open, onClose, kindSwitch, limitLine, atLimit
   const [port, setPort] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<AttachResult | null>(null)
+  // The host once attached: a later check that fails is shown under it, never instead of it.
+  const [attachedRes, setAttachedRes] = useState<AttachResult | null>(null)
   // Kiro Crew names who pods would run as when asked without `acknowledged`
   // (`not_acknowledged`, resolved from the owner's ssh configuration, no connect). The page
   // asks once per destination and port, when the owner leaves the field, presses Enter or
@@ -102,9 +104,9 @@ export function AttachHostDialog({ open, onClose, kindSwitch, limitLine, atLimit
   const valid = destinationOk(dest) && portOk
   // The line shown belongs to one destination and port: any other key reads it as unseen.
   const shown = seen?.key === key ? seen : null
-  const attached = result?.ok ? result : null
+  const attached = attachedRes?.ok ? attachedRes : null
   const canSubmit = !attached && !atLimit && !submitting && valid && !!shown
-  useEffect(() => { if (!open) { setResult(null); setSubmitting(false); setSeen(null); asked.current = '' } }, [open])
+  useEffect(() => { if (!open) { setResult(null); setAttachedRes(null); setSubmitting(false); setSeen(null); asked.current = '' } }, [open])
 
   async function lookUp() {
     if (!open || !valid || attached || atLimit || asked.current === key) return
@@ -117,7 +119,7 @@ export function AttachHostDialog({ open, onClose, kindSwitch, limitLine, atLimit
     else {
       // A refusal (a bad destination, the limit) is shown; asking again needs a change.
       setResult(r)
-      if (r.ok) { onAttached(r.jobId); if (r.preflight?.ok) onClose() }
+      if (r.ok) { setAttachedRes(r); onAttached(r.jobId, r.preflight?.ok === true); if (r.preflight?.ok) onClose() }
     }
   }
   // A short pause after typing stops counts as leaving the field.
@@ -134,7 +136,8 @@ export function AttachHostDialog({ open, onClose, kindSwitch, limitLine, atLimit
       const r = await call()
       setResult(r)
       if (r.ok) {
-        onAttached(r.jobId)
+        setAttachedRes(r)
+        onAttached(r.jobId, r.preflight?.ok === true)
         if (r.preflight?.ok) onClose()
       }
     } finally { setSubmitting(false) }

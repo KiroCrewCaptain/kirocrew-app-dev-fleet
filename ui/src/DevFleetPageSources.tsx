@@ -161,22 +161,36 @@ export function SourceProgress({ job }: { job: SourceJob }) {
   )
 }
 
-/** Poll one source job until it ends; `onEnd` runs once when it does. */
-function useSourceJob(first: SourceJob | null, onEnd: (j: SourceJob) => void): SourceJob | null {
+/**
+ * Poll one source job until it ends; `onEnd` runs once when it does. A failed read is
+ * tried again on the next tick, and a parent that redraws (a new `onEnd` each render)
+ * neither restarts the wait nor stops the poll: `onEnd` is read through a ref.
+ */
+export function useSourceJob(first: SourceJob | null, onEnd: (j: SourceJob) => void): SourceJob | null {
   const [job, setJob] = useState<SourceJob | null>(first)
+  const [misses, setMisses] = useState(0)
   const ended = useRef(false)
-  useEffect(() => { setJob(first); ended.current = false }, [first])
+  const endRef = useRef(onEnd)
+  endRef.current = onEnd
+  useEffect(() => { setJob(first); setMisses(0); ended.current = false }, [first])
+  const id = job?.id ?? ''
+  const running = job?.status === 'running'
   useEffect(() => {
-    if (!job) return
-    if (job.status !== 'running') {
-      if (!ended.current) { ended.current = true; onEnd(job) }
-      return
-    }
+    if (!job || running || ended.current) return
+    ended.current = true
+    endRef.current(job)
+  }, [job, running])
+  useEffect(() => {
+    if (!id || !running) return
+    let live = true
     const t = setTimeout(() => {
-      fetchSourceJob(job.id).then(setJob).catch(() => { /* the next poll tries again */ })
+      fetchSourceJob(id)
+        .then((j) => { if (live) setJob(j) })
+        // The next tick tries again: a changed count is what schedules it.
+        .catch(() => { if (live) setMisses((n) => n + 1) })
     }, POLL_MS)
-    return () => clearTimeout(t)
-  }, [job, onEnd])
+    return () => { live = false; clearTimeout(t) }
+  }, [id, running, job, misses])
   return job
 }
 

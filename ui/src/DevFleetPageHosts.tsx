@@ -102,6 +102,8 @@ function hostLine(h: Host, phase: HostPhase, statusText: string, now: number): s
     if (h.removalNextTryAt > now) parts.push(i18nT('pages.devFleetPage.host_removal_next', { when: fmtRelative(h.removalNextTryAt) }))
   }
   else if ((phase === 'failed' || phase === 'online_unsigned') && h.error) parts.push(reasonSummary(h.error, MAX_SLOT_SENTENCE))
+  // A failed launch that left a machine running: it bills until it is removed.
+  if (phase === 'failed' && (h.live || h.countsAgainstLimit === true)) parts.push(i18nT('pages.devFleetPage.host_failed_still_bills'))
   else if (phase === 'online_unsigned' && h.signinLapsed) parts.push(i18nT('pages.devFleetPage.host_code_lapsed'))
   if (h.podKeySent === true && (phase === 'online' || phase === 'online_unsigned')) parts.push(i18nT('pages.devFleetPage.host_pod_key_sent'))
   if (phase === 'online') parts.push(goes)

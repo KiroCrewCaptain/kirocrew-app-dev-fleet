@@ -517,7 +517,14 @@
       "provider": "プロバイダー",
       "billed_for": "課金: {{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} GB"
+      "size_gb": "{{n}} GB",
+      "inferred_not_fetched": "選ぶまで取得も変更もしません。",
+      "not_fetched": "未取得",
+      "host_attached": "マシンを接続しました",
+      "host_attached_no_pods": "接続しましたが、まだポッドを実行できません",
+      "detach_stops_pods_other": "そこの {{count}} 個のポッドは停止します。",
+      "host_failed_still_bills": "削除するまでマシンは動き、課金されます",
+      "host_not_listed": "このホストは今一覧にありません。"
     },
     "coreNotices": {
       "attach_notice": "そこの Pod は {{user}} として動作し、そのユーザーのファイルを読み書きできます。",

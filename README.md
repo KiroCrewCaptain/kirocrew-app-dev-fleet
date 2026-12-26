@@ -167,7 +167,11 @@ Each item below is asked once, on the install card or on the app's page in
 
 Open **Dev Fleet** from the sidebar. It looks for your Kiro Crew checkout and
 lists its worktrees. If it found the checkout by itself, a line above the list
-names the folder it uses. If it finds none, the page says **No Kiro Crew checkout
+names the folder it uses, and Dev Fleet only reads that checkout until you choose
+it: it fetches nothing, so a "behind" count is from the last fetch and says **not
+fetched**, and **Pull+Build**, **Rebase**, **Remove**, **Prune** and a new worktree
+from a source say to choose the checkout first. Choose **Change** beside the path
+and **Save** to make it yours. If it finds none, the page says **No Kiro Crew checkout
 found** and tells you how to name one (see [Settings & data](#settings--data)).
 **Hosts** on the left starts with **This computer**; **Pod sign-in** under it says
 how new pods sign in to Kiro.

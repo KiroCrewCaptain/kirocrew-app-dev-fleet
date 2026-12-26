@@ -38,6 +38,7 @@
  * the caller shows.
  */
 import { parsePreflight, type Preflight } from './devFleetAttach'
+import { registerModuleStateReset } from './host/moduleStateReset'
 import {
   DevFleetApiError, SIGN_IN_PATH, SIGN_IN_REMOVE_PATH, getGateway, getHost, postGateway, postHost, postHostForget, postHostSignIn,
 } from './devFleetApi'
@@ -97,6 +98,8 @@ export interface Host {
   pods: number
   /** Set by the page: every status read of this host's pods failed, so "Online" is not known. */
   unreachable?: boolean
+  /** From the last host list read: this one could not be read, so its state is not known. */
+  readFailed: boolean
   /** `api_key`, `skip`, `device_code`, or `''` when the gateway does not say. */
   signIn: string
   /** Up, but the hand-over of the saved key failed: `error` says why. */
@@ -335,6 +338,7 @@ function parseHost(h: unknown): Host | null {
   const waiting = h.awaiting_owner_signin === true || str(h.status) === 'awaiting_signin'
   const signsIn = h.signs_in !== false
   return {
+    readFailed: h.read_failed === true,
     id: str(h.id),
     jobId: str(h.job_id),
     kind: str(h.kind) || 'remote',
@@ -593,9 +597,34 @@ export function parseRemotePod(body: unknown): RemotePodState {
   }
 }
 
+/** Failed status reads in a row, by `<job_id>/<name>`; a read that answers clears it. */
+const READ_MISSES = new Map<string, number>()
+/** Reads that fail in a row before the last good answer stops standing for the pod. */
+export const MISSES_BEFORE_UNKNOWN = 2
+registerModuleStateReset(() => READ_MISSES.clear())
+
 /** A pod on a remote host: its state (one Run Command on the host). */
 export async function fetchRemotePod(jobId: string, name: string): Promise<RemotePodState> {
-  return parseRemotePod(await postGateway('/host-pod', { job_id: jobId, name, verb: 'status' }))
+  const key = jobId + '/' + name
+  try {
+    const s = parseRemotePod(await postGateway('/host-pod', { job_id: jobId, name, verb: 'status' }))
+    READ_MISSES.delete(key)
+    return s
+  } catch (e) {
+    READ_MISSES.set(key, (READ_MISSES.get(key) ?? 0) + 1)
+    throw e
+  }
+}
+
+/**
+ * What a remote pod's read says now: its state, or `undefined` with `failed` once reads
+ * keep failing. One failed read keeps the last answer; from the second in a row the
+ * answer is no longer the pod's, and the row and the rail say its state is unknown.
+ */
+export function remotePodRead(jobId: string, name: string, q: { data?: RemotePodState; error?: unknown }): { data?: RemotePodState; failed: boolean } {
+  if (!q.error) return { data: q.data, failed: false }
+  if (!q.data || (READ_MISSES.get(jobId + '/' + name) ?? 0) >= MISSES_BEFORE_UNKNOWN) return { data: undefined, failed: true }
+  return { data: q.data, failed: false }
 }
 
 /** A pod on a remote host: its log tail, then the host job's own log. */
@@ -621,10 +650,11 @@ export function podPhaseWord(s: RemotePodState | undefined, readFailed: boolean)
   return 'stopped'
 }
 
-/** A remote pod's poll interval, or false to stop. */
-export function remotePodPollMs(state: RemotePodState | undefined, visible: boolean): number | false {
+/** A remote pod's poll interval, or false to stop. After a failed read it is read again
+ *  soon, so a pod whose reads keep failing reads unknown in seconds (`remotePodRead`). */
+export function remotePodPollMs(state: RemotePodState | undefined, visible: boolean, lastFailed = false): number | false {
   if (!visible) return false
-  return !state || state.inFlight ? HOSTS_LAUNCH_POLL_MS : HOSTS_IDLE_POLL_MS
+  return !state || state.inFlight || lastFailed ? HOSTS_LAUNCH_POLL_MS : HOSTS_IDLE_POLL_MS
 }
 
 interface Reply { ok?: boolean; error?: string }
@@ -762,6 +792,8 @@ export type HostPhase = 'online' | 'online_unsigned' | 'unreachable' | 'starting
 
 export function hostPhase(h: Host): HostPhase {
   if (h.kind === 'local') return 'online'
+  // The list could not be read: what it said last is no longer known to stand.
+  if (h.readFailed) return 'unreachable'
   if (h.createdNothing) return 'nothing_created'
   if (h.removing) return h.removalFailures > 0 ? 'removal_failed' : 'removing'
   if (h.awaitingOwnerSignin) return 'needs_sign_in'

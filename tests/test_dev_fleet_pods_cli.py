@@ -256,6 +256,30 @@ def test_a_host_with_no_systemd_can_run_pods(monkeypatch) -> None:
     assert (probe._POD_AVAILABLE, probe._POD_ERROR) == (True, "")
 
 
+@pytest.mark.parametrize(("level", "available"), [(104, False), (106, False), (107, True), (115, True)])
+def test_a_host_with_no_systemd_runs_pods_only_on_a_gateway_with_detached_pods(
+    monkeypatch, level, available
+) -> None:
+    """Stable 0.17.0 (level 104) has no detached pods: there such a host runs none, so
+    Remove, Prune and the clean-up read no pod state and remove as before."""
+    sdk = pytest.importorskip("kiro_crew.apps.backend_sdk")
+    monkeypatch.setattr(sdk, "SDK_LEVEL", level, raising=False)
+    monkeypatch.setenv(_vendored.POD_BACKEND_ENV, "detached")
+    probe = _private_runtime(monkeypatch, platform="linux", which={})
+    assert probe._POD_AVAILABLE is available
+    assert (probe._POD_ERROR == "") is available
+    if not available:
+        assert "Update Kiro Crew" in probe._POD_ERROR
+
+
+@pytest.mark.parametrize("level", [104, 115])
+def test_a_systemd_host_admits_pods_at_every_level(monkeypatch, level) -> None:
+    sdk = pytest.importorskip("kiro_crew.apps.backend_sdk")
+    monkeypatch.setattr(sdk, "SDK_LEVEL", level, raising=False)
+    probe = _private_runtime(monkeypatch, platform="linux", which={"systemctl": "/usr/bin/systemctl"})
+    assert (probe._POD_AVAILABLE, probe._POD_ERROR) == (True, "")
+
+
 def test_a_systemd_booted_host_with_no_systemctl_still_says_why(monkeypatch) -> None:
     monkeypatch.setenv(_vendored.POD_BACKEND_ENV, "systemd")
     probe = _private_runtime(monkeypatch, platform="linux", which={})

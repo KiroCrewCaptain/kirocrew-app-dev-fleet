@@ -551,6 +551,7 @@ def _forget_host_removal_reads(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
     _floor_monkeypatch.setattr(hosts_seam, "_REMOVAL_ERRORS", OrderedDict())
     _floor_monkeypatch.setattr(hosts_seam, "_FAILURES_SEEN", OrderedDict())
+    _floor_monkeypatch.setattr(hosts_seam, "_LAST_READ", {})
 
 
 @pytest.fixture(autouse=True)

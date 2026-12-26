@@ -175,6 +175,13 @@ def sdk(name: str) -> Any | None:
         return None
 
 
+def backend_sdk_level() -> int:
+    """The backend SDK's own ``SDK_LEVEL``: the gateway's App Kit level, read where no
+    context is bound (the spawned backend). 0 when the SDK cannot be imported."""
+    module = _sdk_module()
+    return _int_level(getattr(module, "SDK_LEVEL", 0)) if module is not None else 0
+
+
 def require_sdk(name: str) -> Any:
     """The backend SDK's *name*; raise :class:`HostUnavailable` when it is absent."""
     value = sdk(name)
@@ -240,6 +247,9 @@ OPTIONAL_SEAM_LEVELS: dict[str, int] = {
     # The pods' Kiro API key on an attached host (``hosts_attach.key_fields``). Below it
     # a pod there starts signed out and its row says that needs a newer Kiro Crew.
     "hosts.attach_key": 114,
+    # ``ctx.require_owner(..., host_only=True)``: the machine's owner alone, a Shared Crew
+    # teammate refused. Below it a host-only route refuses everyone (:func:`require_owner`).
+    "require_owner.host_only": 115,
 }
 
 _ctx: Any = None
@@ -340,21 +350,42 @@ async def request_host_exec_grant(
     return answer if answer in ("granted", "asked") else ""
 
 
-async def require_owner(request: Any, operation: str) -> Any | None:
+#: What a host-only route answers on a gateway that cannot tell the machine's owner from
+#: a Shared Crew teammate.
+HOST_ONLY_NEEDS_NEWER = (
+    "Only the owner of this computer can do this, and this Kiro Crew cannot tell the owner "
+    "from a teammate. Update Kiro Crew."
+)
+
+
+async def require_owner(request: Any, operation: str, *, host_only: bool = False) -> Any | None:
     """``ctx.require_owner(request, operation)``: ``None`` for the dashboard owner.
 
     Otherwise the host's own refusal, the one its owner-only routes answer, with the
     denial audited as ``dev-fleet.<operation>``. It refuses every app token, this app's
     own included. With no context bound everyone is refused.
+
+    *host_only* is core's rule for the actions it keeps for the machine's owner (a
+    security setting, or one that destroys something for good): a Shared Crew teammate
+    is refused too. A gateway below ``require_owner.host_only`` lets a teammate through
+    the plain gate and cannot be asked, so there it refuses everyone.
     """
+    from aiohttp import web
+
     gate = seam("require_owner", level=SEAM_LEVELS["require_owner"])
     if not callable(gate):
-        from aiohttp import web
-
         return web.json_response(
             {"error": "owner authorization required", "code": "owner_only"}, status=403
         )
-    return await gate(request, operation)
+    if not host_only:
+        return await gate(request, operation)
+    if sdk_level() < OPTIONAL_SEAM_LEVELS["require_owner.host_only"]:
+        audit(operation, "denied", resources=str(getattr(request, "path", "")),
+              error="host_only_needs_newer")
+        return web.json_response(
+            {"error": HOST_ONLY_NEEDS_NEWER, "code": "owner_only", "ok": False}, status=403
+        )
+    return await gate(request, operation, host_only=True)
 
 
 def is_local_internal_caller(request: Any) -> bool:

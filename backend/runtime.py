@@ -26,6 +26,7 @@ from ._host import (
     GitHookScanError,
     SandboxUnavailableError,
     audit_log,
+    backend_sdk_level,
     find_node_tool,
     git_hook_disable_args,
     git_hook_disable_args_async,
@@ -133,34 +134,57 @@ _RUN_DEADLINE_S = 1800
 # processes, with no service manager (Kiro Crew's ``pod.detached``); there the gateway
 # runs the pod CLI outside the sandbox (``ctx.pods.cli``), so such a host CAN run pods,
 # with no memory, CPU or task limit (``pod_cli.host_backend``).
-_POD_AVAILABLE = False
-_POD_ERROR = ""
-if sys.platform == "linux" and shutil.which("systemctl"):
-    _POD_AVAILABLE = True
-elif sys.platform == "linux" and _vendored.detached_pods_selected():
-    _POD_AVAILABLE = True
-elif sys.platform == "darwin" and shutil.which("launchctl"):
-    _POD_AVAILABLE = True
-elif sys.platform == "win32" and trusted_system_bin("schtasks"):
-    _POD_AVAILABLE = True
-elif sys.platform == "darwin":
-    _POD_ERROR = "Pods are launchd user agents on macOS, but no `launchctl` was found on PATH."
-elif sys.platform == "linux":
-    _POD_ERROR = (
-        "Pods require `systemctl --user`, but no `systemctl` was found on PATH, and this "
-        "host was booted with systemd, so pods do not run as detached processes either."
-    )
-elif sys.platform == "win32":
-    _POD_ERROR = (
-        "Pods are per-user Task Scheduler tasks on Windows, but no trusted "
-        "`schtasks.exe` was found."
-    )
-else:
-    _POD_ERROR = (
+# Only on a gateway at the level that brought detached pods (``DETACHED_PODS_LEVEL``).
+#: The App Kit level whose gateway runs pods as detached processes on a Linux host with
+#: no systemd (``pod.detached``, and ``ctx.pods.cli`` to run them outside the sandbox).
+#: An older gateway's pod CLI there has no pod to run or read, so such a host is not
+#: counted as able to run pods: worktree removal, Prune and the clean-up then read no
+#: pod state, as before this app knew detached pods.
+DETACHED_PODS_LEVEL = 107
+
+
+def pod_availability(
+    platform: str, which: Callable[[str], str | None], detached: bool, level: int
+) -> tuple[bool, str]:
+    """``(available, why_not)`` for this platform, its tools, and the gateway's level."""
+    if platform == "linux" and which("systemctl"):
+        return True, ""
+    if platform == "linux" and detached and level >= DETACHED_PODS_LEVEL:
+        return True, ""
+    if platform == "darwin" and which("launchctl"):
+        return True, ""
+    if platform == "win32" and trusted_system_bin("schtasks"):
+        return True, ""
+    if platform == "darwin":
+        return False, "Pods are launchd user agents on macOS, but no `launchctl` was found on PATH."
+    if platform == "linux" and detached:
+        return False, (
+            "This host has no systemd, so its pods run as detached processes, and this Kiro "
+            "Crew cannot run them. Update Kiro Crew to run pods here."
+        )
+    if platform == "linux":
+        return False, (
+            "Pods require `systemctl --user`, but no `systemctl` was found on PATH, and this "
+            "host was booted with systemd, so pods do not run as detached processes either."
+        )
+    if platform == "win32":
+        return False, (
+            "Pods are per-user Task Scheduler tasks on Windows, but no trusted "
+            "`schtasks.exe` was found."
+        )
+    return False, (
         f"Pods need systemd --user (Linux), launchd (macOS) or Task Scheduler "
-        f"(Windows); this host is {sys.platform}. Preview a worktree with "
+        f"(Windows); this host is {platform}. Preview a worktree with "
         f"./dev-backend.sh instead."
     )
+
+
+_POD_AVAILABLE, _POD_ERROR = pod_availability(
+    sys.platform,
+    shutil.which,
+    sys.platform == "linux" and _vendored.detached_pods_selected(),
+    backend_sdk_level(),
+)
 
 
 # --- async run tracking ---

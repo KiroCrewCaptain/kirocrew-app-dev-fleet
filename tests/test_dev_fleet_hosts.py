@@ -188,6 +188,24 @@ def seam(gateway_ctx: Any, monkeypatch: pytest.MonkeyPatch) -> FakeHosts:
     return fake
 
 
+@pytest.fixture
+def host_only(gateway_ctx: Any, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """A gateway at ``require_owner.host_only``: core's gate, with its ``host_only``,
+    whatever Kiro Crew the tests run against. Answers the ``host_only`` of each call."""
+    seen: list[bool] = []
+    real = gateway_ctx.require_owner
+
+    async def _gate(request: Any, operation: str, *, host_only: bool = False) -> Any:
+        seen.append(host_only)
+        if host_only and request.get("user") != "owner":
+            return web.json_response({"error": "owner authorization required", "code": "owner_only"}, status=403)
+        return await real(request, operation)
+
+    monkeypatch.setattr(gateway_ctx, "require_owner", _gate, raising=False)
+    monkeypatch.setattr(gateway_ctx, "sdk_level", max(LEVELS["require_owner.host_only"], gateway_ctx.sdk_level), raising=False)
+    return seen
+
+
 class _ToolReq:
     """A ``POST /api/app-tools/call`` request as the registry hands it to the route."""
 
@@ -305,6 +323,36 @@ async def test_a_refused_list_says_what_to_do(seam: FakeHosts) -> None:
     assert [h["id"] for h in view["hosts"]] == ["local"]
     assert view["unavailable"]["code"] == "not_approved"
     assert "approves it once" in view["unavailable"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_launch_whose_machine_runs_is_listed_as_billing(seam: FakeHosts) -> None:
+    """Its machine still bills: not 'Not running', and not 'goes 24 h after it ended'."""
+    seam.hosts[0].update(status="failed", live=True, error="the check after boot failed")
+    text = await _tool("pod_host_ls")
+    assert "Not running" not in text
+    assert "failed, but its machine still runs and bills" in text and "24 h" not in text
+    seam.hosts[0].update(live=False)
+    assert "Not running (1" in await _tool("pod_host_ls")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_keeps_the_other_hosts_and_says_so(seam: FakeHosts) -> None:
+    """The rail never loses a host to one failed read: Stop or Remove on it must not land here."""
+    first = await hosts_seam.overview()
+    assert [h["id"] for h in first["hosts"]] == ["local", "a1b2c3d4e5f6"]
+    seam.raise_on["providers"] = _Failed("the job store could not be read")
+    view = await hosts_seam.overview()
+    assert [h["id"] for h in view["hosts"]] == ["local", "a1b2c3d4e5f6"]
+    assert view["hosts"][1]["read_failed"] is True and "read_failed" not in view["hosts"][0]
+    assert view["unavailable"]["error"]
+    assert view["capabilities"]["launch"] is False and view["providers"] == []
+    assert view["capabilities"]["remote_pods"] == first["capabilities"]["remote_pods"]
+    text = await _tool("pod_host_ls")
+    assert "could not be read" in text
+    del seam.raise_on["providers"]
+    again = await hosts_seam.overview()
+    assert "read_failed" not in again["hosts"][1] and again["unavailable"] is None
 
 
 @pytest.mark.asyncio
@@ -516,14 +564,14 @@ async def test_below_104_the_pod_routes_refuse_another_host_too(
 # ── the page routes ──
 
 
-def _page_app(*, principal_app: str | None) -> web.Application:
+def _page_app(*, principal_app: str | None, user: str = "owner") -> web.Application:
     """The host routes behind a stand-in for the token middleware (``""`` = dashboard)."""
 
     @web.middleware
     async def _stamp(request: web.Request, handler):
         if principal_app is not None:
             request["app"] = principal_app
-            request["user"] = "owner"
+            request["user"] = user
         return await handler(request)
 
     app = web.Application(middlewares=[_stamp])
@@ -556,7 +604,7 @@ def test_the_hook_serves_the_host_routes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_owner_reads_launches_and_removes(seam: FakeHosts, enabled: None, audit_rows) -> None:
+async def test_the_owner_reads_launches_and_removes(seam: FakeHosts, enabled: None, audit_rows, host_only: list[bool]) -> None:
     client = await _client(_page_app(principal_app=""))
     try:
         r = await client.get("/api/apps/dev-fleet/hosts")
@@ -622,7 +670,7 @@ async def test_a_disabled_app_has_no_host_routes(seam: FakeHosts, audit_rows, mo
 
 @pytest.mark.asyncio
 async def test_the_owner_registers_a_profile_the_aws_cli_reports(
-    seam: FakeHosts, enabled: None, audit_rows, gateway_ctx: Any
+    seam: FakeHosts, enabled: None, audit_rows, gateway_ctx: Any, host_only: list[bool]
 ) -> None:
     client = await _client(_page_app(principal_app=""))
     try:
@@ -638,7 +686,9 @@ async def test_the_owner_registers_a_profile_the_aws_cli_reports(
 
 
 @pytest.mark.asyncio
-async def test_a_profile_refusal_is_a_sentence(seam: FakeHosts, enabled: None, audit_rows, gateway_ctx: Any) -> None:
+async def test_a_profile_refusal_is_a_sentence(
+    seam: FakeHosts, enabled: None, audit_rows, gateway_ctx: Any, host_only: list[bool]
+) -> None:
     class _Refusal(PermissionError):
         reason = "unknown_profile"
 
@@ -654,3 +704,72 @@ async def test_a_profile_refusal_is_a_sentence(seam: FakeHosts, enabled: None, a
         assert body["error"] == "The AWS CLI on this computer does not report that profile."
     finally:
         await client.close()
+
+
+# ── the owner's alone: a Shared Crew teammate is refused ──
+
+
+@pytest.fixture
+def teammate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Core reads a dashboard session whose user is not the owner as a teammate's."""
+    monkeypatch.setattr(
+        "kiro_crew.shared_crew.teammate_access.is_shared_crew_teammate",
+        lambda request: request.get("user") == "teammate",
+    )
+
+
+_OWNER_ALONE = [
+    ("/api/apps/dev-fleet/hosts/remove", {"job_id": "a1b2c3d4e5f6"}),
+    ("/api/apps/dev-fleet/aws-profiles", {"name": "sandbox", "region": "us-east-2"}),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,body", _OWNER_ALONE)
+async def test_a_teammate_cannot_remove_a_host_or_register_a_profile(
+    seam: FakeHosts, enabled: None, audit_rows, teammate: None, gateway_ctx: Any,
+    host_only: list[bool], path: str, body: dict,
+) -> None:
+    client = await _client(_page_app(principal_app="", user="teammate"))
+    try:
+        r = await client.post(path, json=body)
+        assert r.status == 403 and (await r.json())["code"] == "owner_only"
+        # A teammate still reads the rail: only the two writes are the owner's alone.
+        assert (await client.get("/api/apps/dev-fleet/hosts")).status == 200
+    finally:
+        await client.close()
+    assert host_only[0] is True
+    assert not [c for c in seam.calls if c[0] == "remove"]
+    assert gateway_ctx.aws_profiles.added == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,body", _OWNER_ALONE)
+async def test_the_owner_still_removes_and_registers_at_the_host_only_level(
+    seam: FakeHosts, enabled: None, audit_rows, teammate: None, host_only: list[bool],
+    path: str, body: dict,
+) -> None:
+    client = await _client(_page_app(principal_app=""))
+    try:
+        assert (await client.post(path, json=body)).status == 200
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,body", _OWNER_ALONE)
+async def test_below_the_host_only_level_the_two_writes_refuse_everyone(
+    seam: FakeHosts, enabled: None, audit_rows, teammate: None, gateway_ctx: Any,
+    monkeypatch: pytest.MonkeyPatch, path: str, body: dict,
+) -> None:
+    """Such a gateway lets a teammate through its plain gate and cannot be asked."""
+    monkeypatch.setattr(gateway_ctx, "sdk_level", LEVELS["require_owner.host_only"] - 1, raising=False)
+    for user in ("teammate", "owner"):
+        client = await _client(_page_app(principal_app="", user=user))
+        try:
+            r = await client.post(path, json=body)
+            assert r.status == 403
+            assert "Update Kiro Crew" in (await r.json())["error"]
+        finally:
+            await client.close()
+    assert not [c for c in seam.calls if c[0] == "remove"]

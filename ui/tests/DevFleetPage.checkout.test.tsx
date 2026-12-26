@@ -171,6 +171,31 @@ describe('one checkout', () => {
     await waitFor(() => expect(calls.find((c) => c.url.endsWith('/sync'))?.checkout).toBe(OTHER))
   })
 
+  it('says a found checkout is not fetched until chosen, beside its behind count', async () => {
+    install((u) => {
+      if (u.includes('/fleet')) {
+        return res({ ...FLEET, main_repo_inferred: true, worktrees: FLEET.worktrees.map((w: { is_main?: boolean }) => (w.is_main ? { ...w, behind: 4 } : w)) })
+      }
+      return null
+    })
+    renderPage()
+    expect(await screen.findByTestId('fleet-main-not-fetched')).toHaveTextContent('not fetched')
+    fireEvent.click(await screen.findByTestId('fleet-notes-chip'))
+    expect(await screen.findByTestId('inferred-main-checkout-not-fetched')).toHaveTextContent('Nothing is fetched or changed until you choose it.')
+  })
+
+  it('shows no not-fetched note for a checkout the owner chose', async () => {
+    install((u) => {
+      if (u.includes('/fleet')) {
+        return res({ ...FLEET, main_repo_inferred: false, worktrees: FLEET.worktrees.map((w: { is_main?: boolean }) => (w.is_main ? { ...w, behind: 4 } : w)) })
+      }
+      return null
+    })
+    renderPage()
+    await screen.findByTestId('fleet-main-strip')
+    expect(screen.queryByTestId('fleet-main-not-fetched')).toBeNull()
+  })
+
   it('shows a checkout it only found as a suggestion, and one Save from its Change makes it the owner\'s', async () => {
     const choices = { ok: true, current: CHECKOUT, source: 'discovered', chosen: '', env_override: false, own_source: '', checkouts: [{ path: CHECKOUT, kinds: ['current'] }] }
     const calls = install((u, m, b) => {

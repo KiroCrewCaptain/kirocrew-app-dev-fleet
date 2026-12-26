@@ -528,7 +528,15 @@
       "provider": "Anbieter",
       "billed_for": "Abgerechnet: {{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} GB"
+      "size_gb": "{{n}} GB",
+      "inferred_not_fetched": "Bis du ihn wählst, wird nichts abgerufen oder geändert.",
+      "not_fetched": "nicht abgerufen",
+      "host_attached": "Rechner angebunden",
+      "host_attached_no_pods": "Rechner angebunden, kann aber noch keine Pods ausführen",
+      "detach_stops_pods_one": "Sein Pod dort wird gestoppt.",
+      "detach_stops_pods_other": "Seine {{count}} Pods dort werden gestoppt.",
+      "host_failed_still_bills": "Der Rechner läuft weiter und kostet, bis er entfernt ist",
+      "host_not_listed": "Dieser Host steht gerade nicht in der Liste."
     },
     "coreNotices": {
       "attach_notice": "Ein Pod dort läuft als {{user}} und kann die Dateien dieses Benutzers lesen und ändern.",

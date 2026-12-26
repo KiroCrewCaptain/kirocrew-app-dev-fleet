@@ -528,7 +528,15 @@
       "provider": "Provider",
       "billed_for": "Billed: {{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} GB"
+      "size_gb": "{{n}} GB",
+      "inferred_not_fetched": "Nothing is fetched or changed until you choose it.",
+      "not_fetched": "not fetched",
+      "host_attached": "Machine attached",
+      "host_attached_no_pods": "Machine attached; it cannot run pods yet",
+      "detach_stops_pods_one": "Its pod there stops.",
+      "detach_stops_pods_other": "Its {{count}} pods there stop.",
+      "host_failed_still_bills": "Still runs and bills until removed",
+      "host_not_listed": "This host is not in the list now."
     },
     "coreNotices": {
       "attach_notice": "A pod there runs as {{user}} and can read and change that user's files.",

@@ -528,7 +528,15 @@
       "provider": "প্রদানকারী",
       "billed_for": "বিল: {{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} GB"
+      "size_gb": "{{n}} GB",
+      "inferred_not_fetched": "আপনি বেছে না নেওয়া পর্যন্ত কিছু আনা বা বদলানো হয় না।",
+      "not_fetched": "আনা হয়নি",
+      "host_attached": "মেশিন যুক্ত হয়েছে",
+      "host_attached_no_pods": "মেশিন যুক্ত হয়েছে, তবে এখনও pod চালাতে পারে না",
+      "detach_stops_pods_one": "সেখানে এর pod থামানো হবে।",
+      "detach_stops_pods_other": "সেখানে এর {{count}}টি pod থামানো হবে।",
+      "host_failed_still_bills": "মেশিনটি সরানো পর্যন্ত চলছে ও খরচ হচ্ছে",
+      "host_not_listed": "এই host এখন তালিকায় নেই।"
     },
     "coreNotices": {
       "attach_notice": "সেখানের pod {{user}} হিসেবে চলে এবং সেই ব্যবহারকারীর ফাইল পড়তে ও বদলাতে পারে।",

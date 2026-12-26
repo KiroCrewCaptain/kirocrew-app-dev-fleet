@@ -517,7 +517,14 @@
       "provider": "提供方",
       "billed_for": "计费：{{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} GB"
+      "size_gb": "{{n}} GB",
+      "inferred_not_fetched": "在你选定之前，不会获取或更改其中任何内容。",
+      "not_fetched": "未获取",
+      "host_attached": "已接入机器",
+      "host_attached_no_pods": "已接入机器，但还不能运行 pod",
+      "detach_stops_pods_other": "它在那里的 {{count}} 个 pod 会被停止。",
+      "host_failed_still_bills": "机器仍在运行并计费，直到移除",
+      "host_not_listed": "此主机暂时不在主机列表中。"
     },
     "coreNotices": {
       "attach_notice": "那里的 Pod 以 {{user}} 身份运行，可以读取和修改该用户的文件。",

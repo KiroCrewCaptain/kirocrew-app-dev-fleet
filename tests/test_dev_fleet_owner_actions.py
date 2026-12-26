@@ -127,6 +127,7 @@ class _Backend:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, Any]] = []
         self.untracked = ["notes.txt", "b.txt"]
+        self.tracked = False
 
     async def __call__(self, method: str, path: str, *, query: Any = None, body: Any = None, timeout: float = 0) -> Any:
         self.calls.append((method, path, body))
@@ -134,7 +135,7 @@ class _Backend:
             return 200, {"main_repo": "/src/kc", "gateway_service_active": True,
                          "worktrees": [{"name": "feat-a", "path": "/src/kc/.worktrees/feat-a"}]}
         if path == "/worktree":
-            return 200, {"dirty_tracked": False, "dirty_untracked": len(self.untracked),
+            return 200, {"dirty_tracked": self.tracked, "dirty_untracked": len(self.untracked),
                          "dirty_untracked_paths": list(self.untracked), "own_commits": 2}
         if path == "/sync":
             return 200, {"ok": True, "run_id": "r1"}
@@ -650,3 +651,15 @@ async def test_a_credential_planted_in_cores_call_appears_nowhere(
     # The key's own kind takes no argument at all: the owner types it into core's field.
     body = await _call("pod_sign_in", {"key": "enter"})
     assert body["owner_action"]["args"] == {} and SECRET not in json.dumps(body)
+
+
+@pytest.mark.asyncio
+async def test_discard_of_changed_tracked_files_is_refused_before_the_owner_is_asked(
+    backend: _Backend, seam: FakeSeam
+) -> None:
+    """The removal would refuse it every time: no card asks the owner for it."""
+    backend.tracked = True
+    status, body = await _phase("worktree.discard", "check", {"worktree": "feat-a"})
+    assert status == 409 and body["code"] == "tracked_changes"
+    assert "tracked files" in body["error"]
+    assert not [c for c in backend.calls if c[0] == "POST"]

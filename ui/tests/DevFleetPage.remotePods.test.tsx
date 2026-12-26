@@ -1651,3 +1651,108 @@ describe('an existing machine, attached over SSH', () => {
     expect(outside).not.toContain('reached:')
   })
 })
+
+describe('what the page says when a read or a check fails', () => {
+  const NOTICE = "A pod there runs as {user} and can read and change that user's files."
+  const ATTACH = { id: 'ssh_attach', kind: 'ssh_attach', label: 'A machine you already have (SSH)', short_label: 'SSH', notice: NOTICE, key_notice: NOTICE,
+    pods: { send: true, open: true }, carries_pods: true, bills: false, sizes: [], default_size: '', attach: true, removal: 'detach' }
+  const EC2 = { id: 'aws_ec2', kind: 'ec2', label: 'New EC2 machine', profile: { kind: 'aws_profile' }, api_key_sign_in: true, carries_pods: true, bills: true }
+  const ATTACHED = host({ id: 'ab12ab12ab12', job_id: 'ab12ab12ab12', kind: 'ssh_attach', provider_id: 'ssh_attach', name: 'dev-box', profile: 'dev-box',
+    size_key: '', region: '', expires_at: 0, pod_names: ['feat-b'], pods: 1, bills: false, attached: true, removal: 'detach', remote_user: 'dev',
+    preflight: { ok: true, platform: 'Linux', arch: 'x86_64', driver: 'installed', missing: [] } })
+
+  it('turns a host and its pod to State unknown once its reads keep failing, not the last good answer', async () => {
+    let fail = false
+    install((u, m, b) => {
+      if (u.endsWith(HOSTS_URL) && m === 'GET') return res(hostsBody([host()]))
+      if (u.endsWith(HOST_POD_URL) && (b as { verb?: string })?.verb === 'status') {
+        return fail ? res({ ok: false, code: 'host_failed', error: 'The host call did not complete.' }, 409) : res(podState('up'))
+      }
+      return null
+    })
+    renderPage()
+    await waitFor(() => expect(within(rowOf('feat-a')).getByTestId('fleet-runs-elsewhere-feat-a')).toHaveTextContent('On build-1: Running'))
+    fail = true
+    // One failed read keeps the answer; the next one in a row does not.
+    await vi.advanceTimersByTimeAsync(HOSTS_IDLE_POLL_MS + 100)
+    await vi.advanceTimersByTimeAsync(HOSTS_LAUNCH_POLL_MS + 100)
+    await waitFor(() => expect(within(rowOf('feat-a')).getByTestId('fleet-runs-elsewhere-feat-a')).toHaveTextContent('On build-1: State unknown'))
+    const rail = screen.getByTestId('fleet-host-rail')
+    expect(within(rail).queryByText(/^Online/)).toBeNull()
+  })
+
+  it('keeps the other hosts with the reason when the host list cannot be read', async () => {
+    install((u, m) => {
+      if (u.endsWith(HOSTS_URL) && m === 'GET') {
+        const body = hostsBody([host({ read_failed: true })])
+        return res({ ...body, providers: [], capabilities: { ...body.capabilities, launch: false }, unavailable: { code: 'host_failed', error: 'The host list could not be read.' } })
+      }
+      return null
+    })
+    renderPage()
+    const rail = await screen.findByTestId('fleet-host-rail')
+    await waitFor(() => expect(within(rail).getByRole('button', { name: /^build-1/ })).toBeInTheDocument())
+    expect(within(rail).getByText(/State unknown/)).toBeInTheDocument()
+    expect(within(rail).queryByText(/^Online/)).toBeNull()
+    expect(screen.getByTestId('fleet-hosts-error')).toHaveTextContent('The host list could not be read.')
+  })
+
+  it('shows no pod of this computer under a chosen host that left the list', async () => {
+    let listed = true
+    install((u, m, b) => {
+      if (u.endsWith(HOSTS_URL) && m === 'GET') return res(hostsBody(listed ? [host()] : []))
+      if (u.endsWith(HOST_POD_URL) && (b as { verb?: string })?.verb === 'status') return res(podState('up'))
+      return null
+    })
+    const { queryClient } = renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: /^build-1/ }))
+    await waitFor(() => expect(rowOf('feat-a')).toBeInTheDocument())
+    listed = false
+    await queryClient.invalidateQueries()
+    await waitFor(() => expect(screen.getByText('This host is not in the list now.')).toBeInTheDocument())
+    // This computer's running pod is not offered under it: a Stop there would land here.
+    expect(screen.queryByTestId('fleet-row-local-pod')).toBeNull()
+    expect(screen.queryByTestId('fleet-row-feat-a')).toBeNull()
+  })
+
+  it('says in the Detach question that the pods on that machine stop', async () => {
+    install((u, m) => {
+      if (u.endsWith(HOSTS_URL) && m === 'GET') return res(hostsBody([host({ pod_names: [] }), ATTACHED], {}, { max_attached_per_app: 3, attached: 1 }, [EC2, ATTACH]))
+      return null
+    })
+    renderPage()
+    const slot = await screen.findByTestId('fleet-host-ab12ab12ab12')
+    fireEvent.click(within(slot).getByRole('button', { name: /Detach/ }))
+    expect(await screen.findByTestId('fleet-detach-stops-pods')).toHaveTextContent('Its pod there stops.')
+  })
+
+  it('attaching a machine that cannot run pods says so, never "Launch started", and keeps it when a check fails', async () => {
+    let checks = 0
+    install((u, m, b) => {
+      if (u.endsWith(HOSTS_URL) && m === 'GET') return res(hostsBody([host({ pod_names: [] })], {}, { max_attached_per_app: 3, attached: 0 }, [EC2, ATTACH]))
+      if (u.endsWith('/api/hosts/attached') && m === 'POST') {
+        if (!(b as { acknowledged?: unknown }).acknowledged) return res({ ok: false, code: 'not_acknowledged', error: 'show the owner', remote_user: 'dev', notice: NOTICE.replace('{user}', 'dev') }, 400)
+        return res({ ok: true, job_id: 'cd34cd34cd34', remote_user: 'dev', preflight: { ok: false, platform: 'Linux', arch: 'aarch64', code: 'no_node', missing: ['Install Node.js 20 or newer.'] } }, 201)
+      }
+      if (u.endsWith('/api/hosts/attached/cd34cd34cd34/check') && m === 'POST') { checks++; return res({ ok: false, code: 'ssh_failed', error: 'ssh could not connect to the host.' }, 409) }
+      return null
+    })
+    renderPage()
+    await screen.findByRole('button', { name: /^build-1/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Add host' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add host' }))
+    fireEvent.click(dialog.getByRole('radio', { name: 'Existing machine' }))
+    const d = within(await screen.findByRole('dialog', { name: 'Add host' }))
+    fireEvent.change(d.getByTestId('fleet-attach-destination'), { target: { value: 'dev@box.example.com' } })
+    fireEvent.blur(d.getByTestId('fleet-attach-destination'))
+    await waitFor(() => expect(d.getByTestId('fleet-attach-submit')).toBeEnabled())
+    fireEvent.click(d.getByTestId('fleet-attach-submit'))
+    await waitFor(() => expect(screen.getByText('Machine attached; it cannot run pods yet')).toBeInTheDocument())
+    expect(screen.queryByText('Launch started (~10 min)')).toBeNull()
+    fireEvent.click(d.getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(checks).toBe(1))
+    // The failed check is shown under the attached machine, which stays.
+    expect(await d.findByTestId('fleet-attach-error')).toHaveTextContent('ssh could not connect to the host.')
+    expect(d.getByTestId('fleet-attach-preflight')).toHaveTextContent('Cannot run pods')
+  })
+})

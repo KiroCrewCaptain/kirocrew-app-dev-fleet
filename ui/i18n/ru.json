@@ -550,7 +550,17 @@
       "provider": "Провайдер",
       "billed_for": "Оплата: {{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} ГБ"
+      "size_gb": "{{n}} ГБ",
+      "inferred_not_fetched": "Пока вы его не выберете, ничего не загружается и не меняется.",
+      "not_fetched": "не загружено",
+      "host_attached": "Машина подключена",
+      "host_attached_no_pods": "Машина подключена, но пока не может запускать поды",
+      "detach_stops_pods_one": "Её под там будет остановлен.",
+      "detach_stops_pods_other": "Её {{count}} пода там будут остановлены.",
+      "host_failed_still_bills": "Машина ещё работает и оплачивается, пока её не удалят",
+      "host_not_listed": "Этого хоста сейчас нет в списке.",
+      "detach_stops_pods_few": "Её {{count}} пода там будут остановлены.",
+      "detach_stops_pods_many": "Её {{count}} подов там будут остановлены."
     },
     "coreNotices": {
       "attach_notice": "Pod там работает от имени {{user}} и может читать и изменять файлы этого пользователя.",

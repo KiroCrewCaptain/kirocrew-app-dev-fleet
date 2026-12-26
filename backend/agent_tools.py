@@ -553,9 +553,17 @@ def _when(epoch: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(epoch))
 
 
+def _still_runs(host: dict[str, Any]) -> bool:
+    """A failed launch whose machine Kiro Crew still counts as live: it runs and bills."""
+    return host.get("live") is True or host.get("counts_against_limit") is True
+
+
 def _not_running(host: dict[str, Any]) -> bool:
-    """A launch that failed, was cancelled or made nothing: a record, not a host."""
-    if host.get("kind") == "local" or host.get("attached"):
+    """A launch that failed, was cancelled or made nothing: a record, not a host.
+
+    Not one whose machine still runs (:func:`_still_runs`): that bills until it is removed.
+    """
+    if host.get("kind") == "local" or host.get("attached") or _still_runs(host):
         return False
     return bool(host.get("created_nothing")) or host.get("status") in ("failed", "cancelled")
 
@@ -604,6 +612,9 @@ def _host_line(host: dict[str, Any], max_pods: int = 0) -> str:
             "failed, created nothing (nothing bills and it counts against no limit; "
             "pod_host_rm drops it at once)"
         )
+    elif state == "failed" and _still_runs(host):
+        # The launch failed but left a machine that runs: it bills until it is removed.
+        state = "failed, but its machine still runs and bills (takes no pod; remove it with pod_host_rm)"
     elif state == "failed":
         # Core keeps a failed launch listed with its reason until it is removed, or for
         # 24 hours after it ended; it takes no pod call meanwhile.
@@ -752,10 +763,16 @@ async def pod_host_ls(args: dict[str, Any]) -> dict[str, Any]:
     # to count, only a record to remove.
     _hl_up = [h for h in _hl["hosts"] if not _not_running(h)]
     _hl_down = [h for h in _hl["hosts"] if _not_running(h)]
-    _hl_lines = [f"Hosts ({len(_hl_up)}, this computer included):", *(_host_line(h, _hl_max) for h in _hl_up)]
+
+    def _line(h: dict[str, Any]) -> str:
+        # A host of the last list read, when the list could not be read now.
+        stale = "  (last known: the host list could not be read just now)" if h.get("read_failed") else ""
+        return _host_line(h, _hl_max) + stale
+
+    _hl_lines = [f"Hosts ({len(_hl_up)}, this computer included):", *(_line(h) for h in _hl_up)]
     if _hl_down:
         _hl_lines += [f"Not running ({len(_hl_down)}: failed or made nothing; remove each with pod_host_rm):",
-                      *(_host_line(h, _hl_max) for h in _hl_down)]
+                      *(_line(h) for h in _hl_down)]
     _hl_gone = _hl.get("unavailable")
     if _hl_gone:
         _hl_lines.append(f"Other hosts: unavailable [{_hl_gone['code']}]: {_hl_gone['error']}")

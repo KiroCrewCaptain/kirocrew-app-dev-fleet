@@ -1181,6 +1181,12 @@ _CHAIN_LOCK = LoopBoundLock()
 PodVerbs = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 _PROVISION_POLL_SECS = 3.0
 _PROVISION_MAX_SECS = 1800.0
+#: How long a start on another host is followed until its pod answers: the host builds
+#: the pod as part of the start, which takes minutes.
+_REMOTE_UP_MAX_SECS = 2700.0
+#: Status reads of a pod on another host that may fail in a row before the start is
+#: reported as not confirmed (one failed read is a host that did not answer once).
+_REMOTE_READ_MISSES = 5
 
 
 def job(job_id: object) -> Job | None:
@@ -1212,6 +1218,7 @@ async def _default_verbs(verb: str, body: dict[str, Any]) -> dict[str, Any]:
         "restart": agent_pod_api.pod_restart_response,
         "provision": agent_pod_api.pod_provision_start_response,
         "provision_status": agent_pod_api.pod_provision_status_response,
+        "status": lambda b: agent_pod_api.pod_status_response(b.get("worktree"), b.get("host")),
     }[verb]
     resp = await call(body)
     raw = resp.body.decode("utf-8", "replace") if isinstance(resp.body, bytes) else "{}"
@@ -1367,6 +1374,10 @@ async def _run(j: Job, source: Source, confirm: tuple[object, object], verbs: Po
             # left it on the commit it booted from, so a later run still restarts it.
             if await _start_pod(j, verbs) and not j.host:
                 await _mark(path, BOOTED, resolved.oid)
+            if j.host:
+                # A start on another host is only sent: the host builds and boots the
+                # pod. The step stays active until the pod answers, or fails as it did.
+                await _await_remote_up(j, verbs)
             j.steps[step] = "done"
         j.status = "done"
     except SourceError as exc:
@@ -1426,6 +1437,38 @@ async def _start_pod(j: Job, verbs: PodVerbs) -> bool:
     port = doc.get("port")
     j.port = port if isinstance(port, int) else None
     return verb == "restart" or doc.get("code") not in _NOT_STARTED
+
+
+async def _await_remote_up(j: Job, verbs: PodVerbs) -> None:
+    """Follow the pod on ``j.host`` until it is up; raise :class:`SourceError` when it fails."""
+    body = {"worktree": j.name, "host": j.host}
+    waited, misses = 0.0, 0
+    while waited < _REMOTE_UP_MAX_SECS:
+        snap = await verbs("status", body)
+        if _failed(snap):
+            misses += 1
+            if misses >= _REMOTE_READ_MISSES:
+                raise SourceError(
+                    "start_unconfirmed",
+                    "The start was sent, but the host did not answer whether the pod runs: "
+                    + (_failed(snap) or ""),
+                )
+        else:
+            misses = 0
+            if snap.get("failed") is True or snap.get("phase") == "failed":
+                raise SourceError(
+                    "start_failed", str(snap.get("error") or "The pod did not start on the host.")
+                )
+            if snap.get("stuck") is True and snap.get("stuck_reason") == "job_not_running":
+                raise SourceError("start_failed", "The host's start job ended before the pod was up.")
+            if snap.get("status") == "up" and not snap.get("in_flight") and not snap.get("stuck"):
+                port = snap.get("port")
+                if isinstance(port, int):
+                    j.port = port
+                return
+        await asyncio.sleep(_PROVISION_POLL_SECS)
+        waited += _PROVISION_POLL_SECS
+    raise SourceError("start_unconfirmed", "The pod was not up on the host within 45 minutes.")
 
 
 async def _running(name: str) -> bool:

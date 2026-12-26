@@ -539,7 +539,16 @@
       "provider": "Fournisseur",
       "billed_for": "Facturé : {{what}}",
       "size_vcpu": "{{n}} vCPU",
-      "size_gb": "{{n}} Go"
+      "size_gb": "{{n}} Go",
+      "inferred_not_fetched": "Rien n'est récupéré ni modifié tant que vous ne le choisissez pas.",
+      "not_fetched": "non récupéré",
+      "host_attached": "Machine rattachée",
+      "host_attached_no_pods": "Machine rattachée, mais elle ne peut pas encore lancer de pods",
+      "detach_stops_pods_one": "Son pod y est arrêté.",
+      "detach_stops_pods_other": "Ses {{count}} pods y sont arrêtés.",
+      "host_failed_still_bills": "La machine tourne encore et coûte jusqu'au retrait",
+      "host_not_listed": "Cet hôte n'est pas dans la liste pour le moment.",
+      "detach_stops_pods_many": "Ses {{count}} pods y sont arrêtés."
     },
     "coreNotices": {
       "attach_notice": "Un pod y tourne en tant que {{user}} et peut lire et modifier les fichiers de cet utilisateur.",

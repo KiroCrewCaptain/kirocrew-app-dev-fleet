@@ -196,7 +196,7 @@ export function AddHostDialog({ open, onClose, hosts, hostsError, onAdded, onLau
   hosts: HostsState | undefined
   hostsError: string | null
   /** The launch started; *hostId* is the new host's id, or `''`. */
-  onAdded: (hostId: string) => void
+  onAdded: (hostId: string, attached?: { canRunPods: boolean }) => void
   /** The launch was asked and its preflight runs: keep *hostId* off the rail until `onAdded`. */
   onLaunched?: (hostId: string) => void
   onProfileRegistered: (name: string) => void
@@ -379,7 +379,7 @@ export function AddHostDialog({ open, onClose, hosts, hostsError, onAdded, onLau
       <AttachHostDialog open={open} onClose={onClose} kindSwitch={kindSwitch}
         limitLine={max ? i18nT('pages.devFleetPage.host_count_of_max', { live: fmtNumber(Math.max(attachedNow, limits?.attached ?? 0)), max: fmtNumber(max) }) : ''}
         atLimit={!!max && Math.max(attachedNow, limits?.attached ?? 0) >= max}
-        onAttached={(id) => onAdded(id)} notice={attachLane.notice} noticeId={attachLane.noticeId} />
+        onAttached={(id, canRunPods) => onAdded(id, { canRunPods })} notice={attachLane.notice} noticeId={attachLane.noticeId} />
     )
   }
   return (
