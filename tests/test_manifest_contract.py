@@ -58,6 +58,11 @@ def _version(v: str) -> tuple[int, ...]:
 #: approves it once on the Apps page.
 _GRANTS_AHEAD = {"pods": True}
 
+#: The built-in's permission keys this repository no longer declares. Kiro Crew has
+#: no ``terminal`` permission, so the key granted nothing, and a host that names
+#: unknown keys warns on every update while it stays.
+_GRANTS_DROPPED = {"terminal"}
+
 #: The skill files this repository changed ahead of the built-in: the agent reads a pod
 #: through ``pod_api``, and the config, sign-in and browser phases are the owner's.
 _SKILLS_AHEAD = {"pod-e2e/SKILL.md", "pod-e2e/scripts/pod-e2e.sh"}
@@ -88,8 +93,9 @@ def test_identity_and_grants_match_the_builtin():
     # Fewer API entries is no widening: the built-in still declares the two retired
     # Make live and Restart routes of its own, which this app no longer calls.
     assert set(m["permissions"]["api"]) <= set(b["permissions"]["api"]) | _API_AHEAD
+    assert _GRANTS_DROPPED <= set(b["permissions"]) and not _GRANTS_DROPPED & set(m["permissions"])
     assert {k: v for k, v in m["permissions"].items() if k != "api"} == {
-        **{k: v for k, v in b["permissions"].items() if k != "api"},
+        **{k: v for k, v in b["permissions"].items() if k != "api" and k not in _GRANTS_DROPPED},
         **_GRANTS_AHEAD,
     }
     assert m["platform"] == b["platform"]
@@ -97,6 +103,13 @@ def test_identity_and_grants_match_the_builtin():
     assert m["skills"] == b["skills"]
     for key in ("displayName", "description", "author", "tags", "highlights", "useCases", "configuration"):
         assert m[key] == b[key], key
+
+
+def test_every_permission_key_is_one_kiro_crew_reads():
+    from kiro_crew.apps.manifest_sections import Permissions
+
+    known = {k for k in Permissions.__dataclass_fields__ if not k.startswith("bad_")}
+    assert set(_manifest()["permissions"]) - known == set()
 
 
 def test_backend_entry_and_hooks_resolve_inside_the_tree():
