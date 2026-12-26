@@ -16,6 +16,8 @@ const CODE_KEYS: Record<string, string> = {
   // A running pod was left running; the settings it was given wait for its next start.
   recorded_for_next_boot: 'pages.devFleetPage.recorded_for_next_boot',
   already_gone: 'pages.devFleetPage.already_gone',
+  // A source's update stopped before a Windows pod, for the owner's yes.
+  pod_reset_needs_yes: 'pages.devFleetPage.source_reset_needed',
   provision_elsewhere: 'pages.devFleetPage.provision_elsewhere',
   // The live target moved since the page read it (Kiro Crew's cutover codes).
   stage_changed: 'pages.devFleetPage.live_changed_elsewhere',

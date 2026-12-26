@@ -10,7 +10,8 @@
  * list does not hold is read by its number first, so it is confirmed the same way. A
  * source that already has a worktree is offered as "Update and rebuild": the
  * gateway moves it fast-forward only and refuses, with the reason, when it has
- * local changes or its own commits.
+ * local changes or its own commits. A Windows pod cannot restart, so updating one
+ * that runs stops at a button that says it deletes the pod's data.
  *
  * The strip of moved sources (`MovedSourcesStrip`) names each worktree whose
  * source moved on the remote since, with "Pull and rebuild".
@@ -20,10 +21,11 @@ import { Badge, Btn, ErrorNotice, InfoTip, Modal, SearchInput } from './host/ui'
 import { CircleCheck, CircleDashed, CircleX, GitBranch, GitPullRequest, LoaderCircle, MinusCircle, RefreshCw, Tag } from 'lucide-react'
 import { i18nT } from './i18n'
 import { useSourceJob } from './useSourceJob'
+import { codeSentence } from './devFleetCodes'
 import { fmtNumber } from './host/format'
 import {
-  STOP_AFTER, fetchMoved, fetchPr, fetchSources, startSource, typedSpelling,
-  type MovedSource, type PrRow, type SourceJob, type SourceList, type StopAfter,
+  RESET_NEEDS_YES, STOP_AFTER, fetchMoved, fetchPr, fetchSources, startSource, typedSpelling,
+  type MovedSource, type PrRow, type SourceJob, type SourceList, type StartRequest, type StopAfter,
 } from './devFleetSources'
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -150,7 +152,7 @@ export function SourceProgress({ job }: { job: SourceJob }) {
         ))}
       </ol>
       {job.status === 'failed'
-        ? <div style={{ marginTop: 10 }}><ErrorNotice message={job.error || job.code} variant="inline" testId="source-job-error" /></div>
+        ? <div style={{ marginTop: 10 }}><ErrorNotice message={codeSentence(job.code) || job.error || job.code} variant="inline" testId="source-job-error" /></div>
         : null}
       {job.status === 'done' ? (
         <p className="dfl-note" role="status" data-testid="source-job-done">
@@ -185,6 +187,7 @@ export function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onE
   const [startError, setStartError] = useState<string | null>(null)
   const [started, setStarted] = useState<SourceJob | null>(null)
   const autoStarted = useRef(false)
+  const sent = useRef<StartRequest | null>(null)
   const job = useSourceJob(started, onEnded)
 
   useEffect(() => {
@@ -223,13 +226,18 @@ export function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onE
 
   async function start() {
     if (!chosen || prUnread || (fork && (!forkOk || !fork.commit))) return
+    await send({
+      source: chosen.spelling, stop_after: stopAfter,
+      ...(host ? { host } : {}), ...(fork ? { confirm_fork: fork.number, confirm_head: fork.commit } : {}),
+    })
+  }
+
+  async function send(req: StartRequest) {
+    sent.current = req
     setStarting(true)
     setStartError(null)
     try {
-      const j = await startSource({
-        source: chosen.spelling, stop_after: stopAfter,
-        ...(host ? { host } : {}), ...(fork ? { confirm_fork: fork.number, confirm_head: fork.commit } : {}),
-      }, i18nT('pages.devFleetPage.source_start_failed'))
+      const j = await startSource(req, i18nT('pages.devFleetPage.source_start_failed'))
       setStarted(j)
     } catch (e) {
       setStartError(errText(e))
@@ -268,8 +276,17 @@ export function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onE
       footer={<>
         <Btn onClick={onClose}>{job ? i18nT('pages.devFleetPage.close') : i18nT('pages.devFleetPage.cancel')}</Btn>
         {job ? null : <Btn primary onClick={() => { void start() }} disabled={!canStart} aria-busy={starting} data-testid="source-start">{startLabel}</Btn>}
+        {job?.status === 'failed' && job.code === RESET_NEEDS_YES ? (
+          <Btn danger disabled={starting} aria-busy={starting} data-testid="source-reset"
+            onClick={() => { if (sent.current) void send({ ...sent.current, confirm_reset: true }) }}>
+            {i18nT('pages.devFleetPage.source_reset_go')}
+          </Btn>
+        ) : null}
       </>}>
-      {job ? <SourceProgress job={job} /> : (
+      {job ? <>
+        <SourceProgress job={job} />
+        {startError ? <div style={{ marginTop: 10 }}><ErrorNotice message={startError} variant="inline" testId="source-start-error" /></div> : null}
+      </> : (
         <>
           <p className="text-sm text-muted" style={{ margin: '0 0 10px' }} data-testid="source-where">
             {i18nT('pages.devFleetPage.source_help', { host: hostLabel })}

@@ -390,6 +390,8 @@
       "source_more_rows": "{{n}} tane daha: daraltmak için yazın",
       "source_older": "Daha eski: bir sürüm yazın, ör. stable:0.9.0",
       "source_no_gh": "Pull request'leri listelemek için gh'de oturum açın",
+      "source_reset_needed": "Windows pod'u yeniden başlatılamaz. Güncelleme verilerini siler.",
+      "source_reset_go": "Verilerini sil ve yeniden başlat",
       "source_list_failed": "Kaynaklar listelenemedi",
       "source_stop_after": "Şundan sonra dur",
       "source_stop_worktree": "Yalnızca çalışma ağacı",

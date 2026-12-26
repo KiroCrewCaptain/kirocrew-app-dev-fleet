@@ -5,7 +5,7 @@
  *
  *   GET  /api/apps/dev-fleet/source-list      -> SourceList
  *   GET  /api/apps/dev-fleet/source-list?pr=  -> { ok, pr: PrRow | null }, one the list does not hold
- *   POST /api/apps/dev-fleet/source-pod       <- { source, host?, stop_after?, confirm_fork?, confirm_head? }, -> { ok, job }
+ *   POST /api/apps/dev-fleet/source-pod       <- { source, host?, stop_after?, confirm_fork?, confirm_head?, confirm_reset? }, -> { ok, job }
  *     (a fork's pull request starts only with its number and the head commit the confirm named)
  *   GET  /api/apps/dev-fleet/source-pod?id=   -> { ok, job }
  *   GET  /api/apps/dev-fleet/source-moved     -> { ok, moved: [{ name, source, at, now }] }
@@ -122,7 +122,12 @@ export async function fetchPr(number: string): Promise<PrRow | null> {
 
 export interface StartRequest {
   source: string; host?: string; stop_after: StopAfter; confirm_fork?: number; confirm_head?: string
+  /** The yes to stopping a running Windows pod, which deletes its data, to update it. */
+  confirm_reset?: true
 }
+
+/** A job that stopped for that yes. */
+export const RESET_NEEDS_YES = 'pod_reset_needs_yes'
 
 /** Start a source chain; the gateway answers at once with the job to poll. */
 export async function startSource(req: StartRequest, fallback: string): Promise<SourceJob> {

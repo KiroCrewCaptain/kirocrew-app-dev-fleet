@@ -240,6 +240,33 @@ describe('New pod from a source', () => {
     expect(calls.some((c) => c.method === 'POST')).toBe(false)
   })
 
+  it('asks before an update deletes a Windows pod\'s data, then sends the yes', async () => {
+    let posts = 0
+    const calls = mock({
+      start: () => {
+        posts += 1
+        const answer = posts === 1
+          ? job('failed', { code: 'pod_reset_needs_yes', error: 'gateway text', steps: [{ key: 'start', state: 'failed' }] })
+          : job('running')
+        return new Response(JSON.stringify({ ok: true, job: { ...answer, id: `j${posts}` } }), { status: 200 })
+      },
+    })
+    const d = await openPicker()
+    fireEvent.click(within(within(d).getByTestId('source-row-pr:9')).getByRole('radio'))
+    fireEvent.click(within(within(d).getByTestId('source-fork-confirm')).getByRole('checkbox'))
+    fireEvent.click(within(d).getByTestId('source-start'))
+    expect(await within(d).findByTestId('source-job-error')).toHaveTextContent(
+      'A Windows pod cannot restart. Updating it deletes its data.')
+    const button = within(d).getByTestId('source-reset')
+    expect(button).toHaveTextContent('Delete its data and restart')
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+    fireEvent.click(button)
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2))
+    expect(calls.filter((c) => c.method === 'POST')[1].body).toEqual(
+      { source: 'pr:9', stop_after: 'start', confirm_fork: 9, confirm_head: '9f'.repeat(20), confirm_reset: true })
+    await waitFor(() => expect(within(d).queryByTestId('source-reset')).toBeNull())
+  })
+
   it('offers a source with a worktree as Update and rebuild', async () => {
     mock()
     const d = await openPicker()

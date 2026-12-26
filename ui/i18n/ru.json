@@ -412,6 +412,8 @@
       "source_more_rows": "Ещё {{n}}: введите для отбора",
       "source_older": "Старые: введите версию, напр. stable:0.9.0",
       "source_no_gh": "Войдите в gh, чтобы видеть PR",
+      "source_reset_needed": "Под в Windows нельзя перезапустить. Обновление удалит его данные.",
+      "source_reset_go": "Удалить данные и перезапустить",
       "source_list_failed": "Не удалось получить источники",
       "source_stop_after": "Остановиться после",
       "source_stop_worktree": "Только worktree",
