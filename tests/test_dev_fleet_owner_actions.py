@@ -467,7 +467,8 @@ async def test_discard_checks_the_files_and_resolves_them_again_at_perform(backe
                      "commits": "2 not merged into main"}
     assert status == 200 and body["ok"] is True
     assert backend.calls[-1] == ("POST", "/worktree/remove",
-                                 {"name": "feat-a", "force": True, "discard_untracked_paths": ["notes.txt", "b.txt"]})
+                                 {"name": "feat-a", "force": True, "background": True,
+                                  "discard_untracked_paths": ["notes.txt", "b.txt"]})
     # A file that was not on the card: nothing is removed.
     status, checked = await _phase("worktree.discard", "check", {"worktree": "feat-a"})
     kept = {"worktree": "feat-a", "files": owner_actions.list_fact(checked["facts"]["files"]),
@@ -503,6 +504,22 @@ def test_the_unknown_outcome_is_cores_own_code() -> None:
     if not hasattr(card, "OUTCOME_UNKNOWN"):
         pytest.skip("this Kiro Crew has no outcome_unknown answer")
     assert owner_kinds.OUTCOME_UNKNOWN == card.OUTCOME_UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_a_discard_still_running_is_not_reported_as_done_or_failed(
+    backend: _Backend, seam: FakeSeam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow(method: str, path: str, **kw: Any) -> Any:
+        if path == "/worktree/remove":
+            return 200, {"ok": True, "code": "still_running", "run_id": "ab12"}
+        return await backend(method, path, **kw)
+
+    monkeypatch.setattr(fleet_tool, "_backend", slow)
+    _facts, (status, body) = await _check_then_perform("worktree.discard", {"worktree": "feat-a"})
+    assert status == 200 and body["ok"] is True and body["run_id"] == "ab12", body
+    assert "still running" in body["text"] and "action=run run_id=ab12" in body["text"]
+    assert "Removed" not in body["text"]
 
 
 @pytest.mark.asyncio

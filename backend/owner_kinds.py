@@ -145,14 +145,17 @@ async def _discard_facts(args: dict[str, Any]) -> dict[str, Any]:
 async def _discard(args: dict[str, Any], seen: dict[str, Any]) -> dict[str, Any]:
     now = await _discard_facts(args)
     _unchanged(seen, now)
-    body: dict[str, Any] = {"name": now["worktree"], "force": True}
+    body: dict[str, Any] = {"name": now["worktree"], "force": True, "background": True}
     if now["files"]:
         # Exactly the files the owner was shown, never a wider set; the backend checks again.
         body["discard_untracked_paths"] = now["files"]
-    await _post(
+    answer = await _post(
         "/worktree/remove", body, f"discard {now['worktree']!r}",
         f"pod_fleet action=worktree worktree={now['worktree']} (not found means it was removed)",
     )
+    running = fleet_tool.removal_text(now["worktree"], answer)
+    if running:
+        return {"ok": True, "run_id": answer.get("run_id"), "text": running}
     return {"ok": True, "text": f"Removed worktree {now['worktree']} and discarded its work."}
 
 

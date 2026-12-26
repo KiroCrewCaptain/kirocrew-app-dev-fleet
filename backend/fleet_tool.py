@@ -306,10 +306,18 @@ async def _remove(name: str, force: bool) -> dict[str, Any]:
         return _owner("worktree.discard", {"worktree": name}, (
             f"Discarding {name}'s work asks the owner, with the files it would lose. On done it is removed. "
             f"If it is not known whether it was done, read action=worktree worktree={name}: not found means removed."))
-    refused, _body = await _post("/worktree/remove", {"name": name}, verb)
+    refused, body = await _post("/worktree/remove", {"name": name, "background": True}, verb)
     if refused:
         return _answer(refused + " (to discard its work, action=remove force=true asks the owner)")
-    return _answer(f"Removed worktree {name}.")
+    return _answer(removal_text(name, body) or f"Removed worktree {name}.")
+
+
+def removal_text(name: str, body: dict[str, Any]) -> str:
+    """What to say of a removal that is still running, or ``""`` for one that has ended."""
+    if body.get("code") != "still_running":
+        return ""
+    return (f"Removing {name} is still running, so it has not ended either way yet. Read how it ends "
+            f"with pod_fleet action=run run_id={body.get('run_id')}; do not remove it again meanwhile.")
 
 
 def _owner(kind: str, args: dict[str, Any], lead: str) -> dict[str, Any]:
