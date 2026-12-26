@@ -213,7 +213,10 @@ def test_the_limit_and_row_keys_are_cores_own() -> None:
     row_keys = set(re.findall(r'^\s*"([a-z_]+)":', row, re.M))
     # The ``attach`` object's own keys sit on their own lines once it names the sentences' ids.
     nested = row_keys & set(hosts_attach.ROW_ATTACH_KEYS)
-    assert (row_keys - nested) | {"profile", "api_key_sign_in"} == set(hosts_seam.ROW_KEYS) and len(hosts_seam.ROW_KEYS) == 13
+    # ``carries_pods`` and ``default_size``: an earlier core sent them, the app derives them.
+    derived = {"carries_pods", "default_size"}
+    assert (row_keys - nested) | {"profile", "api_key_sign_in"} | derived == set(hosts_seam.ROW_KEYS)
+    assert len(hosts_seam.ROW_KEYS) == 13
     assert nested in (set(), set(hosts_attach.ROW_ATTACH_KEYS))
 
 

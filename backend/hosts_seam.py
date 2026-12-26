@@ -832,14 +832,18 @@ BUILTIN_LANE = "aws_ec2"
 def lane_facts(row: object, provider_id: str) -> dict[str, bool]:
     """Whether a lane's hosts carry pods and whether it bills: the ONE place that says.
 
-    ``carries_pods`` is the row's own boolean ``carries_pods``, else whether the lane is
-    :data:`BUILTIN_LANE` (Kiro Crew refuses pods on every other lane with
+    ``carries_pods`` is the row's own boolean ``carries_pods``, else whether the row's
+    ``pods`` is not ``False`` (a provider row without ``carries_pods``), else whether the
+    lane is :data:`BUILTIN_LANE` (Kiro Crew refuses pods on every other lane with
     ``pods_unsupported``). ``bills`` is the row's own boolean ``bills``, else ``True``:
     a lane that says nothing creates a machine someone pays for. Every provider row and
     every host row carries both, so the page, the tools and the texts read one answer.
     """
     row = row if isinstance(row, dict) else {}
     pods = row.get("carries_pods")
+    offered = row.get("pods")
+    if not isinstance(pods, bool) and (offered is False or isinstance(offered, dict)):
+        pods = offered is not False
     bills = row.get("bills")
     return {
         "carries_pods": pods if isinstance(pods, bool) else provider_id == BUILTIN_LANE,

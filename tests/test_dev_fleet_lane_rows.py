@@ -16,6 +16,8 @@ from backend import hosts_attach, hosts_seam
 
 #: The keys an app adds on top of core's lane row, from other parts of core's answer.
 _NOT_LANE_KEYS = {"profile", "api_key_sign_in"}
+#: Keys an earlier core sent and a later one dropped; the app derives each when absent.
+_DERIVED_KEYS = {"carries_pods", "default_size"}
 
 _LIMITS = {"sizes": ["light", "light-x86", "balanced"]}
 
@@ -39,10 +41,10 @@ def test_every_key_of_cores_lane_row_is_one_the_app_reads() -> None:
     # ``attach`` and ``removal`` come with the attach lane; a Kiro Crew before it has neither.
     attach_keys = set(hosts_attach.ROW_KEYS)
     assert attach_keys <= set(row) or not attach_keys & set(row)
-    assert set(hosts_seam.ROW_KEYS) - set(row) - attach_keys == _NOT_LANE_KEYS
+    assert set(hosts_seam.ROW_KEYS) - set(row) - attach_keys - _DERIVED_KEYS == _NOT_LANE_KEYS
     read = hosts_seam._providers([row], key_sign_in=False, limits=_LIMITS)[0]
     assert (read["label"], read["short_label"]) == ("Another lane", "Other")
-    assert (read["carries_pods"], read["bills"]) == (row["carries_pods"], False)
+    assert (read["carries_pods"], read["bills"]) == (row["pods"] is not False, False)
     assert read["pods"] == ({"send": row["pods"]["send"], "open": row["pods"]["open"]} if row["pods"] else {"send": False, "open": False})
     assert (read["sizes"], read["default_size"]) == (["balanced"], "balanced")
 
@@ -65,6 +67,34 @@ def test_a_row_without_them_takes_the_fallbacks() -> None:
     assert (read["sizes"], read["default_size"]) == (_LIMITS["sizes"], "light")
     other = hosts_seam._providers([{"id": "other", "label": "x"}], key_sign_in=False, limits=None)[0]
     assert (other["carries_pods"], other["pods"], other["sizes"], other["default_size"]) == (False, {"send": False, "open": False}, [], "")
+
+
+def _lane(pods) -> dict:
+    """A lane that is not the built-in one, as core sends it with the two repeated keys."""
+    return {"id": "other", "kind": "other", "label": "Other lane", "short_label": "Other", "pods": pods,
+            "carries_pods": pods is not False, "bills": True, "sizes": ["balanced", "light"],
+            "default_size": "balanced"}
+
+
+_PODS = [({"send": True, "open": False}, True), ({"send": False, "open": False}, True), (False, False)]
+
+
+@pytest.mark.parametrize("pods, carries", _PODS)
+def test_a_core_that_sends_carries_pods_and_default_size_is_read(pods, carries) -> None:
+    row = _lane(pods)
+    read = hosts_seam._providers([row], key_sign_in=False, limits=_LIMITS)[0]
+    assert (read["carries_pods"], read["default_size"]) == (carries, "balanced")
+    # A host of the lane is judged by the same row.
+    assert hosts_seam.lane_facts(row, "other")["carries_pods"] is carries
+
+
+@pytest.mark.parametrize("pods, carries", _PODS)
+def test_a_core_without_carries_pods_and_default_size_reads_the_same(pods, carries) -> None:
+    row = {k: v for k, v in _lane(pods).items() if k not in _DERIVED_KEYS}
+    read = hosts_seam._providers([row], key_sign_in=False, limits=_LIMITS)[0]
+    assert (read["carries_pods"], read["default_size"]) == (carries, "balanced")
+    assert hosts_seam.lane_facts(row, "other")["carries_pods"] is carries
+    assert read == hosts_seam._providers([_lane(pods)], key_sign_in=False, limits=_LIMITS)[0]
 
 
 def test_a_default_size_the_lane_does_not_take_is_not_kept() -> None:
