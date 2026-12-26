@@ -401,6 +401,8 @@
       "source_more_rows": "{{n}} de plus : tapez pour filtrer",
       "source_older": "Anciennes : tapez une version, ex. stable:0.9.0",
       "source_no_gh": "Connectez gh pour lister les PR",
+      "source_reset_needed": "Un pod Windows ne peut pas redémarrer. La mise à jour efface ses données.",
+      "source_reset_go": "Effacer ses données et redémarrer",
       "source_list_failed": "Sources non listées",
       "source_stop_after": "S'arrêter après",
       "source_stop_worktree": "Worktree uniquement",

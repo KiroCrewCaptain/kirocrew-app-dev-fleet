@@ -17,8 +17,10 @@ Routes, under ``/api/apps/dev-fleet/``:
     ``{ok, pr}``: that one pull request (``source_pods.one_pr``), for one the list does not
     hold, or ``null`` when the GitHub CLI cannot read it.
 ``POST source-pod``
-    Body ``{source, host?, stop_after?, confirm_fork?, confirm_head?}``: a fork's pull request
-    starts only with its number and the head commit the page showed. Answers ``{ok, job}`` at once.
+    Body ``{source, host?, stop_after?, confirm_fork?, confirm_head?, confirm_reset?}``: a fork's
+    pull request starts only with its number and the head commit the page showed.
+    ``confirm_reset: true`` lets an update stop a running Windows pod, which deletes its data.
+    Answers ``{ok, job}`` at once.
 ``GET source-pod?id=<job>``
     ``{ok, job}``: its steps, its worktree name and how it ended.
 ``GET source-moved``
@@ -108,6 +110,7 @@ async def handle_source_pod(request: web.Request) -> web.Response:
             caller="owner",
             confirm_fork=body.get("confirm_fork"),
             confirm_head=body.get("confirm_head"),
+            confirm_reset=body.get("confirm_reset"),
         )
     except source_pods.SourceError as exc:
         return _refused(exc)

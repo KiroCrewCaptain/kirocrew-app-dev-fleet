@@ -379,6 +379,8 @@
       "source_more_rows": "ほか {{n}} 件: 入力で絞り込み",
       "source_older": "古い版: stable:0.9.0 のように入力",
       "source_no_gh": "プルリクエスト一覧には gh へのサインインが必要",
+      "source_reset_needed": "Windows のポッドは再起動できません。更新するとデータは削除されます。",
+      "source_reset_go": "データを削除して再起動",
       "source_list_failed": "ソースを一覧表示できません",
       "source_stop_after": "停止するタイミング",
       "source_stop_worktree": "ワークツリーのみ",

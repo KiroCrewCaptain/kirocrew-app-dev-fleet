@@ -390,6 +390,8 @@
       "source_more_rows": "আরও {{n}}: ছাঁকতে টাইপ করুন",
       "source_older": "পুরোনো: ভার্সন টাইপ করুন, যেমন stable:0.9.0",
       "source_no_gh": "PR দেখতে gh-এ সাইন ইন করুন",
+      "source_reset_needed": "Windows পড রিস্টার্ট হয় না। আপডেট করলে এর ডেটা মুছে যাবে।",
+      "source_reset_go": "ডেটা মুছে রিস্টার্ট করুন",
       "source_list_failed": "উৎস তালিকা পাওয়া যায়নি",
       "source_stop_after": "এর পরে থামুন",
       "source_stop_worktree": "শুধু worktree",

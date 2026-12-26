@@ -1176,6 +1176,8 @@ class Job:
     error: str = ""
     detail: str = ""
     port: int | None = None
+    #: The owner's yes to stopping a Windows pod, and so deleting its data, to update it.
+    confirm_reset: bool = False
     created_at: float = field(default_factory=time.time)
 
     def view(self) -> dict[str, Any]:
@@ -1229,6 +1231,7 @@ async def _default_verbs(verb: str, body: dict[str, Any]) -> dict[str, Any]:
     call = {
         "up": agent_pod_api.pod_up_response,
         "restart": agent_pod_api.pod_restart_response,
+        "reset": agent_pod_api.page_pod_restart_response,
         "provision": agent_pod_api.pod_provision_start_response,
         "provision_status": agent_pod_api.pod_provision_status_response,
         "status": lambda b: agent_pod_api.pod_status_response(b.get("worktree"), b.get("host")),
@@ -1258,6 +1261,7 @@ async def start(
     caller: str = "agent",
     confirm_fork: object = None,
     confirm_head: object = None,
+    confirm_reset: object = None,
     verbs: PodVerbs | None = None,
 ) -> Job:
     """Check the request, then run the chain in the background; returns the job at once.
@@ -1280,7 +1284,10 @@ async def start(
         raise SourceError(repository.NOT_CHOSEN, repository.NOT_CHOSEN_TEXT)
     if any(j.status == "running" for j in _JOBS.values()):
         raise SourceError("chain_busy", "Another source is being set up; wait for it, then try again.")
-    new = Job(uuid.uuid4().hex[:12], source.spelling, host_id, str(stop_after), caller)
+    new = Job(
+        uuid.uuid4().hex[:12], source.spelling, host_id, str(stop_after), caller,
+        confirm_reset=confirm_reset is True,
+    )
     _remember(new)
     task = asyncio.ensure_future(_run(new, source, (confirm_fork, confirm_head), verbs or _default_verbs))
     _TASKS.add(task)
@@ -1432,16 +1439,32 @@ async def _build(j: Job, verbs: PodVerbs) -> None:
     raise SourceError("build_failed", "The build did not finish within 30 minutes.")
 
 
+#: A Windows pod to update is running, and nobody has said its data may be deleted.
+RESET_NEEDS_YES = "pod_reset_needs_yes"
+_RESET_TEXT = (
+    "The worktree is updated and built, but its pod still runs the older commit. A Windows pod "
+    "cannot restart: updating it stops the pod and deletes its data. The owner confirms that on "
+    "the Dev Fleet page; or stop the pod (pod_down), then start the source again."
+)
+
 #: What ``up`` answers for a pod it found running and left running, not started.
 _NOT_STARTED = ("already_running", "recorded_for_next_boot")
 
 
 async def _start_pod(j: Job, verbs: PodVerbs) -> bool:
-    """Start or restart the job's pod; whether it was started from the worktree now."""
+    """Start or restart the job's pod; whether it was started from the worktree now.
+
+    A Windows pod cannot restart and keep its data. Its update is the fleet row's Restart
+    (``reset``: stop, which deletes the data, then start), and only after the owner's yes.
+    """
     body: dict[str, Any] = {"worktree": j.name}
     if j.host:
         body["host"] = j.host
     verb = "restart" if j.updated and not j.host and await _running(j.name) else "up"
+    if verb == "restart" and runtime.IS_WINDOWS:
+        if not j.confirm_reset:
+            raise SourceError(RESET_NEEDS_YES, _RESET_TEXT)
+        verb = "reset"
     doc = await verbs(verb, body)
     why = _failed(doc)
     if why:

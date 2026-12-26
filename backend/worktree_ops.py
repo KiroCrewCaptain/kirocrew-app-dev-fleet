@@ -7,6 +7,7 @@ import importlib as _importlib
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -487,6 +488,53 @@ async def _prune_status() -> dict:
             for nm, st in _PRUNE_STATE.get("items", {}).items()
         },
     }
+
+
+# --- a removal that may outlive its request ---
+#: Seconds a ``background`` removal may take before its request is answered
+#: "still running". Kiro Crew's app proxy gives a whole request 30.
+_REMOVE_ANSWER_SECS = 20.0
+#: The removals still going, kept so ``dev_fleet_cleanup`` cancels and awaits them.
+_remove_tasks: set[asyncio.Task] = set()
+#: The code of the answer for one, beside the ``run_id`` its outcome is read by.
+STILL_RUNNING = "still_running"
+
+
+async def _worktree_remove_within(
+    name: str, force: bool = False, discard_untracked_paths: list[str] | None = None
+) -> dict:
+    """:func:`_worktree_remove`, answered within :data:`_REMOVE_ANSWER_SECS`.
+
+    A removal done by then answers as usual. A longer one goes on, and the answer names
+    a run (``GET /api/run?id=``) that says ``running`` until it ends, then how it ended.
+    """
+    task = asyncio.create_task(
+        _worktree_remove(name, force, discard_untracked_paths=discard_untracked_paths)
+    )
+    _remove_tasks.add(task)
+    task.add_done_callback(_remove_tasks.discard)
+    done, _pending = await asyncio.wait({task}, timeout=_REMOVE_ANSWER_SECS)
+    if done:
+        return task.result()
+    rid = uuid.uuid4().hex[:12]
+    run: dict = {"status": "running", "exit_code": None, "label": f"remove {name}",
+                 "output": [], "started": time.time()}
+    async with runtime._RUNS_LOCK:
+        runtime._RUNS[rid] = run
+
+    def _record(ended: asyncio.Task) -> None:
+        if ended.cancelled():
+            ok, line = False, "The removal was cut off by a shutdown; read the worktree list."
+        elif ended.exception() is not None:
+            ok, line = False, f"The removal did not complete ({type(ended.exception()).__name__})."
+        else:
+            answer = ended.result()
+            ok = bool(answer.get("ok"))
+            line = f"Removed worktree {name}." if ok else f"Not removed: {answer.get('error')}"
+        run.update(status="done", exit_code=0 if ok else 1, output=[runtime._redact(line)])
+
+    task.add_done_callback(_record)
+    return {"ok": True, "code": STILL_RUNNING, "run_id": rid}
 
 
 # --- background fleet refresher (started on app startup) ---

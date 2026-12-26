@@ -109,7 +109,7 @@ async def test_the_actions_inside_the_pages_limits_send_no_override(backend: Bac
     assert await _tool("pod_fleet", {"action": "rebase", "worktree": "feat-a"}) == "Rebased feat-a onto main: now at def456, 2 ahead."
     assert backend.calls[-1][1:] == ("/rebase", None, {"name": "feat-a"})
     assert await _tool("pod_fleet", {"action": "remove", "worktree": "old"}) == "Removed worktree old."
-    assert backend.calls[-1][3] == {"name": "old"}
+    assert backend.calls[-1][3] == {"name": "old", "background": True}
     text = await _tool("pod_fleet", {"action": "prune"})
     assert text.startswith("Removing 1 worktree(s): old (merged).") and backend.calls[-1][3] == {"names": ["old"]}
     assert await _tool("pod_fleet", {"action": "dismiss", "worktree": "feat-b"}) == "Dismissed feat-b's provision run p9."

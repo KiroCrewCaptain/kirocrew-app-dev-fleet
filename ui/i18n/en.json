@@ -390,6 +390,8 @@
       "source_more_rows": "{{n}} more: type to narrow",
       "source_older": "Older: type a version, e.g. stable:0.9.0",
       "source_no_gh": "Sign in to gh to list pull requests",
+      "source_reset_needed": "A Windows pod cannot restart. Updating it deletes its data.",
+      "source_reset_go": "Delete its data and restart",
       "source_list_failed": "Could not list sources",
       "source_stop_after": "Stop after",
       "source_stop_worktree": "Worktree only",

@@ -1776,7 +1776,7 @@ export default function DevFleetPage() {
         onEnded={(j) => {
           notify(j.status === 'done'
             ? i18nT('pages.devFleetPage.source_ended_ok', { name: j.name || j.source })
-            : (j.error || i18nT('pages.devFleetPage.source_start_failed')), { type: j.status === 'done' ? 'success' : 'error' })
+            : (codeSentence(j.code) || j.error || i18nT('pages.devFleetPage.source_start_failed')), { type: j.status === 'done' ? 'success' : 'error' })
           invalidateAll()
           if (selectedRemote) queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
           setMovedReads((n) => n + 1)

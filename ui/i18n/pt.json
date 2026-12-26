@@ -401,6 +401,8 @@
       "source_more_rows": "Mais {{n}}: digite para filtrar",
       "source_older": "Antigas: digite uma versão, ex. stable:0.9.0",
       "source_no_gh": "Entre no gh para listar PRs",
+      "source_reset_needed": "Um pod no Windows não reinicia. Atualizá-lo apaga os dados dele.",
+      "source_reset_go": "Apagar os dados e reiniciar",
       "source_list_failed": "Não foi possível listar fontes",
       "source_stop_after": "Parar depois de",
       "source_stop_worktree": "Só a worktree",

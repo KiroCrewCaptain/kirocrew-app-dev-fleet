@@ -379,6 +379,8 @@
       "source_more_rows": "{{n}}개 더: 입력해 좁히기",
       "source_older": "이전 버전: stable:0.9.0처럼 입력",
       "source_no_gh": "풀 리퀘스트 목록은 gh 로그인 필요",
+      "source_reset_needed": "Windows 포드는 다시 시작할 수 없습니다. 업데이트하면 데이터가 삭제됩니다.",
+      "source_reset_go": "데이터 삭제 후 다시 시작",
       "source_list_failed": "소스를 나열할 수 없음",
       "source_stop_after": "중단 시점",
       "source_stop_worktree": "워크트리만",

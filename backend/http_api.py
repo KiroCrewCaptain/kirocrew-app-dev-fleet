@@ -319,9 +319,14 @@ async def api_dev_fleet_worktree_remove(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    return web.json_response(
-        await worktree_ops._worktree_remove(name, force is True, discard_untracked_paths=discard)
+    # ``background``: the agent's tool and the owner's action, whose caller must be
+    # answered before a long removal ends (``_worktree_remove_within``).
+    remove = (
+        worktree_ops._worktree_remove_within
+        if body.get("background") is True
+        else worktree_ops._worktree_remove
     )
+    return web.json_response(await remove(name, force is True, discard_untracked_paths=discard))
 
 
 @_audited("dev_fleet_prune_run")

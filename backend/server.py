@@ -15,7 +15,7 @@ Routes (as seen by the backend after prefix stripping by gateway):
   GET  /api/prune-status
   GET  /api/disk
   POST /api/sync              -> pull main + rebuild
-  POST /api/worktree/remove {name, force?, discard_untracked_paths?}
+  POST /api/worktree/remove {name, force?, discard_untracked_paths?, background?}
   POST /api/prune-run {names, force_names?, discard_untracked_paths?}
   POST /api/pod/up   {name}
   POST /api/pod/down {name}
@@ -194,6 +194,7 @@ async def dev_fleet_cleanup(app: web.Application) -> None:
         worktree_ops._warm_task,
         worktree_ops._reaper_task,
         worktree_ops._prune_task,
+        *worktree_ops._remove_tasks,
     ):
         if bg_task is not None and not bg_task.done():
             bg_task.cancel()

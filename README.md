@@ -209,7 +209,10 @@ how new pods sign in to Kiro.
    Crew 0.19.0 or later; before that nobody can start a pull request from a fork, the
    owner included. If its author pushes
    after you looked, the start is refused and names the new head. When a source moves on the remote, a line above the
-   lists names the worktree and offers **Pull and rebuild**. A pod from source
+   lists names the worktree and offers **Pull and rebuild**. A Windows pod cannot
+   restart, so updating a source whose pod runs there stops before the pod: choose
+   **Delete its data and restart** to stop it, which deletes its data, and start it
+   again. A pod from source
    differs from the shipped build in three ways: a `main` or nightly pod reports the
    bare next version, it reports a source build, and it uses this computer's engine,
    not the one bundled in the release.

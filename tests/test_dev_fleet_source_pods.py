@@ -20,13 +20,14 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from kiro_crew.testing.wait import async_wait_until
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from backend import agent_tools, gateway_source_routes, hosts_seam, repository
+from backend import agent_tools, gateway_source_routes, hosts_seam, repository, runtime
 from backend import source_pods as sp
 
 A = "a" * 40
@@ -743,7 +744,8 @@ async def test_each_step_can_stop_there(chain: Chain, stop: str, verbs: list, st
 
 
 @pytest.mark.asyncio
-async def test_a_source_with_a_worktree_is_updated_and_its_pod_restarted(chain: Chain) -> None:
+async def test_a_source_with_a_worktree_is_updated_and_its_pod_restarted(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime, "IS_WINDOWS", False)  # ``restart`` is not a Windows verb
     chain.registered.append({"path": "/repo/.worktrees/feat-x", "branch": "refs/heads/feat/x", "head": A})
     chain.running.add("feat-x")
     view = await _finish(chain, "feat/x")
@@ -811,12 +813,49 @@ async def test_a_worktree_a_run_stopped_after_is_built_and_started_next_time(cha
 
 
 @pytest.mark.asyncio
-async def test_a_pod_still_on_an_older_commit_is_restarted(chain: Chain) -> None:
+async def test_a_pod_still_on_an_older_commit_is_restarted(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime, "IS_WINDOWS", False)  # ``restart`` is not a Windows verb
     path = _current_at_b(chain, built=B, booted=A)
     chain.running.add("feat-x")
     view = await _finish(chain, "feat/x")
     assert view["status"] == "done" and _steps(view)["build"] == "skipped" and _steps(view)["start"] == "done"
     assert [v for v, _ in chain.verbs] == ["restart"] and chain.records[path]["booted"] == B
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("yes", [None, "true", 1])
+async def test_on_windows_a_running_pod_is_not_touched_without_the_yes(
+    chain: Chain, monkeypatch: pytest.MonkeyPatch, yes: object,
+) -> None:
+    """A Windows pod cannot restart: its update deletes its data, which needs a yes that is one."""
+    path = _current_at_b(chain, built=B, booted=A)
+    chain.running.add("feat-x")
+    monkeypatch.setattr(runtime, "IS_WINDOWS", True)
+    view = await _finish(chain, "feat/x", confirm_reset=yes)
+    assert view["status"] == "failed" and view["code"] == sp.RESET_NEEDS_YES, view
+    assert "deletes its data" in view["error"]
+    assert chain.verbs == [] and chain.records[path]["booted"] == A
+
+
+@pytest.mark.asyncio
+async def test_on_windows_the_yes_stops_the_pod_and_starts_it(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _current_at_b(chain, built=B, booted=A)
+    chain.running.add("feat-x")
+    monkeypatch.setattr(runtime, "IS_WINDOWS", True)
+    view = await _finish(chain, "feat/x", confirm_reset=True)
+    assert view["status"] == "done" and _steps(view)["start"] == "done", view
+    assert [v for v, _ in chain.verbs] == ["reset"] and chain.records[path]["booted"] == B
+
+
+@pytest.mark.asyncio
+async def test_the_reset_verb_is_the_owners_restart_button(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It checks that a start is allowed BEFORE the stop that deletes the pod's data."""
+    from backend import agent_pod_api
+
+    button = AsyncMock(return_value=web.json_response({"ok": True}))
+    monkeypatch.setattr(agent_pod_api, "page_pod_restart_response", button)
+    assert (await sp._default_verbs("reset", {"worktree": "feat-x"}))["ok"] is True
+    button.assert_awaited_once_with({"worktree": "feat-x"})
 
 
 @pytest.mark.asyncio
@@ -1187,10 +1226,11 @@ async def test_the_owner_starts_and_reads_a_job(page_ready: None, chain: Chain, 
     try:
         r = await client.post("/api/apps/dev-fleet/source-pod",
                               json={"source": "feat/x", "stop_after": "worktree", "confirm_fork": 3,
-                                    "confirm_head": D})
+                                    "confirm_head": D, "confirm_reset": True})
         assert r.status == 200, await r.text()
         job = (await r.json())["job"]
         assert seen["caller"] == "owner" and seen["confirm_fork"] == 3 and seen["confirm_head"] == D
+        assert seen["confirm_reset"] is True
         await async_wait_until(lambda: sp.job(job["id"]).status != "running", describe=lambda: sp.job(job["id"]).view())  # type: ignore[union-attr]
         read = await (await client.get(f"/api/apps/dev-fleet/source-pod?id={job['id']}")).json()
         assert read["job"]["status"] == "done" and read["job"]["name"] == "feat-x"

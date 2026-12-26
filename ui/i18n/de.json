@@ -390,6 +390,8 @@
       "source_more_rows": "{{n}} weitere: tippen zum Eingrenzen",
       "source_older": "Ältere: Version tippen, z. B. stable:0.9.0",
       "source_no_gh": "Bei gh anmelden, um PRs zu sehen",
+      "source_reset_needed": "Ein Windows-Pod kann nicht neu starten. Die Aktualisierung löscht seine Daten.",
+      "source_reset_go": "Daten löschen und neu starten",
       "source_list_failed": "Quellen nicht abrufbar",
       "source_stop_after": "Anhalten nach",
       "source_stop_worktree": "Nur Worktree",

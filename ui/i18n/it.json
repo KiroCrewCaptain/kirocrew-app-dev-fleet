@@ -401,6 +401,8 @@
       "source_more_rows": "Altri {{n}}: scrivi per filtrare",
       "source_older": "Precedenti: scrivi una versione, es. stable:0.9.0",
       "source_no_gh": "Accedi a gh per vedere le PR",
+      "source_reset_needed": "Un pod Windows non può riavviarsi. L'aggiornamento ne elimina i dati.",
+      "source_reset_go": "Elimina i dati e riavvia",
       "source_list_failed": "Impossibile elencare le fonti",
       "source_stop_after": "Fermati dopo",
       "source_stop_worktree": "Solo worktree",
