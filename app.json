@@ -1,6 +1,6 @@
 {
   "name": "dev-fleet",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "displayName": "Dev Fleet",
   "description": "Develop Kiro Crew: each worktree with its pull request and disk use, one-click pods here or on a host, sync, rebase and prune. Agent pods run code outside the sandbox.",
   "author": "kirocrew",
@@ -42,6 +42,7 @@
       "/api/apps/dev-fleet/pod-down",
       "=/api/apps/dev-fleet/pod-relay",
       "=/api/gateway/live-target/cutover",
+      "=/api/gateway/live-target/restore",
       "=/api/gateway/live-target",
       "=/api/gateway/live-target/removal-lease",
       "=/api/restart",

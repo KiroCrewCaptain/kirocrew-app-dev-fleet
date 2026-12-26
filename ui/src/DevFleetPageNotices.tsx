@@ -1,6 +1,6 @@
 /**
  * What the Dev Fleet page shows between its header and the hosts and rows: the
- * Switch back banner, the restart and row-action failures and the disk-usage
+ * Restore installed build control, the Switch back banner, the restart and row-action failures and the disk-usage
  * failure. These stay in view.
  *
  * The standing notes (the serving install, pods unavailable, the gateway
@@ -12,7 +12,7 @@ import { type RefObject, type Dispatch, type SetStateAction } from 'react'
 import { Btn } from './host/ui'
 import { Clickable } from './host/ui'
 import { ErrorNotice } from './host/ui'
-import { X, Undo2, Info, AlertTriangle } from 'lucide-react'
+import { X, Undo2, Info, AlertTriangle, RotateCcw } from 'lucide-react'
 import { i18nT } from './i18n'
 import { persistDismissedUndoKey, type Worktree, type UndoTarget } from './devFleetPageModel'
 import { iconLabel } from './DevFleetPageRow'
@@ -20,7 +20,8 @@ import { iconLabel } from './DevFleetPageRow'
 /** The notices between the page header and the hosts and rows. */
 export function DevFleetPageNotices({
   diskFailed, diskError, actionError, actionErrorRef, dismissActionError, gatewayError,
-  setGatewayError, setDismissedUndoKey, gatewayMutating, makeLive, undoTarget, undoCurrent, undoKey,
+  setGatewayError, setDismissedUndoKey, gatewayMutating, makeLive, pinned, restoreInstalled,
+  restorePending, restoreDismissed, setRestoreDismissed, restartCmd, undoTarget, undoCurrent, undoKey,
   showUndoBanner, noFleet,
 }: {
   diskFailed: boolean
@@ -33,14 +34,69 @@ export function DevFleetPageNotices({
   setDismissedUndoKey: Dispatch<SetStateAction<string | null>>
   gatewayMutating: boolean
   makeLive: (w: Worktree | UndoTarget, opts?: { undo?: boolean }) => Promise<void>
+  /** The live target names a checkout, so there is a way back to offer. */
+  pinned: boolean
+  restoreInstalled: () => Promise<void>
+  restorePending: boolean
+  restoreDismissed: boolean
+  setRestoreDismissed: Dispatch<SetStateAction<boolean>>
+  /** The restart command the gateway names. */
+  restartCmd: string
   undoTarget: UndoTarget | null
   undoCurrent: Worktree | null
   undoKey: string | null
   showUndoBanner: boolean
   noFleet: boolean
 }) {
+  // The sentence with its command set apart, so it can be selected and copied.
+  const [pendingBefore, pendingAfter] = i18nT('pages.devFleetPage.restore_installed_restart_pending', { cmd: '\n' }).split('\n')
   return (
     <>
+      {/* Persistent, unlike the Switch back banner below: while the pointer names a
+          checkout this is the only way back to the build the installer put on the
+          host, so this control has no ×. */}
+      {pinned && !restorePending && (
+        <div
+          role="note"
+          data-testid="restore-installed-build"
+          className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 rounded-md border border-border bg-bg-elevated px-3 py-2.5 mt-3 text-[12.5px] leading-relaxed text-text-strong"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <Info className="lucide-inline h-4 w-4 shrink-0 text-muted" aria-hidden />
+            <span className="min-w-0 break-words">{i18nT('pages.devFleetPage.live_target_pinned_notice')}</span>
+          </div>
+          <div className="flex items-center gap-2 self-end sm:self-auto">
+            <Btn onClick={() => { void restoreInstalled() }} disabled={gatewayMutating}>
+              {iconLabel(<RotateCcw className="lucide-inline h-3.5 w-3.5" aria-hidden />, i18nT('pages.devFleetPage.restore_installed_build'))}
+            </Btn>
+          </div>
+        </div>
+      )}
+      {/* After a restore no manager could restart, the pointer is already clear, so the
+          row above is gone while this dashboard still runs the worktree until the
+          owner restarts it. One notice with one wording; its × hides it. */}
+      {restorePending && !restoreDismissed && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="restore-installed-pending"
+          className="flex items-center gap-2 sm:gap-3 rounded-md border border-border bg-bg-elevated px-3 py-2.5 mt-3 text-[12.5px] leading-relaxed text-text-strong"
+        >
+          <Info className="lucide-inline h-4 w-4 shrink-0 text-muted" aria-hidden />
+          <span className="min-w-0 flex-1 break-words">
+            {pendingBefore}
+            <code className="break-all rounded bg-bg px-1.5 py-0.5 text-text-strong select-text">{restartCmd}</code>
+            {pendingAfter}
+          </span>
+          <Clickable
+            aria-label={i18nT('pages.devFleetPage.dismiss')}
+            onClick={() => setRestoreDismissed(true)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-bg-hover hover:text-text"
+          >
+            <X className="lucide-inline h-4 w-4" aria-hidden />
+          </Clickable>
+        </div>
+      )}
       {showUndoBanner && undoTarget && undoCurrent && (
         <div
           role="status"

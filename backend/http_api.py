@@ -62,6 +62,28 @@ async def _with_live_run_pointers(data: dict) -> dict:
     return {**data, "worktrees": rows, "sync_run_id": worktree_ops._SYNC_RID}
 
 
+async def _unavailable_fleet(body: dict) -> web.Response:
+    """An unavailable-fleet answer that still says whether the pointer names a checkout.
+
+    "Restore installed build" needs no worktree discovery, so a failed discovery must
+    not hide the way back to the installed build. A broker outage leaves the fields
+    out (unknown, not false).
+    """
+    try:
+        state = await live.pointer_state()
+    except live.PointerUnavailable:
+        return web.json_response(body)
+    return web.json_response(
+        {
+            **body,
+            "live_target_pinned": state.pinned,
+            "restore_restart_pending": state.restore_restart_pending,
+            # The pending notice names the command; the page has no fallback of its own.
+            "manual_restart": live._manual_restart_command(state),
+        }
+    )
+
+
 async def api_dev_fleet_fleet(request: web.Request) -> web.Response:
     fresh = request.query.get("fresh") == "1"
     # The one route whose answer a late resolution changes, and the one the page
@@ -80,7 +102,7 @@ async def api_dev_fleet_fleet(request: web.Request) -> web.Response:
         # Not an error: no checkout has been found yet. Reported as its own state
         # (and WITHOUT an `error` field) so the page can ask where the checkout is
         # instead of rendering a failure against a path the user never chose.
-        return web.json_response({"worktrees": [], "needs_setup": True})
+        return await _unavailable_fleet({"worktrees": [], "needs_setup": True})
     except repository.RepoUnreadable as exc:
         # A checkout WAS named and git cannot read it, OR a present config file
         # would not parse: either way the page renders this as the Discovery Error
@@ -88,9 +110,9 @@ async def api_dev_fleet_fleet(request: web.Request) -> web.Response:
         # Redacted like every other display string this module emits (and like the
         # middleware's copy of the same exception) — git stderr can carry a remote
         # URL with credentials in it.
-        return web.json_response({"worktrees": [], "error": runtime._redact(str(exc))})
+        return await _unavailable_fleet({"worktrees": [], "error": runtime._redact(str(exc))})
     except RuntimeError as exc:
-        return web.json_response(
+        return await _unavailable_fleet(
             {"worktrees": [], "error": str(exc)},  # _run_cmd already prefixes
         )
     return web.json_response(await _with_live_run_pointers(data))
@@ -162,7 +184,9 @@ def _audited(tool_name: str):
     """Audit every Dev Fleet mutation to the security event log, once per request.
 
     The decision is made at the single response boundary of the handler:
-    2xx -> success, 4xx -> denied, 5xx/exception -> failure.  Target
+    2xx -> success, 4xx -> denied, 5xx/exception -> failure.  A removal answered
+    while it still runs -> started, and a second row says how it ended
+    (``worktree_ops._worktree_remove_within``).  Target
     worktree name is read from the JSON body without consuming the stream
     (handlers re-parse independently); values are redacted before logging.
     """
@@ -224,10 +248,13 @@ def _audited(tool_name: str):
                 # Handlers report refused/failed operations as {"ok": false}
                 # with HTTP 200 -- audit them as denied, never success.
                 outcome = "denied"
+            elif payload.get("code") == worktree_ops.STILL_RUNNING:
+                # Not known yet: the removal writes a second row when it ends.
+                outcome = "started"
             else:
                 outcome = "success"
             err = ""
-            if outcome != "success":
+            if outcome not in ("success", "started"):
                 err = runtime._redact(str(payload.get("error", "")))[:200] or f"http_{resp.status}"
             runtime._audit().record(
                 tool_name,

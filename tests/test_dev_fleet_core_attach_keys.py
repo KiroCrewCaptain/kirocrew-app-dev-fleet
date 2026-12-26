@@ -349,7 +349,7 @@ def _core_fill_up(with_fill: bool) -> tuple[dict[str, Any], str]:
         pytest.skip("this Kiro Crew sends no fill")
     head, boundary = "a" * 40, ["b" * 40, "c" * 40]
     command = bundle.fill_command("/w/x", boundary, head, "origin")
-    note = bundle._whole_note([SimpleNamespace(path="a.py", current_size=2_500_000, size_read=True)], command, 900)
+    note = bundle._whole_note([SimpleNamespace(path="a.py", current_size=2_500_000, size_read=True, checked=True)], command, 900)
     view: dict[str, Any] = {"mode": "bundle", "pack": "whole", "sent_bytes": 900, "timings": {"build": 1.0},
                             "pack_note": sdk._redacted(note)}
     fill = bundle.checked_fill({"checkout": "/w/x", "head": head, "boundary": boundary, "remote": "origin"})

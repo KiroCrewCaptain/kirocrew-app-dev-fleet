@@ -92,10 +92,12 @@ describe('devFleetApi namespaces', () => {
       Promise.resolve(new Response('{"ok":true}', { status: 200 })),
     )
     await api.postHost(api.CUTOVER_PATH, { path: '/wt' })
+    await api.postHost(api.RESTORE_PATH, { dry_run: true })
     await api.postHost(api.RESTART_PATH, {})
     const calls = spy.mock.calls.map((c) => [c[0], (c[1] as RequestInit).method, (c[1] as RequestInit).body])
     expect(calls).toEqual([
       ['/api/gateway/live-target/cutover', 'POST', '{"path":"/wt"}'],
+      ['/api/gateway/live-target/restore', 'POST', '{"dry_run":true}'],
       ['/api/restart', 'POST', '{}'],
     ])
   })

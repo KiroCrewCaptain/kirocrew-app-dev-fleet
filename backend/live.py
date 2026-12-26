@@ -97,6 +97,12 @@ class PointerState:
     previous: str | None = None
     live_verified: bool = True
     service: GatewayService | None = None
+    #: The pointer names a checkout (usable or not), so the gateway's next start is
+    #: decided by Make live, not the installer. Gates "Restore installed build".
+    pinned: bool = False
+    #: A restore that no manager could restart cleared the pointer in this gateway
+    #: process, which still runs the worktree until it restarts.
+    restore_restart_pending: bool = False
 
 
 class PointerUnavailable(RuntimeError):

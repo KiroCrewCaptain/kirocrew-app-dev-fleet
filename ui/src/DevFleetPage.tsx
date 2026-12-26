@@ -344,6 +344,17 @@ export default function DevFleetPage() {
   // so they cannot be selected or copied and a long message vanishes mid-read —
   // keep the text on the page until it is dealt with.
   const [gatewayError, setGatewayError] = useState<string | null>(null)
+  // A restore no manager could restart cleared the pointer while this gateway still
+  // runs the worktree. The local flag bridges the gap until the fleet payload's
+  // restore_restart_pending (server state, cleared by the restart) takes over; the ×
+  // on the reminder hides it for this page load.
+  const [restoreStaged, setRestoreStaged] = useState(false)
+  const [restoreDismissed, setRestoreDismissed] = useState(false)
+  const [restoreRestartCmd, setRestoreRestartCmd] = useState<string | null>(null)
+  const restorePending = restoreStaged || fleet?.restore_restart_pending === true
+  useEffect(() => {
+    if (fleet?.restore_restart_pending === true) setRestoreStaged(false)
+  }, [fleet?.restore_restart_pending])
   // Dismissal is scoped to one current→previous pair. A later Make Live changes
   // the key and automatically reveals the new banner without persisting UI-only
   // state into the keystone live-target pointer.
@@ -1294,6 +1305,9 @@ export default function DevFleetPage() {
           : 'pages.devFleetPage.make_live_failed')
         notify(msg, { type: 'error' }); setGatewayError(msg); setFlag(w.name + ':makelive', false); return
       }
+      // Any accepted cutover pins the pointer again, so a pending restore's
+      // instruction no longer applies (the server's flag already says so).
+      setRestoreStaged(false)
       // Stage cancelled: the pointer is re-pinned at the running checkout and
       // no process is coming or going, so the restart overlay and the identity
       // handshake must both be skipped — waiting would strand the user on the
@@ -1329,6 +1343,80 @@ export default function DevFleetPage() {
         : 'pages.devFleetPage.make_live_failed')
       const msg = `${operation}: ${(e as Error)?.message || String(e)}`
       notify(msg, { type: 'error' }); setGatewayError(msg); setRestarting(false); setFlag(w.name + ':makelive', false)
+    }
+  }
+
+  // The way back from Make live to the build the installer put on this host.
+  // Persistent (not the dismissible Switch back banner) because Undo only goes one
+  // level back, to a checkout, and never to a wheel install. Same restart handshake
+  // as a cutover; '<key>:makelive' so every other gateway control locks while it runs.
+  async function restoreInstalled() {
+    // Ask the gateway how it would restart (dry run, nothing written) so the confirm
+    // text matches what happens: a foreground gateway reports itself as active but is
+    // never restarted by the restore.
+    let canRestart = false
+    // 'none': a cutover was staged and never ran, so this dashboard already runs the
+    // installed build and the restore only clears the live target.
+    let clearOnly = false
+    try {
+      const plan = await api.postHost<{ ok?: boolean; error?: string; plan?: { restart?: string } }>(
+        api.RESTORE_PATH, { dry_run: true })
+      if (!plan?.ok) {
+        const msg = plan?.error || i18nT('pages.devFleetPage.restore_installed_build_failed')
+        notify(msg, { type: 'error' }); setGatewayError(msg); return
+      }
+      canRestart = plan.plan?.restart === 'service'
+      clearOnly = plan.plan?.restart === 'none'
+    } catch (e: unknown) {
+      const msg = `${i18nT('pages.devFleetPage.restore_installed_build_failed')}: ${(e as Error)?.message || String(e)}`
+      notify(msg, { type: 'error' }); setGatewayError(msg); return
+    }
+    // Without a managed restart the click only releases the worktree, so the dialog
+    // takes the button's words as its title instead of promising the whole restore.
+    const label = i18nT(canRestart || clearOnly
+      ? 'pages.devFleetPage.restore_installed_build'
+      : 'pages.devFleetPage.restore_installed_build_stop_worktree')
+    const ok = await askConfirm(label,
+      canRestart
+        ? i18nT('pages.devFleetPage.restore_installed_build_confirm_restart')
+        : clearOnly
+          ? i18nT('pages.devFleetPage.restore_installed_build_confirm_clear')
+          : i18nT('pages.devFleetPage.restore_installed_build_confirm_manual', { cmd: fleet?.manual_restart || 'kirocrew restart' }),
+      { confirmLabel: label })
+    if (!ok) return
+    const flag = 'restore-installed:makelive'
+    setFlag(flag, true)
+    setGatewayError(null)
+    try {
+      const r = await api.postHost<{
+        ok?: boolean; error?: string; start_id?: string | null; staged_only?: boolean; notice?: string
+        manual_restart?: string; cleared_only?: boolean
+      }>(api.RESTORE_PATH, {})
+      if (!r?.ok) {
+        const msg = r?.error || i18nT('pages.devFleetPage.restore_installed_build_failed')
+        notify(msg, { type: 'error' }); setGatewayError(msg); setFlag(flag, false); return
+      }
+      if (r.cleared_only) {
+        // Nothing restarts and nothing waits on a restart: the row goes with the pin.
+        if (r.notice) notify(r.notice, { type: 'success' })
+        setFlag(flag, false)
+        invalidateFleet()
+        return
+      }
+      if (r.staged_only) {
+        setRestoreDismissed(false)
+        setRestoreRestartCmd(r.manual_restart ?? null)
+        setRestoreStaged(true)
+        setFlag(flag, false)
+        invalidateFleet()
+        return
+      }
+      setRestarting(true)
+      await awaitGatewayBack(r.start_id ?? null)
+      setFlag(flag, false)
+    } catch (e: unknown) {
+      const msg = `${i18nT('pages.devFleetPage.restore_installed_build_failed')}: ${(e as Error)?.message || String(e)}`
+      notify(msg, { type: 'error' }); setGatewayError(msg); setRestarting(false); setFlag(flag, false)
     }
   }
 
@@ -1806,7 +1894,11 @@ export default function DevFleetPage() {
               actionErrorRef={actionErrorRef} dismissActionError={dismissActionError}
               gatewayError={gatewayError} setGatewayError={setGatewayError}
               setDismissedUndoKey={setDismissedUndoKey} gatewayMutating={gatewayMutating}
-              makeLive={makeLive} undoTarget={undoTarget} undoCurrent={undoCurrent} undoKey={undoKey}
+              makeLive={makeLive} pinned={fleet?.live_target_pinned === true}
+              restoreInstalled={restoreInstalled} restorePending={restorePending}
+              restoreDismissed={restoreDismissed} setRestoreDismissed={setRestoreDismissed}
+              restartCmd={fleet?.manual_restart || restoreRestartCmd || 'kirocrew restart'}
+              undoTarget={undoTarget} undoCurrent={undoCurrent} undoKey={undoKey}
               showUndoBanner={showUndoBanner} noFleet={noFleet}
             />
             {/* Without the toolbar (setup, errors, an empty fleet) there is no

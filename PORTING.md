@@ -31,8 +31,9 @@ built-in from Kiro Crew, not pinning this copy.
   changes after that, `1.1.10` with the changes after that, `1.1.11` with the
   changes after that, `1.1.12` with the changes after that, `1.2.0` with
   the hosts, remote pods and pod sign-in of
-  [their own section](#hosts-remote-pods-and-pod-sign-in-120), and `1.2.1` with the
-  changes after that, which needs Kiro Crew 0.19.0),
+  [their own section](#hosts-remote-pods-and-pod-sign-in-120), `1.2.1` with the
+  changes after that, which needs Kiro Crew 0.19.0, `1.2.2` with the changes after
+  that, and `1.3.0` with **Restore installed build**),
   `permissions`
   (`api: ["/apps/dev-fleet/api", "/apps/dev-fleet/api/*"]` plus the host routes
   of gap 3, `network`; the built-in's `terminal` is dropped, since Kiro Crew
@@ -389,6 +390,7 @@ pins this release sets the wheel copy to `1.0.1` with it.
 | kirodotdev/KiroCrew#50267 | On Windows those commands also double-quote a path holding `&`, `;`, `'` or a typographic single quote, so cmd or PowerShell reads it as one argument | `shell_quoting.py` (the app's copy) |
 | kirodotdev/KiroCrew#53428 | `pod_up`'s `env` also takes `KIROCREW_FAKE_ACP_SCRIPT` and `KIROCREW_DEV_FAKE_USAGE_FILE`, each an absolute path to a file | `_vendored.py` (the app's copy of the check). The `pod_up` description in `app.json` keeps the built-in's words, since an adopted host serves a tool only while it equals the built-in's copy (until kirodotdev/KiroCrew#56048, below) |
 | kirodotdev/KiroCrew#56048 | Chats run only Kiro Crew's own KAS engine. `pod_up`'s `env` takes `KIROCREW_BUNDLED_KAS_DIR`, a fake engine root written by `python -m kiro_crew.testing.fake_kas_engine DIR`, beside the two fake files, and refuses the old agent-binary key with that migration | `_vendored.py`, `app.json`, `skills/pod-e2e/SKILL.md`; `capture/` runs stub scenes on the harness's fake engine root and live scenes on the gateway's own engine, signed in with an exported `KIRO_API_KEY`. The `pod_up` description changed, so a host that adopted this app under its pin lists `pod_up` only once Kiro Crew's pin row refreezes `deletedCopy.agentTools` from this release |
+| kirodotdev/KiroCrew#36280 | **Restore installed build** puts the dashboard back on the build the installer put on the machine after Make live, through Kiro Crew's `POST /api/gateway/live-target/restore` (App Kit level 117; a gateway before it offers no such control). On a host nothing can restart, one reminder names the restart command until the gateway restarts, and its × dismisses it | `fleet_state.py`, `http_api.py`, `live.py`, `pointer_broker.py`, `_host.py`, `app.json`, the page, `ui/i18n/*.json`. The engine is Kiro Crew's (`gateway_cutover.restore_installed`); `tests/kirocrew-commit.txt` names a commit of its `main` that has it, and `_facade_mirror.py` takes that commit's code |
 
 Test-only changes carried with them: kirodotdev/KiroCrew#31863 (synthetic credentials,
 read here from `kiro_crew.testing.synthetic_credentials`), kirodotdev/KiroCrew#33542 and

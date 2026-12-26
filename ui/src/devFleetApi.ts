@@ -9,8 +9,9 @@
  * must run at a strict tier with credentials bind-masked: only a gateway-driven
  * spawn gets that. `postGateway` targets that namespace.
  *
- * Make live, Restart and pod sign-in are Kiro Crew's own routes, which name no
- * app: `CUTOVER_PATH` (the live-target cutover, the machine owner's alone),
+ * Make live, Restore installed build, Restart and pod sign-in are Kiro Crew's own
+ * routes, which name no app: `CUTOVER_PATH` (the live-target cutover) and `RESTORE_PATH`
+ * (its way back), both the machine owner's alone,
  * `RESTART_PATH` (the restart Settings → About uses) and `SIGN_IN_PATH` /
  * `SIGN_IN_REMOVE_PATH` (how pods sign in, and the key they use). `postHost` and
  * `getHost` send them with the page's session. The built-in's compiled page called its routes as dashboard
@@ -171,6 +172,8 @@ export function postGateway<T = any>(path: string, body: unknown): Promise<T> {
 
 /** The gateway's live-target cutover: Make live, its staged cancel and its undo. */
 export const CUTOVER_PATH = '/api/gateway/live-target/cutover'
+/** The gateway's way back from a cutover to the installed build. */
+export const RESTORE_PATH = '/api/gateway/live-target/restore'
 /** Kiro Crew's own restart, the one Settings → About uses. */
 export const RESTART_PATH = '/api/restart'
 /**
@@ -230,7 +233,7 @@ export function callAttachRoute<T = any>(path: string, method: 'POST', body?: un
   )
 }
 
-type HostPath = typeof CUTOVER_PATH | typeof RESTART_PATH | typeof SIGN_IN_PATH | typeof SIGN_IN_REMOVE_PATH
+type HostPath = typeof CUTOVER_PATH | typeof RESTORE_PATH | typeof RESTART_PATH | typeof SIGN_IN_PATH | typeof SIGN_IN_REMOVE_PATH
 
 /** GET one of Kiro Crew's own routes (`SIGN_IN_PATH`). */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

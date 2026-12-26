@@ -250,6 +250,7 @@ _LEVEL_MARKS = {
     "owner_actions": "ctx.owner_actions",
     "hosts.attach_key": "key_notice_id",
     "require_owner.host_only": "host_only=True",
+    "live_target.restore": "/api/gateway/live-target/restore",
 }
 
 #: What the gate on each name reads besides its own mark: ``hosts`` opens with the

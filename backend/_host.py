@@ -250,6 +250,10 @@ OPTIONAL_SEAM_LEVELS: dict[str, int] = {
     # ``ctx.require_owner(..., host_only=True)``: the machine's owner alone, a Shared Crew
     # teammate refused. Below it a host-only route refuses everyone (:func:`require_owner`).
     "require_owner.host_only": 115,
+    # Read by its fields, never gated: ``pinned`` and ``restore_restart_pending`` of the
+    # gateway's live-target read (``pointer_broker``), sent with its restore route. A
+    # gateway below it sends neither, so the page offers no "Restore installed build".
+    "live_target.restore": 117,
 }
 
 _ctx: Any = None
