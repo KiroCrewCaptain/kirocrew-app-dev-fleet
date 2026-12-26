@@ -48,6 +48,24 @@ describe('useSourceJob', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
     expect(fetchSourceJob).toHaveBeenCalledTimes(3)
   })
+
+  it('counts only failed reads in a row: a good read between them starts the count again', async () => {
+    const reads = [...Array(5).fill(null), 'running', ...Array(5).fill(null), 'done']
+    for (const status of reads) {
+      if (status) fetchSourceJob.mockResolvedValueOnce(job(status, status === 'done' ? 'done' : 'active'))
+      else fetchSourceJob.mockRejectedValueOnce(new Error('gateway busy'))
+    }
+    const onEnd = vi.fn()
+    const first = job('running')
+    const view = render(<Probe first={first} onEnd={onEnd} redrawMs={300} />)
+    for (let i = 0; i < 60 && fetchSourceJob.mock.calls.length < reads.length; i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(fetchSourceJob).toHaveBeenCalledTimes(reads.length)
+    expect(view.getByTestId('state').textContent).toBe('done/done')
+    expect(onEnd).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('useSourceJob, a job the gateway lost', () => {

@@ -7154,7 +7154,10 @@ function useSourceJob(first, onEnd) {
 		let live = true;
 		const t = setTimeout(() => {
 			fetchSourceJob(id).then((j) => {
-				if (live) setJob(j);
+				if (live) {
+					setJob(j);
+					setMisses(0);
+				}
 			}).catch((e) => {
 				if (!live) return;
 				if (e instanceof DevFleetApiError && e.status === 404 || misses + 1 >= JOB_MISSES) {

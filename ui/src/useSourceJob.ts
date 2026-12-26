@@ -35,7 +35,7 @@ export function useSourceJob(first: SourceJob | null, onEnd: (j: SourceJob) => v
     let live = true
     const t = setTimeout(() => {
       fetchSourceJob(id)
-        .then((j) => { if (live) setJob(j) })
+        .then((j) => { if (live) { setJob(j); setMisses(0) } })
         .catch((e: unknown) => {
           if (!live) return
           // The gateway no longer knows the job (a restart, or 20 newer ones), or reads keep

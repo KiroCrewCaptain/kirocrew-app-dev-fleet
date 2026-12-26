@@ -22,7 +22,8 @@ backend is reverse-proxied at ``/apps/dev-fleet/api/``):
     Check out the newest stable tag at the strict tier with credentials
     bind-masked, which only a gateway-driven spawn gets.
 ``POST pod-up``, ``pod-restart``, ``pod-down``
-    The fleet row's pod buttons, for the machine owner alone. A pod is a user
+    The fleet row's pod buttons, for the dashboard owner, a Shared Crew teammate
+    included: an agent's tool starts pods too. A pod is a user
     service, and Kiro Crew's sandbox does not let a sandboxed process reach the user
     service manager, so the backend cannot start or stop one.
 ``POST pod-relay``
