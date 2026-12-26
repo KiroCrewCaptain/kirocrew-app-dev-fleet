@@ -1412,7 +1412,10 @@ export default function DevFleetPage() {
 
   // Hosts: this computer is always first. The backend's own entry for it (kind
   // `local`) only lends its id; its pods are counted from the fleet.
-  const hostList: Host[] = hostsState?.available ? hostsState.hosts : []
+  // The last read failed: the hosts it listed stay on the rail, their state no longer known.
+  const hostList: Host[] = hostsState?.available
+    ? (hostsQueryError ? hostsState.hosts.map((h) => (h.kind === 'local' ? h : { ...h, readFailed: true })) : hostsState.hosts)
+    : []
   const localId = hostList.find((h) => h.kind === 'local')?.id ?? LOCAL_HOST_ID
   const remotes = hostList
     .filter((h) => h.kind !== 'local' && !offRail.includes(h.id))

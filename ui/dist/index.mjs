@@ -9388,7 +9388,10 @@ function DevFleetPage() {
 	const mainRow = wts.find((w) => w.is_main);
 	const legacyAll = wts.filter((w) => !w.is_main && w.legacy);
 	const others = sortRows(wts.filter((w) => !w.is_main && matchesRow(w) && (showLegacy || !w.legacy)), sortBy, compareText);
-	const hostList = hostsState?.available ? hostsState.hosts : [];
+	const hostList = hostsState?.available ? hostsQueryError ? hostsState.hosts.map((h) => h.kind === "local" ? h : {
+		...h,
+		readFailed: true
+	}) : hostsState.hosts : [];
 	const localId = hostList.find((h) => h.kind === "local")?.id ?? "local";
 	const remotes = hostList.filter((h) => h.kind !== "local" && !offRail.includes(h.id)).map((h) => forgetAt[h.id] ? {
 		...h,

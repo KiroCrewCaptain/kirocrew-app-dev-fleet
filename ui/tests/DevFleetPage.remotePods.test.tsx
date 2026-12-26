@@ -1697,6 +1697,23 @@ describe('what the page says when a read or a check fails', () => {
     expect(screen.getByTestId('fleet-hosts-error')).toHaveTextContent('The host list could not be read.')
   })
 
+  it('keeps the hosts it read last as State unknown when the host list request fails', async () => {
+    let fail = false
+    install((u, m) => {
+      if (u.endsWith(HOSTS_URL) && m === 'GET') return fail ? res({ ok: false, error: 'Server unavailable' }, 503) : res(hostsBody([host({ pod_names: [] })]))
+      return null
+    })
+    const { queryClient } = renderPage()
+    const rail = await screen.findByTestId('fleet-host-rail')
+    await waitFor(() => expect(within(rail).getByText(/^Online/)).toBeInTheDocument())
+    fail = true
+    await queryClient.invalidateQueries()
+    await waitFor(() => expect(screen.getByTestId('fleet-hosts-error')).toBeInTheDocument())
+    expect(within(rail).getByRole('button', { name: /^build-1/ })).toBeInTheDocument()
+    expect(within(rail).queryByText(/^Online/)).toBeNull()
+    expect(within(rail).getByText(/State unknown/)).toBeInTheDocument()
+  })
+
   it('shows no pod of this computer under a chosen host that left the list', async () => {
     let listed = true
     install((u, m, b) => {
