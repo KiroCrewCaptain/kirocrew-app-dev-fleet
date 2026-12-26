@@ -181,6 +181,7 @@ def found_clone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, An
     _git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "new", cwd=seed)
     _git("push", "-q", str(upstream), "main", cwd=seed)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("KIROCREW_DEVFLEET_REPO", raising=False)
     monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
     repository.set_role("gateway")

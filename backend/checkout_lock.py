@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, AsyncIterator, Iterator
 
+from ._host import pid_identity_alive
 from .app_name import APP_NAME
 
 #: The folder under the repository's common git directory.
@@ -50,6 +51,9 @@ BUSY_ELSEWHERE = "busy_elsewhere"
 FETCH_STAMP = "fetch.stamp"
 #: The longest holder note read back.
 _MAX_NOTE = 2048
+#: Where Windows locks the one byte it locks: past any note, so another process can still
+#: read and write the note (``msvcrt.locking`` keeps others out of the bytes it locks).
+_WINDOWS_LOCK_AT = 1 << 20
 
 try:  # POSIX
     import fcntl
@@ -115,13 +119,9 @@ def _alive(pid: object) -> bool:
         return False
     if pid == os.getpid():
         return True
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:  # alive, another user's (PermissionError), or a platform that cannot ask
-        return True
-    return True
+    # The gateway's own probe: ``os.kill(pid, 0)`` asks on POSIX but TERMINATES the
+    # process on Windows. ``None`` (cannot probe) reads as alive: unsure means hands off.
+    return pid_identity_alive(pid, None, None) is not False
 
 
 def _same_file(path: Path, handle: IO[str]) -> bool:
@@ -192,7 +192,7 @@ def _lock(handle: IO[str]) -> bool:
         return True
     if msvcrt is not None:  # pragma: no cover - Windows
         try:
-            handle.seek(0)
+            handle.seek(_WINDOWS_LOCK_AT)
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             return False
@@ -204,7 +204,7 @@ def _unlock(handle: IO[str]) -> None:
     if fcntl is not None:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     elif msvcrt is not None:  # pragma: no cover - Windows
-        handle.seek(0)
+        handle.seek(_WINDOWS_LOCK_AT)
         msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 

@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -125,7 +127,22 @@ def _git(*args: str, cwd: Path | None = None) -> str:
 
 
 @pytest.fixture
-def trunk_on_upstream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def _plain_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests read real repositories; a CI runner has no OS sandbox backend, so each
+    command runs as the backend's runner would, with its git environment, unsandboxed."""
+
+    async def run_cmd(cmd: list[str], *, cwd: Any = None, env: Any = None, timeout: int = 30, **_kw: Any) -> tuple[int, str, str]:
+        full = {**os.environ, **runtime._GIT_ENV_NEUTRALIZERS, **(env or {})}
+        p = await asyncio.to_thread(
+            subprocess.run, cmd, cwd=cwd, env=full, capture_output=True, text=True, encoding="utf-8", timeout=timeout
+        )
+        return p.returncode, p.stdout, p.stderr
+
+    monkeypatch.setattr(runtime, "_run_cmd", run_cmd)
+
+
+@pytest.fixture
+def trunk_on_upstream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _plain_git: None) -> Path:
     """A checkout on ``trunk`` whose only remote is ``upstream`` and whose base tracks nothing."""
     monkeypatch.setattr(runtime, "_GIT_ENV_NEUTRALIZERS", {**runtime._GIT_ENV_NEUTRALIZERS, "GIT_ALLOW_PROTOCOL": "https:ssh:file"})
     bare = tmp_path / "remote.git"
@@ -215,7 +232,7 @@ async def test_pull_requests_are_read_only_for_a_remote_on_github(url: str, owne
 
 
 @pytest.fixture
-def partner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def partner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _plain_git: None) -> dict[str, Any]:
     """A checkout with ``origin`` and a second remote ``partner`` carrying tags and a
     branch whose commits name an ``origin`` commit in a ``Vendors:`` trailer."""
     from backend import source_pods as sp

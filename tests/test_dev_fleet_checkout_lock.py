@@ -354,7 +354,7 @@ def held_worktree(repo, other):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("verb", ["up", "restart", "down"])
+@pytest.mark.parametrize("verb", ["up", *(() if os.name == "nt" else ("restart",)), "down"])
 async def test_the_pod_routes_answer_busy_elsewhere_with_the_holder(held_worktree, verb: str) -> None:
     """The page's pod-up / pod-restart / pod-down and the agent's pod/* routes share these."""
     from backend import agent_pod_api, pod_cli
@@ -371,7 +371,7 @@ async def test_the_pod_routes_answer_busy_elsewhere_with_the_holder(held_worktre
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool", ["pod_up", "pod_restart", "pod_down"])
+@pytest.mark.parametrize("tool", ["pod_up", *(() if os.name == "nt" else ("pod_restart",)), "pod_down"])
 async def test_the_pod_tools_say_busy_elsewhere_with_the_holder(held_worktree, tool: str, monkeypatch) -> None:
     from test_dev_fleet_hosts import _tool
 
@@ -479,6 +479,7 @@ def _left(main: Path, name: str, pid: int) -> Path:
     return path
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot remove a file another handle has open; the file stays")
 def test_a_file_a_dead_process_left_is_taken_at_once_and_goes_on_release(repo) -> None:
     main, _wt = repo
     path = _left(main, "sync", _dead_pid())
@@ -507,6 +508,7 @@ def test_a_busy_answer_never_names_a_holder_that_ended(repo, other) -> None:
     assert isinstance(got, checkout_lock.Busy) and f"process {holder.proc.pid}" in got.sentence("Pull+Build")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot remove a file another handle has open; the file stays")
 def test_the_folder_is_swept_of_dead_holders_but_never_of_a_live_one(repo, other) -> None:
     main, _wt = repo
     dead = _dead_pid()
@@ -524,6 +526,7 @@ def test_the_folder_is_swept_of_dead_holders_but_never_of_a_live_one(repo, other
     assert other("try", main, "worktree-cccccccccccccccc").first == "busy"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot remove a file another handle has open; the file stays")
 def test_a_file_removed_on_release_is_not_taken_by_a_waiter_that_had_it_open(repo) -> None:
     main, _wt = repo
     first = checkout_lock.try_hold(str(main), "sync", what="first")

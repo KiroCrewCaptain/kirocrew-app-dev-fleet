@@ -8,6 +8,7 @@ where the owner changes it; no tool answers a spawn failure or a raw ``Errno``.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -19,8 +20,9 @@ from test_dev_fleet_remote_pods import FakeHosts105, seam105  # noqa: F401 - a g
 ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.checkout_gate
 #: The tools that act on the checkout: each answers the sentence.
-_ON_THE_CHECKOUT = ("pod_up", "pod_restart", "pod_down", "pod_status", "pod_ls", "pod_api",
-                    "pod_provision_start", "pod_source_up", "pod_sources")
+# A Windows pod cannot restart, which pod_restart answers before it reads the checkout.
+_ON_THE_CHECKOUT = ("pod_up", *(() if os.name == "nt" else ("pod_restart",)), "pod_down", "pod_status", "pod_ls",
+                    "pod_api", "pod_provision_start", "pod_source_up", "pod_sources")
 _ARGS = {"worktree": "feat-a", "source": "main", "job_id": "a1b2c3d4e5f6", "path": "/api/health", "method": "GET"}
 
 
