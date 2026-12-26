@@ -116,27 +116,15 @@ def test_the_tools_declare_what_they_send() -> None:
     assert len(tools) == 16
 
 
-# ── the plain detach says core's sentences ──
+# ── the plain detach asks the owner ──
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("left,key_left", [
-    (NOTHING_MADE, False),
-    (f"~/kirocrew-host-pods stays on the host. {KEY_LEFT}", True),
-])
-async def test_the_plain_detach_says_cores_left_behind(
-    attached: FakeHosts105, monkeypatch: pytest.MonkeyPatch, left: str, key_left: bool  # noqa: F811
-) -> None:
-    row = next(h for h in attached.hosts if h["job_id"] == ATTACHED_JOB)
-
-    async def remove(job_id: str) -> dict[str, Any]:
-        attached.calls.append(("remove", (job_id,), {}))
-        return {**row, "removed_at": 2.0, "left_behind": left, "key_left": key_left, "cleaned": False,
-                "pods_stopped": [], "pods_left": []}
-
-    monkeypatch.setattr(attached, "remove", remove)
+async def test_the_plain_detach_asks_the_owner_and_removes_nothing_itself(attached: FakeHosts105) -> None:  # noqa: F811
+    """Core keeps a detach for the owner; its left-behind sentence comes in the action's result."""
     text = await _tool("pod_host_rm", {"job_id": ATTACHED_JOB})
-    assert text == f"Host {ATTACHED_JOB} is detached: Dev Fleet forgets it here, and the machine stays. {left}"
+    assert text == owner_actions.no_seam_text("host.detach")
+    assert not [c for c in attached.calls if c[0] == "remove"]
 
 
 def test_core_names_the_detach_facts_and_its_sentences() -> None:

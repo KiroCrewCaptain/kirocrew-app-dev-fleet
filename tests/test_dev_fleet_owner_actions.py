@@ -214,6 +214,7 @@ OWNER_CALLS = [
     ("pod_host_ls", {"action": "check", "job_id": "0f0f0f0f0f0f"}, "host.check", {"job_id": "0f0f0f0f0f0f"}),
     ("pod_host_ls", {"action": "sign_in_code", "job_id": "5e5e5e5e5e5e"}, "host.sign_in_code", {"job_id": "5e5e5e5e5e5e"}),
     ("pod_host_rm", {"job_id": "0f0f0f0f0f0f", "clean": True}, "host.detach", {"job_id": "0f0f0f0f0f0f", "clean": True}),
+    ("pod_host_rm", {"job_id": "0f0f0f0f0f0f"}, "host.detach", {"job_id": "0f0f0f0f0f0f"}),
     ("pod_host_rm", {"job_id": "a1b2c3d4e5f6", "forget": True}, "host.forget", {"job_id": "a1b2c3d4e5f6"}),
     ("pod_host_add", {"provider": "aws_ec2", "size": "light", "profile": "team"}, "aws_profile.register",
      {"profile": "team"}),

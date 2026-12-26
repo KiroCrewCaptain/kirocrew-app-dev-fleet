@@ -962,9 +962,17 @@ async def _owner_rm(args: dict[str, Any]) -> dict[str, Any]:
 async def pod_host_rm(args: dict[str, Any]) -> dict[str, Any]:
     if args.get("forget") is True or args.get("clean") is True:
         return await _owner_rm(args)
-    # Read before the call: once detached the host is no longer listed. Kiro Crew's remove of
-    # an attached host detaches it without cleaning, and never touches the machine.
+    # Read before the call: once detached the host is no longer listed.
     attached = await _attached_host(args.get("job_id"))
+    if attached:
+        # A detach stops the pods there and lets the owner's machine go: core keeps it for
+        # the owner (``host.detach``, asked in the chat, a teammate's yes refused).
+        job_id = str(args.get("job_id") or "").strip()
+        if not owner_actions.available():
+            return _answer(owner_actions.no_seam_text("host.detach"))
+        return owner_actions.answer("host.detach", {"job_id": job_id}, (
+            f"Detaching host {job_id} asks the owner. On done the machine and its files stay and the "
+            "pods there are stopped; result.left_behind is Kiro Crew's sentence for what is left."))
     try:
         _hr_ans = await hosts_seam.remove(args.get("job_id"))
     except hosts_seam.HostCallError as exc:

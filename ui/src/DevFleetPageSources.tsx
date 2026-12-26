@@ -18,6 +18,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { Badge, Btn, ErrorNotice, InfoTip, Modal, SearchInput } from './host/ui'
 import { CircleCheck, CircleDashed, CircleX, GitBranch, GitPullRequest, LoaderCircle, MinusCircle, RefreshCw, Tag } from 'lucide-react'
 import { i18nT } from './i18n'
+import { DevFleetApiError } from './devFleetApi'
 import { fmtNumber } from './host/format'
 import {
   STOP_AFTER, fetchMoved, fetchSourceJob, fetchSources, startSource, typedSpelling,
@@ -26,6 +27,8 @@ import {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const POLL_MS = 1500
+/** Failed reads of a source job in a row before its state is shown as unknown. */
+const JOB_MISSES = 8
 /** Versions of a configured channel listed before the reader types one. */
 const CHANNEL_ROWS = 10
 /** Branches and pull requests listed before the reader narrows them. */
@@ -186,8 +189,17 @@ export function useSourceJob(first: SourceJob | null, onEnd: (j: SourceJob) => v
     const t = setTimeout(() => {
       fetchSourceJob(id)
         .then((j) => { if (live) setJob(j) })
-        // The next tick tries again: a changed count is what schedules it.
-        .catch(() => { if (live) setMisses((n) => n + 1) })
+        .catch((e: unknown) => {
+          if (!live) return
+          // The gateway no longer knows the job (a restart, or 20 newer ones), or reads keep
+          // failing: its state is unknown, and the poll stops rather than spin for ever.
+          if ((e instanceof DevFleetApiError && e.status === 404) || misses + 1 >= JOB_MISSES) {
+            setJob((j) => (j ? { ...j, status: 'failed', code: 'state_unknown', error: i18nT('pages.devFleetPage.pod_state_unknown') } : j))
+            return
+          }
+          // The next tick tries again: a changed count is what schedules it.
+          setMisses((n) => n + 1)
+        })
     }, POLL_MS)
     return () => { live = false; clearTimeout(t) }
   }, [id, running, job, misses])

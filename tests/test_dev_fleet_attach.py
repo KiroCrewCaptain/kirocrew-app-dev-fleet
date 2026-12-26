@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from backend import hosts_attach, hosts_seam
+from backend import hosts_attach, hosts_seam, owner_actions
 from test_dev_fleet_remote_pods import FakeHosts105, seam105  # noqa: F401 - fixtures
 from test_dev_fleet_hosts import _host, _tool
 
@@ -123,10 +123,11 @@ async def test_the_tools_name_an_attached_host(attached: FakeHosts105) -> None:
 
 
 @pytest.mark.asyncio
-async def test_pod_host_rm_on_an_attached_host_detaches_and_says_the_machine_stays(attached: FakeHosts105) -> None:
+async def test_pod_host_rm_on_an_attached_host_asks_the_owner_and_detaches_nothing_itself(attached: FakeHosts105) -> None:
+    """A detach stops the pods there: core keeps it for the owner (``host.detach``)."""
     text = await _tool("pod_host_rm", {"job_id": "0f0f0f0f0f0f"})
-    assert text == hosts_attach.DETACHED_TEXT.format(job_id="0f0f0f0f0f0f")
-    assert ("remove", ("0f0f0f0f0f0f",), {}) in attached.calls or any(c[0] == "remove" for c in attached.calls)
+    assert text == owner_actions.no_seam_text("host.detach")
+    assert not [c for c in attached.calls if c[0] == "remove"]
     text = await _tool("pod_host_rm", {"job_id": "a1b2c3d4e5f6"})
     assert "deletes the machine" in text or "is removed" in text
 
@@ -248,6 +249,7 @@ _LEVEL_MARKS = {
     "hosts.attach": "ssh_attach",
     "owner_actions": "ctx.owner_actions",
     "hosts.attach_key": "key_notice_id",
+    "require_owner.host_only": "host_only=True",
 }
 
 #: What the gate on each name reads besides its own mark: ``hosts`` opens with the

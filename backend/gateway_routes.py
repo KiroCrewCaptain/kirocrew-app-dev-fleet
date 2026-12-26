@@ -120,7 +120,11 @@ def _require_owner_human(
 
     def _decorate(handler: _Handler) -> _Handler:
         async def _wrapped(request: web.Request) -> web.Response:
-            refused = await require_owner(request, operation, host_only=host_only)
+            refused = await (
+                require_owner(request, operation, host_only=True)
+                if host_only
+                else require_owner(request, operation)
+            )
             if refused is None:
                 return await handler(request)
             if request.get("app"):

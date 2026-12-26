@@ -28,7 +28,7 @@ from typing import Any
 
 from aiohttp import web
 
-from . import repository, runtime, source_pods
+from . import _host, repository, runtime, source_pods
 from .gateway_routes import API_PREFIX, _ensure_repo, _require_enabled, _require_owner_human
 from .request_body import read_bounded_json
 
@@ -88,6 +88,12 @@ async def handle_source_pod(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "code": "invalid_body", "error": "body must be a JSON object"}, status=400
         )
+    if body.get("confirm_fork") is not None:
+        # The yes to a stranger's fork runs its code here as the owner: the machine
+        # owner's alone, a Shared Crew teammate refused (core's host-only gate).
+        refused = await _host.require_owner(request, "dev_fleet_source_fork", host_only=True)
+        if refused is not None:
+            return refused
     try:
         started = await source_pods.start(
             body.get("source"),

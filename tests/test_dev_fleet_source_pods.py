@@ -1164,9 +1164,19 @@ async def test_an_app_token_is_refused_every_source_route(page_ready: None, meth
 
 
 @pytest.mark.asyncio
-async def test_the_owner_starts_and_reads_a_job(page_ready: None, chain: Chain, monkeypatch) -> None:
+async def test_the_owner_starts_and_reads_a_job(page_ready: None, chain: Chain, monkeypatch, gateway_ctx: Any) -> None:
+    from backend._host import OPTIONAL_SEAM_LEVELS
+
     real = sp.start
     seen: dict = {}
+    real_gate = gateway_ctx.require_owner
+
+    async def _gate(request: Any, operation: str, *, host_only: bool = False) -> Any:
+        # A gateway with core's host-only gate: the owner passes it.
+        return await real_gate(request, operation)
+
+    monkeypatch.setattr(gateway_ctx, "require_owner", _gate, raising=False)
+    monkeypatch.setattr(gateway_ctx, "sdk_level", max(OPTIONAL_SEAM_LEVELS["require_owner.host_only"], gateway_ctx.sdk_level), raising=False)
 
     async def _start(*a: Any, **k: Any) -> sp.Job:
         seen.update(k)
@@ -1281,3 +1291,39 @@ async def test_a_diverged_worktree_is_refused(real_repo: Path) -> None:
     with pytest.raises(sp.SourceError) as err:
         await sp.fast_forward(path, two, branch_mode=False)
     assert err.value.code == "diverged"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level_ok", [True, False])
+async def test_a_teammates_yes_to_a_fork_starts_nothing(
+    page_ready: None, gateway_ctx: Any, monkeypatch: pytest.MonkeyPatch, level_ok: bool
+) -> None:
+    """A stranger's fork runs here as the owner: only the machine owner's yes counts."""
+    from backend._host import OPTIONAL_SEAM_LEVELS
+
+    started: list = []
+
+    async def _start(*a: Any, **k: Any) -> Any:
+        started.append(k)
+        raise sp.SourceError("x", "x")
+
+    monkeypatch.setattr(sp, "start", _start)
+    asked: list[bool] = []
+
+    async def _gate(request: Any, operation: str, *, host_only: bool = False) -> Any:
+        asked.append(host_only)
+        if host_only:
+            return web.json_response({"error": "owner authorization required", "code": "owner_only"}, status=403)
+        return None
+
+    level = OPTIONAL_SEAM_LEVELS["require_owner.host_only"]
+    monkeypatch.setattr(gateway_ctx, "require_owner", _gate, raising=False)
+    monkeypatch.setattr(gateway_ctx, "sdk_level", level if level_ok else level - 1, raising=False)
+    client = await _client(_page(""))
+    try:
+        r = await client.post("/api/apps/dev-fleet/source-pod", json={"source": "pr:9", "confirm_fork": 9, "confirm_head": "9f" * 20})
+        assert r.status == 403
+        assert started == []
+        assert asked == ([False, True] if level_ok else [False])
+    finally:
+        await client.close()

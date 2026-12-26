@@ -430,7 +430,7 @@
       },
       {
         "name": "pod_host_rm",
-        "description": "Remove a host pod_host_ls lists. A launched host is DELETED with what its launch made and stops billing, which cannot be undone; it reads removing until its provider confirms. An attached host is detached: the machine and its files stay. clean=true also deletes an attached host's host pods folder, and forget=true drops a host whose removal keeps failing; both ask the owner in this chat first.",
+        "description": "Remove a host pod_host_ls lists. A launched host is DELETED with what its launch made and stops billing, which cannot be undone; it reads removing until its provider confirms. An attached host is detached, asking the owner first: its pods stop, the machine stays. clean=true also deletes its host pods folder; forget=true drops a host whose removal keeps failing (asked too).",
         "inputSchema": {
           "type": "object",
           "properties": {

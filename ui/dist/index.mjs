@@ -7137,6 +7137,8 @@ function typedSpelling(text) {
 */
 var errText = (e) => e instanceof Error ? e.message : String(e);
 var POLL_MS = 1500;
+/** Failed reads of a source job in a row before its state is shown as unknown. */
+var JOB_MISSES = 8;
 /** Versions of a configured channel listed before the reader types one. */
 var CHANNEL_ROWS = 10;
 /** Branches and pull requests listed before the reader narrows them. */
@@ -7392,8 +7394,18 @@ function useSourceJob(first, onEnd) {
 		const t = setTimeout(() => {
 			fetchSourceJob(id).then((j) => {
 				if (live) setJob(j);
-			}).catch(() => {
-				if (live) setMisses((n) => n + 1);
+			}).catch((e) => {
+				if (!live) return;
+				if (e instanceof DevFleetApiError && e.status === 404 || misses + 1 >= JOB_MISSES) {
+					setJob((j) => j ? {
+						...j,
+						status: "failed",
+						code: "state_unknown",
+						error: i18nT("pages.devFleetPage.pod_state_unknown")
+					} : j);
+					return;
+				}
+				setMisses((n) => n + 1);
 			});
 		}, POLL_MS);
 		return () => {
