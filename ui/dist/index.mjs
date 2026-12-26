@@ -7118,6 +7118,69 @@ function typedSpelling(text) {
 	if (/^#?[1-9][0-9]{0,8}$/.test(t)) return `pr:${t.replace(/^#/, "")}`;
 	return t;
 }
+// src/useSourceJob.ts
+/**
+* The source picker's poll of one source job (`GET source-pod?id=`), kept out of the
+* page's owner modules, which export no hook (`tests/DevFleetPage.owners.test.tsx`).
+*/
+var POLL_MS = 1500;
+/** Failed reads of a source job in a row before its state is shown as unknown. */
+var JOB_MISSES = 8;
+/**
+* Poll one source job until it ends; `onEnd` runs once when it does. A failed read is
+* tried again on the next tick, and a parent that redraws (a new `onEnd` each render)
+* neither restarts the wait nor stops the poll: `onEnd` is read through a ref.
+*/
+function useSourceJob(first, onEnd) {
+	const [job, setJob] = useState(first);
+	const [misses, setMisses] = useState(0);
+	const ended = useRef(false);
+	const endRef = useRef(onEnd);
+	endRef.current = onEnd;
+	useEffect(() => {
+		setJob(first);
+		setMisses(0);
+		ended.current = false;
+	}, [first]);
+	const id = job?.id ?? "";
+	const running = job?.status === "running";
+	useEffect(() => {
+		if (!job || running || ended.current) return;
+		ended.current = true;
+		endRef.current(job);
+	}, [job, running]);
+	useEffect(() => {
+		if (!id || !running) return;
+		let live = true;
+		const t = setTimeout(() => {
+			fetchSourceJob(id).then((j) => {
+				if (live) setJob(j);
+			}).catch((e) => {
+				if (!live) return;
+				if (e instanceof DevFleetApiError && e.status === 404 || misses + 1 >= JOB_MISSES) {
+					setJob((j) => j ? {
+						...j,
+						status: "failed",
+						code: "state_unknown",
+						error: i18nT("pages.devFleetPage.pod_state_unknown")
+					} : j);
+					return;
+				}
+				setMisses((n) => n + 1);
+			});
+		}, POLL_MS);
+		return () => {
+			live = false;
+			clearTimeout(t);
+		};
+	}, [
+		id,
+		running,
+		job,
+		misses
+	]);
+	return job;
+}
 // src/DevFleetPageSources.tsx
 /**
 * "New pod from a source": one picker for every channel, version, branch and
@@ -7136,9 +7199,6 @@ function typedSpelling(text) {
 * source moved on the remote since, with "Pull and rebuild".
 */
 var errText = (e) => e instanceof Error ? e.message : String(e);
-var POLL_MS = 1500;
-/** Failed reads of a source job in a row before its state is shown as unknown. */
-var JOB_MISSES = 8;
 /** Versions of a configured channel listed before the reader types one. */
 var CHANNEL_ROWS = 10;
 /** Branches and pull requests listed before the reader narrows them. */
@@ -7364,61 +7424,6 @@ function SourceProgress({ job }) {
 			}) : null
 		]
 	});
-}
-/**
-* Poll one source job until it ends; `onEnd` runs once when it does. A failed read is
-* tried again on the next tick, and a parent that redraws (a new `onEnd` each render)
-* neither restarts the wait nor stops the poll: `onEnd` is read through a ref.
-*/
-function useSourceJob(first, onEnd) {
-	const [job, setJob] = useState(first);
-	const [misses, setMisses] = useState(0);
-	const ended = useRef(false);
-	const endRef = useRef(onEnd);
-	endRef.current = onEnd;
-	useEffect(() => {
-		setJob(first);
-		setMisses(0);
-		ended.current = false;
-	}, [first]);
-	const id = job?.id ?? "";
-	const running = job?.status === "running";
-	useEffect(() => {
-		if (!job || running || ended.current) return;
-		ended.current = true;
-		endRef.current(job);
-	}, [job, running]);
-	useEffect(() => {
-		if (!id || !running) return;
-		let live = true;
-		const t = setTimeout(() => {
-			fetchSourceJob(id).then((j) => {
-				if (live) setJob(j);
-			}).catch((e) => {
-				if (!live) return;
-				if (e instanceof DevFleetApiError && e.status === 404 || misses + 1 >= JOB_MISSES) {
-					setJob((j) => j ? {
-						...j,
-						status: "failed",
-						code: "state_unknown",
-						error: i18nT("pages.devFleetPage.pod_state_unknown")
-					} : j);
-					return;
-				}
-				setMisses((n) => n + 1);
-			});
-		}, POLL_MS);
-		return () => {
-			live = false;
-			clearTimeout(t);
-		};
-	}, [
-		id,
-		running,
-		job,
-		misses
-	]);
-	return job;
 }
 function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onEnded }) {
 	const uid = useId();

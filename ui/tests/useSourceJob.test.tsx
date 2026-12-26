@@ -9,7 +9,7 @@ import { useEffect, useState } from 'react'
 const fetchSourceJob = vi.fn()
 vi.mock('../src/devFleetSources', async (orig) => ({ ...(await orig<object>()), fetchSourceJob: (id: string) => fetchSourceJob(id) }))
 
-import { useSourceJob } from '../src/DevFleetPageSources'
+import { useSourceJob } from '../src/useSourceJob'
 import type { SourceJob } from '../src/devFleetSources'
 
 const job = (status: string, step = 'active'): SourceJob => ({
