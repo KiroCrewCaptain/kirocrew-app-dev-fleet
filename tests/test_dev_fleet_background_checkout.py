@@ -235,6 +235,8 @@ async def test_the_reaper_and_the_pages_writes_skip_a_checkout_nobody_chose(back
     from backend import http_api
 
     monkeypatch.setattr(repository, "MAIN_REPO_SOURCE", source)
+    # The gateway found it the same way: nobody chose it there either.
+    backend["published"] = {"path": backend["a"], "source": source}
     assert await worktree_ops._current_checkout(writes=True) is None
     assert await worktree_ops._current_checkout(writes=False) == backend["a"]
     assert {"dev_fleet_sync", "dev_fleet_worktree_remove", "dev_fleet_prune_run", "dev_fleet_rebase"} == http_api._WRITES_INTO_CHECKOUT

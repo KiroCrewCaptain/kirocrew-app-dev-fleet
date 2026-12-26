@@ -379,6 +379,33 @@ async def test_open_gives_the_owner_a_local_forward(seam105: FakeHosts105, enabl
     assert "pod-token-test-placeholder" not in json.dumps(audit_rows)
 
 
+def test_the_link_kiro_crew_opens_a_host_pod_at_is_taken() -> None:
+    """Kiro Crew opens a host's pod at ``kc-pod-<port>-<job>.localhost`` (its own cookie
+    jar); the plain loopback form is taken too, and nothing that leaves this computer."""
+    urls = pytest.importorskip("kiro_crew.dashboard.urls")
+    if not hasattr(urls, "pod_link_origin"):
+        pytest.skip("this Kiro Crew opens pods on 127.0.0.1 only")
+    assert remote_pods.is_loopback_link(urls.pod_link_origin(41234, JOB) + "/?token=x")
+    assert remote_pods.is_loopback_link(POD_URL)
+    for bad in ("https://127.0.0.1:41234/", "http://127.0.0.1/", "http://evil.example:41234/",
+                "http://kc-pod-1.localhost.evil.example:1/", "http://user@evil.example:1/", None, ""):
+        assert not remote_pods.is_loopback_link(bad), bad
+
+
+@pytest.mark.asyncio
+async def test_open_takes_the_tagged_localhost_link(seam105: FakeHosts105, monkeypatch) -> None:
+    urls = pytest.importorskip("kiro_crew.dashboard.urls")
+    if not hasattr(urls, "pod_link_origin"):
+        pytest.skip("this Kiro Crew opens pods on 127.0.0.1 only")
+    link = urls.pod_link_origin(41234, JOB) + "/?token=pod-token-test-placeholder"
+
+    async def pod_open(job_id: str, name: str, *, request: Any) -> dict[str, Any]:
+        return {"url": link, "local_port": 41234, "expires_at": 1_800_007_200.0}
+
+    monkeypatch.setattr(seam105, "pod_open", pod_open)
+    assert (await remote_pods.open_link(JOB, "feat-a", None))["url"] == link
+
+
 @pytest.mark.asyncio
 async def test_an_app_token_cannot_open_a_remote_pod(seam105: FakeHosts105, enabled: None, audit_rows) -> None:
     client = await _client(_app("dev-fleet"))

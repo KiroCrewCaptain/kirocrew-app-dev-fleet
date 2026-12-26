@@ -178,7 +178,7 @@ def no_seam_text(kind: str) -> str:
     if asks:
         return (f"{what[:1].upper()}{what[1:]} needs the owner's yes; asking for it from a chat needs a "
                 f"newer Kiro Crew, so the owner does it on {place}.")
-    return f"Doing {what} from a chat needs a newer Kiro Crew: the owner does it on {place}."
+    return f"{what[:1].upper()}{what[1:]} from a chat needs a newer Kiro Crew: the owner does it on {place}."
 
 
 def envelope(kind: str, args: dict[str, Any]) -> dict[str, Any] | None:

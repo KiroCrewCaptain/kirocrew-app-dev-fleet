@@ -27,6 +27,7 @@ import asyncio
 import math
 import os
 import re
+import urllib.parse
 from typing import Any
 
 from . import _host, checkout_lock, checkout_resolution, cli_text, hosts_attach, hosts_seam, live, pod_trust, repository
@@ -649,6 +650,23 @@ async def api(job_id: str, worktree: str, method: str, path: str) -> dict[str, A
     return {"ok": True, "status": _int(raw.get("status")), "body": body if isinstance(body, str) else ""}
 
 
+#: A pod link's host on this computer: ``127.0.0.1``, or the ``kc-pod-<port>[-<tag>].localhost``
+#: name Kiro Crew opens a pod at so it gets a cookie jar of its own.
+_LOOPBACK_POD_HOST = re.compile(r"127\.0\.0\.1|kc-pod-[0-9]{1,5}(-[a-z0-9]{1,16})?\.localhost")
+
+
+def is_loopback_link(url: object) -> bool:
+    """Whether *url* is an ``http`` link to a local forward on this computer, with a port."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return parts.scheme == "http" and bool(port) and bool(_LOOPBACK_POD_HOST.fullmatch(parts.hostname or ""))
+
+
 async def open_link(job_id: str, worktree: str, request: Any) -> dict[str, Any]:
     """A link to the pod for the machine owner's own *request*: ``{ok, url, expires_at}``.
 
@@ -660,7 +678,7 @@ async def open_link(job_id: str, worktree: str, request: Any) -> dict[str, Any]:
     raw = await _call(seam, "pod_open", job_id, name, request=request)
     raw = raw if isinstance(raw, dict) else {}
     url = raw.get("url")
-    if not isinstance(url, str) or not url.startswith("http://127.0.0.1:"):
+    if not is_loopback_link(url):
         raise hosts_seam.HostCallError(hosts_seam.HOST_FAILED, hosts_seam.text(hosts_seam.HOST_FAILED))
     expires = raw.get("expires_at")
     return {

@@ -290,7 +290,10 @@ async def follow_published() -> bool:
         here = repository._repo()
     except repository.RepoUnavailable:
         here = ""
-    if here and _real(here) == _real(answer["path"]):
+    # The same folder moves too when the owner just chose the one this process only found:
+    # its writes wait for that choice (``repository.owner_chose``).
+    newly_chosen = answer.get("source") not in repository.INFERRED_SOURCES and not repository.owner_chose()
+    if here and _real(here) == _real(answer["path"]) and not newly_chosen:
         return False
     if _busy_here():
         return False

@@ -194,6 +194,18 @@ def test_only_the_owners_yes_chooses_and_a_tool_says_where() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_backend_follows_the_owner_choosing_the_checkout_it_found(tmp_path: Path, as_backend, monkeypatch) -> None:  # noqa: F811
+    found = _checkout(tmp_path / "found")
+    for name, value in (("MAIN_REPO", str(found)), ("MAIN_REPO_SOURCE", "discovered"), ("_DISCOVERY_DONE", True)):
+        monkeypatch.setattr(repository, name, value)
+    assert not repository.owner_chose()
+    assert _gateway_chooses(tmp_path, found)["published"] == {"path": str(found), "source": "chosen"}
+    assert await checkout_resolution.follow_published() is True
+    assert repository._repo() == str(found) and repository.owner_chose()
+    assert await checkout_resolution.follow_published() is False
+
+
+@pytest.mark.asyncio
 async def test_the_backend_follows_a_new_choice_with_no_restart(tmp_path: Path, as_backend, monkeypatch) -> None:  # noqa: F811
     first, second = _checkout(tmp_path / "first"), _checkout(tmp_path / "second")
     assert _gateway_chooses(tmp_path, first)["published"] == {"path": str(first), "source": "chosen"}
