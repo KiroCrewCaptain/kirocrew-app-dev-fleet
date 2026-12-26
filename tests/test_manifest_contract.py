@@ -93,6 +93,7 @@ def test_identity_and_grants_match_the_builtin():
     # Fewer API entries is no widening: the built-in still declares the two retired
     # Make live and Restart routes of its own, which this app no longer calls.
     assert set(m["permissions"]["api"]) <= set(b["permissions"]["api"]) | _API_AHEAD
+    assert _GRANTS_DROPPED <= set(b["permissions"]) and not _GRANTS_DROPPED & set(m["permissions"])
     assert {k: v for k, v in m["permissions"].items() if k != "api"} == {
         **{k: v for k, v in b["permissions"].items() if k != "api" and k not in _GRANTS_DROPPED},
         **_GRANTS_AHEAD,
