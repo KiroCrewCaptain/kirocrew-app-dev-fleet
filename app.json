@@ -65,7 +65,6 @@
       "/api/hosts/attached/*/detach"
     ],
     "network": true,
-    "terminal": true,
     "pods": true,
     "hosts": true,
     "hostData": [
