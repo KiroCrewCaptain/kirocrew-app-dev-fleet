@@ -1,11 +1,11 @@
 {
   "name": "dev-fleet",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "displayName": "Dev Fleet",
   "description": "Develop Kiro Crew: each worktree with its pull request and disk use, one-click pods here or on a host, sync, rebase and prune. Agent pods run code outside the sandbox.",
   "author": "kirocrew",
   "license": "Apache-2.0",
-  "minKiroCrewVersion": "0.17.0",
+  "minKiroCrewVersion": "0.19.0",
   "tags": [
     "dev",
     "pods",

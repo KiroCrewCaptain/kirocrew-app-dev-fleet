@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -191,3 +192,48 @@ async def test_the_backend_call_goes_to_this_apps_proxy_with_its_token_and_never
         await server.close()
     assert seen == [("/apps/dev-fleet/api/fleet", {"token": TOKEN})]
     assert TOKEN not in text and text.startswith("Error: pod fleet")
+
+
+@pytest.mark.asyncio
+async def test_a_call_given_up_on_has_no_known_outcome_and_the_backend_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate, finished = asyncio.Event(), asyncio.Event()
+
+    async def remove(request: web.Request) -> web.Response:
+        await gate.wait()
+        finished.set()
+        return web.json_response({"ok": True})
+
+    async def slow(request: web.Request) -> web.Response:
+        # The gateway's proxy, which stopped waiting for the backend.
+        return web.json_response({"error": "backend timeout"}, status=504)
+
+    async def token() -> str:
+        return TOKEN
+
+    app = web.Application()
+    app.router.add_post("/apps/dev-fleet/api/worktree/remove", remove)
+    app.router.add_post("/apps/dev-fleet/api/sync", slow)
+    # An AppRunner, as `web.run_app` in backend/server.py makes: a TestServer cancels a
+    # handler whose client went away, and the backend does not.
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    host, port = runner.addresses[0][:2]
+    monkeypatch.setattr(_host, "gateway_origin", lambda: f"http://{host}:{port}")
+    monkeypatch.setattr(_host, "app_token", token)
+    try:
+        for path in ("/worktree/remove", "/sync"):
+            with pytest.raises(fleet_tool.FleetError) as err:
+                await fleet_tool._backend("POST", path, body={}, timeout=0.2)
+            assert err.value.code == fleet_tool.NO_ANSWER and "may still be running" in err.value.text
+            assert TOKEN not in err.value.text
+        gate.set()
+        await asyncio.wait_for(finished.wait(), 10)
+    finally:
+        gate.set()
+        await runner.cleanup()
+    # Nothing listens there now: the call was never sent.
+    with pytest.raises(fleet_tool.FleetError) as err:
+        await fleet_tool._backend("POST", "/sync", body={})
+    assert err.value.code == "backend_unreachable"

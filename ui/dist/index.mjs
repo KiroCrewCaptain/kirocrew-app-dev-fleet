@@ -5430,7 +5430,8 @@ var podCountOf = (n, max) => i18nT("pages.devFleetPage.host_pods_of_max", {
 * The second line of a remote host: its state in words, with the step a launch is on and
 * how long it has run ("Starting: Provisioning, 6 min"), or what else a person needs
 * (the retry count, when it goes, that the pod key went along). A failed host's reason
-* is its first sentence here; the rest is in Details under the row.
+* is its first sentence here; the rest is in Details under the row. A lapsed code is said
+* only when there is no reason.
 */
 function hostLine(h, phase, statusText, now) {
 	const step = activeStep(h);
@@ -5456,7 +5457,7 @@ function hostLine(h, phase, statusText, now) {
 		if (h.removalNextTryAt > now) parts.push(i18nT("pages.devFleetPage.host_removal_next", { when: fmtRelative(h.removalNextTryAt) }));
 	} else if ((phase === "failed" || phase === "online_unsigned") && h.error) parts.push(reasonSummary(h.error, 90));
 	if (phase === "failed" && (h.live || h.countsAgainstLimit === true)) parts.push(i18nT("pages.devFleetPage.host_failed_still_bills"));
-	else if (phase === "online_unsigned" && h.signinLapsed) parts.push(i18nT("pages.devFleetPage.host_code_lapsed"));
+	else if (phase === "online_unsigned" && h.signinLapsed && !h.error) parts.push(i18nT("pages.devFleetPage.host_code_lapsed"));
 	if (h.podKeySent === true && (phase === "online" || phase === "online_unsigned")) parts.push(i18nT("pages.devFleetPage.host_pod_key_sent"));
 	if (phase === "online") parts.push(goes);
 	return parts.filter(Boolean).join(" · ");
@@ -6984,6 +6985,7 @@ function PodSignInDialog({ open, onClose, signIn, signInError, onSaved, onRechec
 * the owner's alone:
 *
 *   GET  /api/apps/dev-fleet/source-list      -> SourceList
+*   GET  /api/apps/dev-fleet/source-list?pr=  -> { ok, pr: PrRow | null }, one the list does not hold
 *   POST /api/apps/dev-fleet/source-pod       <- { source, host?, stop_after?, confirm_fork?, confirm_head? }, -> { ok, job }
 *     (a fork's pull request starts only with its number and the head commit the confirm named)
 *   GET  /api/apps/dev-fleet/source-pod?id=   -> { ok, job }
@@ -7006,6 +7008,14 @@ var arr = (v) => Array.isArray(v) ? v : [];
 var versions = (v) => arr(v).flatMap((r) => isObj(r) && str(r.version) ? [{
 	version: str(r.version),
 	commit: str(r.commit)
+}] : []);
+var prRows = (v) => arr(v).flatMap((p) => isObj(p) && typeof p.number === "number" ? [{
+	number: p.number,
+	title: str(p.title),
+	author: str(p.author),
+	head: str(p.head),
+	commit: oid(p.commit),
+	fork: p.fork !== false
 }] : []);
 function parseSourceList(b) {
 	const o = isObj(b) ? b : {};
@@ -7043,14 +7053,7 @@ function parseSourceList(b) {
 			name: str(r.name),
 			commit: str(r.commit)
 		}] : []),
-		prs: Array.isArray(o.prs) ? o.prs.flatMap((p) => isObj(p) && typeof p.number === "number" ? [{
-			number: p.number,
-			title: str(p.title),
-			author: str(p.author),
-			head: str(p.head),
-			commit: oid(p.commit),
-			fork: p.fork !== false
-		}] : []) : null,
+		prs: Array.isArray(o.prs) ? prRows(o.prs) : null,
 		channels: arr(o.channels).flatMap((c) => isObj(c) && str(c.id) ? [{
 			id: str(c.id),
 			label: str(c.label) || str(c.id),
@@ -7090,6 +7093,10 @@ async function fetchSources() {
 	const b = await getGateway("/source-list");
 	if (!isObj(b) || b.ok !== true) throw new Error(str(b?.error) || "source list failed");
 	return parseSourceList(b);
+}
+/** One pull request the list does not hold, or null when the GitHub CLI cannot read it. */
+async function fetchPr(number) {
+	return prRows([(await getGateway(`/source-list?pr=${encodeURIComponent(number)}`))?.pr])[0] ?? null;
 }
 /** Start a source chain; the gateway answers at once with the job to poll. */
 async function startSource(req, fallback) {
@@ -7193,7 +7200,8 @@ function useSourceJob(first, onEnd) {
 *
 * Insider and stable list the current and the previous release line; an older
 * version is started by typing it (`stable:0.9.0`). A pull request from another
-* repository is marked, and Start waits for a confirm that names its author. A
+* repository is marked, and Start waits for a confirm that names its author. One the
+* list does not hold is read by its number first, so it is confirmed the same way. A
 * source that already has a worktree is offered as "Update and rebuild": the
 * gateway moves it fast-forward only and refuses, with the reason, when it has
 * local changes or its own commits.
@@ -7249,6 +7257,17 @@ var prIcon = /* @__PURE__ */ jsx(GitPullRequest, {
 	className: "lucide-inline",
 	"aria-hidden": true
 });
+var prEntry = (p) => ({
+	spelling: `pr:${p.number}`,
+	key: p.fork ? `pr:${p.number}` : `branch:${p.head}`,
+	title: `#${p.number} ${p.title}`,
+	sub: i18nT("pages.devFleetPage.source_pr_by", { author: p.author || "—" }),
+	group: GROUP.prs(),
+	icon: prIcon,
+	pr: p
+});
+/** The number in a pull request's spelling, or `''`. */
+var prNumber = (spelling) => /^pr:\s*#?([1-9][0-9]{0,8})$/.exec(spelling)?.[1] ?? "";
 /** Every row the picker offers, from the gateway's list, in the order it shows them. */
 function sourceEntries(list) {
 	const out = [];
@@ -7333,15 +7352,7 @@ function sourceEntries(list) {
 			ownerOnly
 		});
 	}
-	for (const p of list.prs ?? []) out.push({
-		spelling: `pr:${p.number}`,
-		key: p.fork ? `pr:${p.number}` : `branch:${p.head}`,
-		title: `#${p.number} ${p.title}`,
-		sub: i18nT("pages.devFleetPage.source_pr_by", { author: p.author || "—" }),
-		group: GROUP.prs(),
-		icon: prIcon,
-		pr: p
-	});
+	for (const p of list.prs ?? []) out.push(prEntry(p));
 	for (const b of list.branches) out.push({
 		spelling: `branch:${b.name}`,
 		title: b.name,
@@ -7468,17 +7479,37 @@ function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onEnded })
 			"aria-hidden": true
 		})
 	} : null;
-	const chosen = entries.find((e) => e.spelling === pick) ?? (pick ? {
+	const listed = entries.find((e) => e.spelling === pick);
+	const unlisted = (list || listError) && !listed ? prNumber(pick) : "";
+	const [onePr, setOnePr] = useState(void 0);
+	useEffect(() => {
+		setOnePr(void 0);
+		if (!open || !unlisted) return;
+		let live = true;
+		fetchPr(unlisted).catch(() => null).then((p) => {
+			if (live) setOnePr(p?.number === Number(unlisted) ? p : null);
+		});
+		return () => {
+			live = false;
+		};
+	}, [open, unlisted]);
+	const readPr = unlisted && onePr?.number === Number(unlisted) ? onePr : null;
+	const chosen = listed ?? (readPr ? {
+		...prEntry(readPr),
+		spelling: pick
+	} : pick ? {
 		spelling: pick,
 		title: pick,
 		group: "",
 		icon: null
 	} : null);
+	/** Nothing says yet whose code it is, so it cannot start. */
+	const prUnread = !!prNumber(pick) && !chosen?.pr;
 	const fork = chosen?.pr?.fork ? chosen.pr : null;
 	const existing = chosen && list ? list.existing[chosen.key ?? chosen.spelling] : void 0;
-	const canStart = !!chosen && !chosen.disabled && !starting && !job && (!fork || forkOk && !!fork.commit);
+	const canStart = !!chosen && !chosen.disabled && !starting && !job && !prUnread && (!fork || forkOk && !!fork.commit);
 	async function start() {
-		if (!chosen || fork && (!forkOk || !fork.commit)) return;
+		if (!chosen || prUnread || fork && (!forkOk || !fork.commit)) return;
 		setStarting(true);
 		setStartError(null);
 		try {
@@ -7499,18 +7530,20 @@ function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onEnded })
 		}
 	}
 	useEffect(() => {
-		if (open && preset?.autoStart && preset.source && !autoStarted.current) {
+		if (open && preset?.autoStart && preset.source && !autoStarted.current && (!prUnread || pick !== preset.source)) {
 			autoStarted.current = true;
-			start();
+			if (!fork && pick === preset.source) start();
 		}
 	}, [
 		open,
 		preset?.autoStart,
-		preset?.source
+		preset?.source,
+		prUnread,
+		pick
 	]);
 	useEffect(() => {
 		setForkOk(false);
-	}, [pick]);
+	}, [pick, fork?.commit]);
 	const groups = [];
 	for (const e of shown) {
 		const last = groups[groups.length - 1];
@@ -7671,11 +7704,11 @@ function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onEnded })
 					commit: fork.commit.slice(0, 12)
 				}) })]
 			}) : null,
-			fork && !fork.commit ? /* @__PURE__ */ jsx("p", {
+			fork && !fork.commit || unlisted && onePr === null ? /* @__PURE__ */ jsxs("p", {
 				className: "dfl-note",
 				role: "note",
 				"data-testid": "source-fork-no-head",
-				children: i18nT("pages.devFleetPage.source_fork_no_head", { number: String(fork.number) })
+				children: [i18nT("pages.devFleetPage.source_fork_no_head", { number: fork ? String(fork.number) : unlisted }), list && list.prs === null ? ` ${i18nT("pages.devFleetPage.source_no_gh")}` : null]
 			}) : null,
 			/* @__PURE__ */ jsxs("p", {
 				className: "dfl-note",

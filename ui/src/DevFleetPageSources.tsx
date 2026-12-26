@@ -6,7 +6,8 @@
  *
  * Insider and stable list the current and the previous release line; an older
  * version is started by typing it (`stable:0.9.0`). A pull request from another
- * repository is marked, and Start waits for a confirm that names its author. A
+ * repository is marked, and Start waits for a confirm that names its author. One the
+ * list does not hold is read by its number first, so it is confirmed the same way. A
  * source that already has a worktree is offered as "Update and rebuild": the
  * gateway moves it fast-forward only and refuses, with the reason, when it has
  * local changes or its own commits.
@@ -21,7 +22,7 @@ import { i18nT } from './i18n'
 import { useSourceJob } from './useSourceJob'
 import { fmtNumber } from './host/format'
 import {
-  STOP_AFTER, fetchMoved, fetchSources, startSource, typedSpelling,
+  STOP_AFTER, fetchMoved, fetchPr, fetchSources, startSource, typedSpelling,
   type MovedSource, type PrRow, type SourceJob, type SourceList, type StopAfter,
 } from './devFleetSources'
 
@@ -81,6 +82,13 @@ const tagIcon = <Tag size={13} className="lucide-inline" aria-hidden />
 const branchIcon = <GitBranch size={13} className="lucide-inline" aria-hidden />
 const prIcon = <GitPullRequest size={13} className="lucide-inline" aria-hidden />
 
+const prEntry = (p: PrRow): Entry => ({
+  spelling: `pr:${p.number}`, key: p.fork ? `pr:${p.number}` : `branch:${p.head}`, title: `#${p.number} ${p.title}`,
+  sub: i18nT('pages.devFleetPage.source_pr_by', { author: p.author || '\u2014' }), group: GROUP.prs(), icon: prIcon, pr: p,
+})
+/** The number in a pull request's spelling, or `''`. */
+const prNumber = (spelling: string): string => /^pr:\s*#?([1-9][0-9]{0,8})$/.exec(spelling)?.[1] ?? ''
+
 /** Every row the picker offers, from the gateway's list, in the order it shows them. */
 export function sourceEntries(list: SourceList): Entry[] {
   const out: Entry[] = []
@@ -106,12 +114,7 @@ export function sourceEntries(list: SourceList): Entry[] {
       for (const v of c.versions.slice(1, CHANNEL_ROWS)) out.push({ spelling: `channel:${c.id}:${v}`, title: `${c.label} ${v}`, group: GROUP.configured(), icon: tagIcon, ownerOnly })
     }
   }
-  for (const p of list.prs ?? []) {
-    out.push({
-      spelling: `pr:${p.number}`, key: p.fork ? `pr:${p.number}` : `branch:${p.head}`, title: `#${p.number} ${p.title}`,
-      sub: i18nT('pages.devFleetPage.source_pr_by', { author: p.author || '\u2014' }), group: GROUP.prs(), icon: prIcon, pr: p,
-    })
-  }
+  for (const p of list.prs ?? []) out.push(prEntry(p))
   for (const b of list.branches) out.push({ spelling: `branch:${b.name}`, title: b.name, sub: b.commit.slice(0, 7), group: GROUP.branches(), icon: branchIcon })
   return out
 }
@@ -199,13 +202,27 @@ export function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onE
   const typedEntry: Entry | null = typed && !entries.some((e) => e.spelling === typed)
     ? { spelling: typed, title: i18nT('pages.devFleetPage.source_use_typed', { text: typed }), group: '', icon: <RefreshCw size={13} className="lucide-inline" aria-hidden /> }
     : null
-  const chosen = entries.find((e) => e.spelling === pick) ?? (pick ? { spelling: pick, title: pick, group: '', icon: null } as Entry : null)
+  const listed = entries.find((e) => e.spelling === pick)
+  // A pull request the list does not hold: `undefined` until read, `null` when gh cannot read it.
+  const unlisted = (list || listError) && !listed ? prNumber(pick) : ''
+  const [onePr, setOnePr] = useState<PrRow | null | undefined>(undefined)
+  useEffect(() => {
+    setOnePr(undefined)
+    if (!open || !unlisted) return
+    let live = true
+    fetchPr(unlisted).catch(() => null).then((p) => { if (live) setOnePr(p?.number === Number(unlisted) ? p : null) })
+    return () => { live = false }
+  }, [open, unlisted])
+  const readPr = unlisted && onePr?.number === Number(unlisted) ? onePr : null
+  const chosen = listed ?? (readPr ? { ...prEntry(readPr), spelling: pick } : pick ? { spelling: pick, title: pick, group: '', icon: null } as Entry : null)
+  /** Nothing says yet whose code it is, so it cannot start. */
+  const prUnread = !!prNumber(pick) && !chosen?.pr
   const fork = chosen?.pr?.fork ? chosen.pr : null
   const existing = chosen && list ? list.existing[chosen.key ?? chosen.spelling] : undefined
-  const canStart = !!chosen && !chosen.disabled && !starting && !job && (!fork || (forkOk && !!fork.commit))
+  const canStart = !!chosen && !chosen.disabled && !starting && !job && !prUnread && (!fork || (forkOk && !!fork.commit))
 
   async function start() {
-    if (!chosen || (fork && (!forkOk || !fork.commit))) return
+    if (!chosen || prUnread || (fork && (!forkOk || !fork.commit))) return
     setStarting(true)
     setStartError(null)
     try {
@@ -221,16 +238,19 @@ export function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onE
     }
   }
 
-  // "Pull and rebuild" opens the dialog on its source and starts it at once.
+  // "Pull and rebuild" opens the dialog on its source and starts it at once: a pull request
+  // once it is read, and a fork's not at all, which waits for its confirm. Another pick
+  // while it is read gives that up.
   useEffect(() => {
-    if (open && preset?.autoStart && preset.source && !autoStarted.current) {
+    if (open && preset?.autoStart && preset.source && !autoStarted.current && (!prUnread || pick !== preset.source)) {
       autoStarted.current = true
-      void start()
+      if (!fork && pick === preset.source) void start()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, preset?.autoStart, preset?.source])
+  }, [open, preset?.autoStart, preset?.source, prUnread, pick])
 
-  useEffect(() => { setForkOk(false) }, [pick])
+  // A yes is to one commit: another pick, or a new head, asks again.
+  useEffect(() => { setForkOk(false) }, [pick, fork?.commit])
 
   const groups: [string, Entry[]][] = []
   for (const e of shown) {
@@ -298,8 +318,11 @@ export function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onE
               <span>{i18nT('pages.devFleetPage.source_fork_confirm', { number: String(fork.number), author: fork.author || '\u2014', commit: fork.commit.slice(0, 12) })}</span>
             </label>
           ) : null}
-          {fork && !fork.commit ? (
-            <p className="dfl-note" role="note" data-testid="source-fork-no-head">{i18nT('pages.devFleetPage.source_fork_no_head', { number: String(fork.number) })}</p>
+          {(fork && !fork.commit) || (unlisted && onePr === null) ? (
+            <p className="dfl-note" role="note" data-testid="source-fork-no-head">
+              {i18nT('pages.devFleetPage.source_fork_no_head', { number: fork ? String(fork.number) : unlisted })}
+              {list && list.prs === null ? ` ${i18nT('pages.devFleetPage.source_no_gh')}` : null}
+            </p>
           ) : null}
           <p className="dfl-note" role="note" data-testid="source-build-note">
             {i18nT('pages.devFleetPage.source_build_note')}

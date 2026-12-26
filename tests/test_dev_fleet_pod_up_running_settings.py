@@ -22,7 +22,7 @@ from backend import worktree_ops_pods as pods
 
 def _running(path: str) -> dict[str, Any]:
     return {"ok": True, "code": "already_running", "notice": pods.ALREADY_RUNNING_NOTE, "name": "feat-x",
-            "checkout": path, "port": 9201}
+            "checkout": path, "port": 9201, "health": 200}
 
 
 def _env_dir(tmp_path: Path, text: str | None) -> _vendored.PodEnvFiles:

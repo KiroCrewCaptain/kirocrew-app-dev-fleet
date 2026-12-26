@@ -109,8 +109,8 @@ Dev Fleet no longer comes inside Kiro Crew. Install it from the App Store:
 If your Kiro Crew still had the copy of Dev Fleet that used to come with it, Kiro
 Crew moves you onto the App Store version by itself and keeps your settings.
 
-What you need: Kiro Crew on a Mac, Linux or Windows computer, a Kiro Crew source
-checkout made with git, and **git**. Pull-request state needs the GitHub CLI
+What you need: Kiro Crew 0.19.0 or later on a Mac, Linux or Windows computer, a
+Kiro Crew source checkout made with git, and **git**. Pull-request state needs the GitHub CLI
 (**gh**) signed in. Pods need systemd user services on Linux, launchd on macOS or
 Task Scheduler on Windows; a Linux computer without systemd (a container, for
 example) runs pods as plain processes instead. On macOS a pod has no enforced
@@ -205,7 +205,9 @@ how new pods sign in to Kiro.
    Dev Fleet moves it forward only, and leaves it as it is, with the reason, when it
    has local changes or commits of its own. A pull request from another repository
    (a fork) is marked, and starts only after you confirm the head commit the confirm
-   names, because its code then runs on this computer as you. If its author pushes
+   names, because its code then runs on this computer as you. This confirm needs Kiro
+   Crew 0.19.0 or later; before that nobody can start a pull request from a fork, the
+   owner included. If its author pushes
    after you looked, the start is refused and names the new head. When a source moves on the remote, a line above the
    lists names the worktree and offers **Pull and rebuild**. A pod from source
    differs from the shipped build in three ways: a `main` or nightly pod reports the

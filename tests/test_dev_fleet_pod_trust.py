@@ -282,6 +282,20 @@ async def test_a_windows_restart_is_refused_before_the_pod_is_taken_down(fleet, 
 
 
 @pytest.mark.asyncio
+async def test_a_windows_restart_whose_start_fails_says_that_the_pod_is_stopped(monkeypatch):
+    from backend import pod_trust
+
+    monkeypatch.setattr(worktree_ops, "IS_WINDOWS", True)
+    monkeypatch.setattr(pod_trust, "start_refusal", AsyncMock(return_value=None))
+    monkeypatch.setattr(worktree_ops, "_pod_down", AsyncMock(return_value={"ok": True, "error": None}))
+    monkeypatch.setattr(worktree_ops, "_pod_up", AsyncMock(return_value={"ok": False, "error": "no free port"}))
+
+    result = await worktree_ops._pod_restart("wt")
+
+    assert result["ok"] is False and result["error"].endswith("it is stopped now: no free port")
+
+
+@pytest.mark.asyncio
 async def test_setting_repo_path_after_discovery_registers_it_without_a_restart(fleet, monkeypatch):
     """Discovery latched the checkout as inferred; the refusal's remedy then names it
     in dev_fleet.repo_path, and the next start must accept it."""

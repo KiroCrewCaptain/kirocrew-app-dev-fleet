@@ -15,7 +15,9 @@ Core calls each route twice:
   refusal ``{code, error}`` so nobody is asked at all;
 * phase ``perform``, on the owner's yes (timely or late): the route reads the facts again,
   refuses ``facts_changed`` when one moved since the owner saw it, and otherwise does the
-  action. Any 2xx answer is the action's result, which the model reads.
+  action. Any 2xx answer is the action's result, which the model reads. An action that was
+  sent and gave no answer in time is ``504 outcome_unknown``, never a refusal: it may
+  still be running.
 
 Core waits at most 60 seconds for a route, so each call to this app's own backend here is
 bounded below that.
@@ -36,6 +38,8 @@ PHASE_PERFORM = "perform"
 #: The refusal of a request core did not build.
 NOT_CORE = "owner_action_only"
 FACTS_CHANGED = "facts_changed"
+#: Core's code for an action that may or may not have been done.
+OUTCOME_UNKNOWN = "outcome_unknown"
 #: Seconds a perform's backend call may take: core waits 60 for the whole route.
 _PERFORM_SECS = 45.0
 
@@ -69,8 +73,19 @@ async def _current_checkout(args: dict[str, Any]) -> str:
     return current
 
 
-async def _post(path: str, body: dict[str, Any], verb: str) -> dict[str, Any]:
-    status, payload = await fleet_tool._backend("POST", path, body=body, timeout=_PERFORM_SECS)
+async def _post(path: str, body: dict[str, Any], verb: str, look: str) -> dict[str, Any]:
+    """The backend's answer to one action; *look* says how to read an outcome not known."""
+    try:
+        status, payload = await fleet_tool._backend("POST", path, body=body, timeout=_PERFORM_SECS)
+    except fleet_tool.FleetError as exc:
+        if exc.code != fleet_tool.NO_ANSWER:
+            raise
+        raise Refused(
+            OUTCOME_UNKNOWN,
+            f"{verb} did not answer in time and may still be running, so whether it was done is not "
+            f"known yet. Do not ask again before you read it: {look}.",
+            504,
+        ) from None
     refused = fleet_tool._refusal(status, payload, verb)
     if refused:
         code = payload.get("code") if isinstance(payload, dict) and isinstance(payload.get("code"), str) else "action_failed"
@@ -89,7 +104,7 @@ async def _pull_build_facts(args: dict[str, Any]) -> dict[str, Any]:
 
 async def _pull_build(args: dict[str, Any], seen: dict[str, Any]) -> dict[str, Any]:
     _unchanged(seen, await _pull_build_facts(args))
-    body = await _post("/sync", {}, "pull and build")
+    body = await _post("/sync", {}, "pull and build", "pod_fleet action=list names the Pull + Build run")
     run_id = body.get("run_id")
     return {"ok": True, "run_id": run_id,
             "text": f"Pull + Build started: run {run_id}. Read it with pod_fleet action=run run_id={run_id}."}
@@ -107,8 +122,8 @@ async def _discard_facts(args: dict[str, Any]) -> dict[str, Any]:
     except fleet_tool.FleetError as exc:
         raise Refused(exc.code, exc.text, 404) from None
     if detail.get("dirty_tracked"):
-        # The removal refuses changed tracked files of a branch that is not merged, every
-        # time: the owner is not asked for a discard that cannot happen.
+        # The removal refuses changed tracked files every time, merged or not: the owner is
+        # not asked for a discard that cannot happen.
         raise Refused(
             "tracked_changes",
             f"{name} has changes to tracked files, which Dev Fleet does not discard; commit "
@@ -134,7 +149,10 @@ async def _discard(args: dict[str, Any], seen: dict[str, Any]) -> dict[str, Any]
     if now["files"]:
         # Exactly the files the owner was shown, never a wider set; the backend checks again.
         body["discard_untracked_paths"] = now["files"]
-    await _post("/worktree/remove", body, f"discard {now['worktree']!r}")
+    await _post(
+        "/worktree/remove", body, f"discard {now['worktree']!r}",
+        f"pod_fleet action=worktree worktree={now['worktree']} (not found means it was removed)",
+    )
     return {"ok": True, "text": f"Removed worktree {now['worktree']} and discarded its work."}
 
 
@@ -287,4 +305,4 @@ def register_routes(app: web.Application) -> None:
         app.router.add_post(f"{API_PREFIX}{own.route}", _handler(kind))
 
 
-__all__ = ["FACTS_CHANGED", "NOT_CORE", "PHASES", "PHASE_CHECK", "PHASE_PERFORM", "Refused", "register_routes"]
+__all__ = ["FACTS_CHANGED", "NOT_CORE", "OUTCOME_UNKNOWN", "PHASES", "PHASE_CHECK", "PHASE_PERFORM", "Refused", "register_routes"]

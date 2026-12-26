@@ -593,6 +593,19 @@ def _pr_from_row(row: object) -> PullRequest | None:
     )
 
 
+def _pr_row(pr: PullRequest) -> dict[str, Any]:
+    """A pull request as the picker reads it."""
+    return {"number": pr.number, "title": pr.title, "author": pr.author, "head": pr.head_branch,
+            "commit": pr.head_oid, "fork": pr.cross_repository is not False}
+
+
+async def one_pr(number: str) -> dict[str, Any] | None:
+    """The picker's row of one pull request its list does not hold, or None when gh cannot answer."""
+    _checkout()
+    pr = await read_pr(parse_source(f"pr:{number}").value)
+    return _pr_row(pr) if pr is not None else None
+
+
 async def open_prs(limit: int = 100) -> list[PullRequest] | None:
     """The upstream's open pull requests, newest first, or None when gh cannot answer."""
     from . import fleet_state
@@ -1586,11 +1599,7 @@ async def list_sources(*, with_prs: bool = True) -> dict[str, Any]:
             "insider": len(versions["insider"]) - len(insider),
         },
         "branches": branches[:500],
-        "prs": None if prs is None else [
-            {"number": p.number, "title": p.title, "author": p.author, "head": p.head_branch,
-             "commit": p.head_oid, "fork": p.cross_repository is not False}
-            for p in prs
-        ],
+        "prs": None if prs is None else [_pr_row(p) for p in prs],
         "channels": extra,
         "channel_problems": problems,
     }
@@ -1637,6 +1646,7 @@ __all__ = (
     "job",
     "list_sources",
     "moved_sources",
+    "one_pr",
     "parse_source",
     "start",
     "valid_ref_part",

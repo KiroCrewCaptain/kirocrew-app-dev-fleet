@@ -55,6 +55,13 @@ CUTOVER_ROUTE = "/api/gateway/live-target/cutover"
 RESTART_ROUTE = "/api/restart"
 
 _UNREACHABLE = "Dev Fleet could not reach its own backend. Try again."
+#: The call was sent and nothing says how it ended: the backend goes on with it when a
+#: caller gives up (aiohttp does not cancel a handler whose client went away).
+NO_ANSWER = "backend_no_answer"
+_NO_ANSWER_TEXT = (
+    "Dev Fleet's backend did not answer in time. A change it was asked for may still be running: "
+    "check before you ask again."
+)
 _OFF = "Dev Fleet is off: the owner turns it on in the App Store, then try again."
 
 
@@ -81,9 +88,14 @@ async def _backend(method: str, path: str, *, query: dict[str, str] | None = Non
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
             async with session.request(method, f"{origin}/apps/{APP_NAME}/api{path}", params=params, json=body) as resp:
                 raw, status = await resp.text(), resp.status
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+    except aiohttp.ClientConnectorError:
         # Nothing of the exception is shown: its text names the URL, token included.
         raise FleetError("backend_unreachable", _UNREACHABLE) from None
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+        raise FleetError(NO_ANSWER, _NO_ANSWER_TEXT) from None
+    if status == 504:
+        # The gateway's proxy stops waiting after 30 seconds, whatever *timeout* is.
+        raise FleetError(NO_ANSWER, _NO_ANSWER_TEXT)
     # The token is this app's to spend, never to show: whatever echoes it loses it here.
     raw = raw.replace(token, "[token]")
     try:
@@ -292,7 +304,8 @@ async def _remove(name: str, force: bool) -> dict[str, Any]:
     verb = f"pod fleet remove {name!r}"
     if force:
         return _owner("worktree.discard", {"worktree": name}, (
-            f"Discarding {name}'s work asks the owner, with the files it would lose. On done it is removed."))
+            f"Discarding {name}'s work asks the owner, with the files it would lose. On done it is removed. "
+            f"If it is not known whether it was done, read action=worktree worktree={name}: not found means removed."))
     refused, _body = await _post("/worktree/remove", {"name": name}, verb)
     if refused:
         return _answer(refused + " (to discard its work, action=remove force=true asks the owner)")

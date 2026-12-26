@@ -7,12 +7,12 @@
  * the current and previous release line, configured channels, open pull requests (a
  * fork marked) and branches; anything else is typed. Start sends the source, the
  * chosen step and the rail's host to `source-pod`, then polls the job. A fork waits
- * for a confirm naming its author. A source with a worktree reads "Update and
+ * for a confirm naming its author; a typed one the list does not hold is read first. A source with a worktree reads "Update and
  * rebuild". A worktree whose source moved on the remote shows "Pull and rebuild",
  * which starts that source at once.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { screen, waitFor, fireEvent, within } from '@testing-library/react'
+import { act, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 
 import DevFleetPage, { __resetDevFleetNoticesForTests } from '../src/DevFleetPage'
@@ -57,7 +57,9 @@ function job(status: string, extra: Record<string, unknown> = {}) {
   return { id: 'j1', source: 'stable', host: 'local', stop_after: 'start', status, steps, name: 'stable-0-16-1', label: 'v0.16.1', commit: 'dddddddddddd', updated: false, code: '', error: '', detail: '', port: 7800, ...extra }
 }
 
-function mock({ start, moved = [], list = LIST }: { start?: () => Response; moved?: unknown[]; list?: unknown } = {}) {
+const UNLISTED = { number: 1234, title: 'Old fork', author: 'stranger', head: 'patch-2', commit: '12'.repeat(20), fork: true }
+
+function mock({ start, moved = [], list = LIST, onePr = UNLISTED }: { start?: () => Response; moved?: unknown[]; list?: unknown; onePr?: unknown } = {}) {
   const calls: Call[] = []
   let polls = 0
   vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
@@ -65,6 +67,7 @@ function mock({ start, moved = [], list = LIST }: { start?: () => Response; move
     const method = init?.method || 'GET'
     calls.push({ url: u, method, body: init?.body ? JSON.parse(String(init.body)) : null })
     const json = (b: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(b), { status }))
+    if (u.includes('/source-list?pr=')) return json({ ok: true, pr: onePr })
     if (u.includes('/source-list')) return json(list)
     if (u.includes('/source-moved')) return json({ ok: true, moved })
     if (u.includes('/source-pod') && method === 'POST') return Promise.resolve(start ? start() : new Response(JSON.stringify({ ok: true, job: job('running') }), { status: 200 }))
@@ -146,12 +149,69 @@ describe('New pod from a source', () => {
   }, 10000)
 
   it('takes a typed branch, pull request number or commit', async () => {
+    const calls = mock({ onePr: { ...UNLISTED, fork: false } })
+    const d = await openPicker()
+    fireEvent.change(within(d).getByLabelText('Branch, #PR or commit'), { target: { value: '#1234' } })
+    fireEvent.click(within(within(d).getByTestId('source-row-pr:1234')).getByRole('radio'))
+    await waitFor(() => expect(within(d).getByTestId('source-start')).toBeEnabled())
+    fireEvent.click(within(d).getByTestId('source-start'))
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && (c.body as { source?: string })?.source === 'pr:1234')).toBe(true))
+  })
+
+  it('reads a typed fork the list does not hold, and starts it after its confirm', async () => {
     const calls = mock()
     const d = await openPicker()
     fireEvent.change(within(d).getByLabelText('Branch, #PR or commit'), { target: { value: '#1234' } })
     fireEvent.click(within(within(d).getByTestId('source-row-pr:1234')).getByRole('radio'))
+    const confirm = await within(d).findByTestId('source-fork-confirm')
+    expect(calls.filter((c) => c.url.includes('/source-list?pr=')).map((c) => c.url)).toEqual(['/api/apps/dev-fleet/source-list?pr=1234'])
+    expect(confirm).toHaveTextContent('Fork #1234 by stranger at 121212121212 runs here as you.')
+    expect(within(d).getByTestId('source-start')).toBeDisabled()
+    fireEvent.click(within(confirm).getByRole('checkbox'))
     fireEvent.click(within(d).getByTestId('source-start'))
-    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && (c.body as { source?: string })?.source === 'pr:1234')).toBe(true))
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST')?.body).toEqual(
+      { source: 'pr:1234', stop_after: 'start', confirm_fork: 1234, confirm_head: '12'.repeat(20) }))
+  })
+
+  it('says to sign in to gh when a typed pull request cannot be read', async () => {
+    const calls = mock({ list: { ...LIST, prs: null }, onePr: null })
+    const d = await openPicker()
+    fireEvent.change(within(d).getByLabelText('Branch, #PR or commit'), { target: { value: '#1234' } })
+    fireEvent.click(within(within(d).getByTestId('source-row-pr:1234')).getByRole('radio'))
+    expect(await within(d).findByTestId('source-fork-no-head')).toHaveTextContent(
+      'The head commit of #1234 could not be read, so it cannot start. Sign in to gh to list pull requests')
+    expect(within(d).queryByTestId('source-fork-confirm')).toBeNull()
+    expect(within(d).getByTestId('source-start')).toBeDisabled()
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+
+  it.each([['the list does not hold', 1234], ['the list holds', 7]])('pulls a pull request of this repository that %s without a click', async (_where, number) => {
+    const calls = mock({ moved: [{ name: 'pr-x', source: `pr:${number}`, at: A.slice(0, 12), now: '121212121212' }], onePr: { ...UNLISTED, fork: false } })
+    renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
+    fireEvent.click(await screen.findByTestId('source-pull-pr-x'))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST' && c.url.includes('/source-pod')).map((c) => c.body)).toEqual([{ source: `pr:${number}`, stop_after: 'start' }]))
+  })
+
+  it('starts nothing by itself when another source is picked while the pull request is read', async () => {
+    let answer: (r: Response) => void = () => {}
+    const calls = mock({ moved: [{ name: 'pr-x', source: 'pr:1234', at: A.slice(0, 12), now: '121212121212' }] })
+    const plain = vi.mocked(globalThis.fetch).getMockImplementation()!
+    vi.mocked(globalThis.fetch).mockImplementation((url, init) => (String(url).includes('/source-list?pr=')
+      ? new Promise<Response>((resolve) => { answer = resolve }) : plain(url, init)))
+    renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
+    fireEvent.click(await screen.findByTestId('source-pull-pr-x'))
+    fireEvent.click(within(await screen.findByTestId('source-row-branch:feat/y')).getByRole('radio'))
+    await act(async () => { answer(new Response(JSON.stringify({ ok: true, pr: { ...UNLISTED, fork: false } }), { status: 200 })) })
+    expect(calls.some((c) => c.method === 'POST' && c.url.includes('/source-pod'))).toBe(false)
+    expect(screen.getByTestId('source-start')).toBeEnabled()
+  })
+
+  it('waits for the confirm when a fork whose head moved is pulled', async () => {
+    const calls = mock({ moved: [{ name: 'pr-1234', source: 'pr:1234', at: A.slice(0, 12), now: '121212121212' }] })
+    renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
+    fireEvent.click(await screen.findByTestId('source-pull-pr-1234'))
+    expect(await screen.findByTestId('source-fork-confirm')).toHaveTextContent('at 121212121212')
+    expect(calls.some((c) => c.method === 'POST' && c.url.includes('/source-pod'))).toBe(false)
   })
 
   it('starts a fork only after a confirm that names its author and its head commit', async () => {
