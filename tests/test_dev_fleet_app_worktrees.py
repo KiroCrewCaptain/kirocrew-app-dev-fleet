@@ -448,6 +448,7 @@ def _systemctl_only(real):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="a systemd user bus is a Linux host's; Kiro Crew checks it there only")
 async def test_remove_refuses_stale_explicit_bus_address(monkeypatch):
     """A stale explicit bus address must never authorize worktree removal."""
     import backend.server as mod
