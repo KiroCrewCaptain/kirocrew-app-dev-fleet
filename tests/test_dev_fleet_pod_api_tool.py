@@ -92,7 +92,10 @@ async def test_pod_api_refuses_a_write_verb(checkout: str, monkeypatch: pytest.M
     """A Kiro Crew whose seam sends only GET and HEAD refuses a write before any pod is
     read, and the answer names the owner's terminal command for it."""
     from kiro_crew.pod.config import PodConfig
+    from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 
+    if APP_SDK_LEVEL >= 106:
+        pytest.skip("this Kiro Crew sends a pod's chat writes and refuses the others itself")
     reached: list[str] = []
     monkeypatch.setattr(PodConfig, "load", _reached(reached, "the pod config"))
     monkeypatch.setattr(rt, "pod_name_mutex", _reached(reached, "the pod lock"))
@@ -358,6 +361,8 @@ def test_a_pod_is_pointed_at_the_host_engines_it_can_reuse(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Saves the pod a download; an existing root and a missing one are left alone."""
+    if not hasattr(rt, "_share_host_kas_engines"):
+        pytest.skip("this Kiro Crew moved the engines' share out of the pod runtime")
     from kiro_crew.acp import kas_bundle
     from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 

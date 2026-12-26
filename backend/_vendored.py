@@ -21,18 +21,22 @@ from dataclasses import dataclass
 from pathlib import Path
 
 __all__ = [
+    "DETACHED_NOT_ENFORCED",
     "ENV_OVERRIDE_KEYS",
+    "POD_BACKEND_ENV",
+    "POD_CLI_HOST_ENV",
     "ENV_OVERRIDE_MAX_LEN",
     "FAKE_FILE_KEYS",
     "GRANTS_LEAF",
-    "KIRO_BIN_KEY",
+    "KAS_ENGINE_DIR_KEY",
     "POD_ENV_DIR_ENV",
     "POD_HOLD_BUDGET_SECS",
     "POD_NAME_RE",
+    "RETIRED_ENV_KEYS",
     "SYSTEMCTL_STOP_WAIT_SECS",
-    "WINDOWS_RUNNABLE_SUFFIXES",
     "EnvOverrideError",
     "PodEnvFiles",
+    "detached_pods_selected",
     "env_key_allowed",
     "parse_env_overrides",
     "parse_version",
@@ -95,6 +99,64 @@ def pod_env_files() -> PodEnvFiles:
 #: that record replaced (``pod_trust.py``).
 GRANTS_LEAF = "host-exec-grants"
 
+#: The pod backend the CLI is told to use (``pod.detached.BACKEND_ENV``).
+POD_BACKEND_ENV = "KIROCREW_POD_BACKEND"
+#: A host booted with systemd has this directory (``pod.detached.SYSTEMD_BOOTED_MARKER``).
+SYSTEMD_BOOTED_MARKER = Path("/run/systemd/system")
+#: What the detached backend does not enforce (``pod.detached.NOT_ENFORCED``).
+DETACHED_NOT_ENFORCED = ("memory", "cpu", "tasks", "restart")
+
+#: The variables the pod CLI reads on the host to find and run pods, which the owner may
+#: set on the gateway: ``PodConfig.load``'s ``KIROCREW_POD_*`` (all but ``REPO``, which
+#: the app sets itself), the backend choice (``pod.detached.BACKEND_ENV``), the CLI's own
+#: entry point (``pod.unit``), its health wait (``pod.cli.POD_HEALTH_WAIT_SECS_ENV``) and
+#: the provision builder (``pod.provision.USE_UV_ENV``). Paths, ports and switches, never
+#: a credential. ``tests/test_dev_fleet_pod_child_env.py`` checks the list against the
+#: Kiro Crew under test. The pod-side names the CLI sets for a pod (``KIROCREW_POD``,
+#: ``KIROCREW_POD_RUN_ID``, the sign-in socket) are not among them.
+POD_CLI_HOST_ENV = (
+    "KIROCREW_POD_BACKEND",
+    "KIROCREW_POD_ROOT",
+    "KIROCREW_POD_ENV_DIR",
+    "KIROCREW_POD_ARTIFACTS_DIR",
+    "KIROCREW_POD_BASE_PORT",
+    "KIROCREW_POD_LIVE_PORT",
+    "KIROCREW_POD_UNIT_PREFIX",
+    "KIROCREW_POD_PATH",
+    "KIROCREW_POD_WORKTREES_ROOT",
+    "KIROCREW_POD_KIRO_BIN",
+    "KIROCREW_POD_KAS_ENGINE_DIR",
+    "KIROCREW_POD_BIN",
+    "KIROCREW_POD_HEALTH_SECS",
+    "KIROCREW_PROVISION_USE_UV",
+)
+
+
+def detached_pods_selected(
+    environ: dict[str, str] | None = None,
+    *,
+    platform: str | None = None,
+    marker: Path = SYSTEMD_BOOTED_MARKER,
+) -> bool:
+    """Whether the pod CLI on this host runs pods as detached processes.
+
+    Kiro Crew's ``pod.detached.selected()``: on Linux, ``KIROCREW_POD_BACKEND=detached``
+    asks for it and ``=systemd`` refuses it; otherwise only a host not booted with
+    systemd takes it. Used only to tell that such a host CAN run pods; which backend a
+    pod actually ran under is the CLI's own answer (``pod status --json``'s
+    ``backend``) or the gateway's (``ctx.pods.cli_required()``).
+    """
+    if (platform or sys.platform) != "linux":
+        return False
+    choice = (os.environ if environ is None else environ).get(POD_BACKEND_ENV, "")
+    choice = choice.strip().lower()
+    if choice == "detached":
+        return True
+    if choice == "systemd":
+        return False
+    return not marker.is_dir()
+
+
 # ---------------------------------------------------------------------------
 # Release tags: ``kiro_crew.apps.version.parse_version``
 # ---------------------------------------------------------------------------
@@ -145,12 +207,23 @@ def env_key_allowed(key: str, allowed: frozenset[str] | tuple[str, ...]) -> bool
 
 
 # ---------------------------------------------------------------------------
-# Pod env overrides: ``kiro_crew.pod.env_overrides`` and
-# ``kiro_crew.platform_compat.is_executable_file``
+# Pod env overrides: ``kiro_crew.pod.env_overrides``
 # ---------------------------------------------------------------------------
 
-#: The agent binary a pod's gateway spawns, the test seam for an agent that fails.
-KIRO_BIN_KEY = "KIROCREW_KIRO_BIN"
+#: The KAS engine root a pod's chats run from (``kiro_crew.constants.BUNDLED_KAS_DIR_ENV``),
+#: the test seam for agent turns: a root written by ``kiro_crew.testing.fake_kas_engine``
+#: runs the packaged fake ACP backend.
+KAS_ENGINE_DIR_KEY = "KIROCREW_BUNDLED_KAS_DIR"
+
+#: Keys ``pod up --env`` refuses, with what to use instead. Every chat runs Kiro Crew's
+#: own engine, so a launcher named by a retired key would never start.
+RETIRED_ENV_KEYS: dict[str, str] = {
+    "KIROCREW_KIRO_BIN": (
+        "chats no longer run kiro-cli, so this launcher is never started; write a fake "
+        "engine root with `python -m kiro_crew.testing.fake_kas_engine DIR` and pass "
+        f"--env {KAS_ENGINE_DIR_KEY}=<the printed path>"
+    ),
+}
 
 #: Data files for test doubles: the fake ACP backend's reply script
 #: (``kiro_crew.testing.fake_acp_backend.SCRIPT_ENV``) and the fake usage answer
@@ -158,38 +231,23 @@ KIRO_BIN_KEY = "KIROCREW_KIRO_BIN"
 FAKE_FILE_KEYS: tuple[str, ...] = ("KIROCREW_FAKE_ACP_SCRIPT", "KIROCREW_DEV_FAKE_USAGE_FILE")
 
 #: Every key ``pod up --env`` accepts. Each names a path to a test double, never a secret.
-ENV_OVERRIDE_KEYS: tuple[str, ...] = (KIRO_BIN_KEY, *FAKE_FILE_KEYS)
+ENV_OVERRIDE_KEYS: tuple[str, ...] = (KAS_ENGINE_DIR_KEY, *FAKE_FILE_KEYS)
 
 #: Bound on one value, so an unbounded string never reaches argv or the env file.
 ENV_OVERRIDE_MAX_LEN = 1024
-
-#: The suffixes a file needs to count as runnable on Windows, which has no execute bit.
-WINDOWS_RUNNABLE_SUFFIXES: tuple[str, ...] = (".sh", ".ps1", ".cmd", ".bat", ".py", ".exe")
 
 
 class EnvOverrideError(ValueError):
     """A ``KEY=VALUE`` override named an unknown key or carried an unusable value."""
 
 
-def _is_executable_file(path: str) -> bool:
-    """A regular file this platform would run: an execute bit, or on Windows a suffix."""
-    try:
-        if not os.path.isfile(path):
-            return False
-        if IS_WINDOWS:
-            return os.path.splitext(path)[1].lower() in WINDOWS_RUNNABLE_SUFFIXES
-        return os.access(path, os.X_OK)
-    except OSError:
-        return False
-
-
 def _checked_override(key: str, value: str) -> str:
     """The value to record for *key*, or :class:`EnvOverrideError`.
 
-    An empty value means "no override". A non-empty ``KIROCREW_KIRO_BIN`` must be an
-    absolute path to a non-empty executable file, or the pod would boot the real
-    ``kiro-cli`` while it looks overridden. A non-empty :data:`FAKE_FILE_KEYS` value must
-    be an absolute path to a file.
+    An empty value means "no override". A non-empty engine root must be an absolute
+    path to a directory; whether the pod's gateway would run it is checked by
+    ``kirocrew pod up`` itself, with the pod's checkout and home. A non-empty
+    :data:`FAKE_FILE_KEYS` value must be an absolute path to a file.
     """
     if len(value) > ENV_OVERRIDE_MAX_LEN:
         raise EnvOverrideError(
@@ -199,18 +257,10 @@ def _checked_override(key: str, value: str) -> str:
         raise EnvOverrideError(f"--env {key}: value must be a single line")
     if not value:
         return value
-    if key == KIRO_BIN_KEY:
+    if key == KAS_ENGINE_DIR_KEY:
         path = os.path.expanduser(value)
-        if not os.path.isabs(path):
-            raise EnvOverrideError(f"--env {key}: {value!r} is not an absolute path")
-        if not _is_executable_file(path):
-            raise EnvOverrideError(f"--env {key}: {value!r} is not an executable file")
-        try:
-            empty = os.path.getsize(path) == 0
-        except OSError as exc:
-            raise EnvOverrideError(f"--env {key}: {value!r} cannot be read ({exc})") from exc
-        if empty:
-            raise EnvOverrideError(f"--env {key}: {value!r} is an empty file")
+        if not os.path.isabs(path) or not os.path.isdir(path):
+            raise EnvOverrideError(f"--env {key}: {value!r} is not an absolute path to a directory")
         return path
     if key in FAKE_FILE_KEYS:
         path = os.path.expanduser(value)
@@ -223,9 +273,9 @@ def _checked_override(key: str, value: str) -> str:
 def parse_env_overrides(entries: Iterable[str]) -> dict[str, str]:
     """``KEY=VALUE`` strings as a checked mapping, as ``pod up --env`` reads them.
 
-    Raises :class:`EnvOverrideError` for a missing ``=``, a key outside
-    :data:`ENV_OVERRIDE_KEYS`, a key given twice, or a value the checks refuse. An empty
-    value is dropped: it asks for no override.
+    Raises :class:`EnvOverrideError` for a missing ``=``, a retired key (with what to
+    use instead), a key outside :data:`ENV_OVERRIDE_KEYS`, a key given twice, or a value
+    the checks refuse. An empty value is dropped: it asks for no override.
     """
     out: dict[str, str] = {}
     seen: set[str] = set()
@@ -236,6 +286,8 @@ def parse_env_overrides(entries: Iterable[str]) -> dict[str, str]:
         key = key.strip()
         if not sep or not key:
             raise EnvOverrideError(f"--env {entry!r}: expected KEY=VALUE")
+        if key in RETIRED_ENV_KEYS:
+            raise EnvOverrideError(f"--env {key}: {RETIRED_ENV_KEYS[key]}")
         if key not in ENV_OVERRIDE_KEYS:
             allowed = ", ".join(ENV_OVERRIDE_KEYS)
             raise EnvOverrideError(f"--env {key}: not an allowed key (allowed: {allowed})")

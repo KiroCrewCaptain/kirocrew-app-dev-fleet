@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from test_dev_fleet_app_context import _fleet_with
 
-from backend import fleet_state, pod_cli, repository, runtime
+from backend import _host, _vendored, fleet_state, pod_cli, repository, runtime
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 _ROW = {"name": "repo-wt-a", "port": 7811, "health": 200, "unit": "u-a", "home": "/h/a"}
@@ -57,6 +57,8 @@ def cli(monkeypatch):
     monkeypatch.setattr(runtime, "_warm_build_path", AsyncMock())
     monkeypatch.setattr(runtime, "_build_env", lambda **_kw: {"PATH": "/trusted"})
     monkeypatch.setattr(repository, "_repo", lambda: "/repo")
+    for name in _vendored.POD_CLI_HOST_ENV:
+        monkeypatch.delenv(name, raising=False)
     return recorder
 
 
@@ -70,7 +72,10 @@ async def test_a_call_is_the_apps_own_cli_child_in_the_repo(cli):
     [call] = cli.calls
     assert call["argv"] == ["kc", "pod", "ls", "--json"]
     assert call["cwd"] == "/repo"
-    assert call["env"] == {"PATH": "/trusted", "KIROCREW_POD_REPO": "/repo"}
+    # The pod CLI child reads the data home the gateway runs on, not a guess from ``~``.
+    assert call["env"] == {
+        "PATH": "/trusted", "KIROCREW_POD_REPO": "/repo", "KIROCREW_HOME": str(_host.data_home())
+    }
     assert call["timeout"] == pod_cli._LIST_TIMEOUT_SECS
     # The sandboxed standard tier every other pod CLI call of the app runs at.
     assert "mode" not in call
@@ -217,7 +222,10 @@ async def test_a_down_is_one_pinned_call_with_both_expect_flags(cli, expect_miss
     [call] = cli.calls
     assert call["argv"] == ["kc", "pod", *argv]
     assert call["cwd"] == "/repo"
-    assert call["env"] == {"PATH": "/trusted", "KIROCREW_POD_REPO": "/repo"}
+    # The pod CLI child reads the data home the gateway runs on, not a guess from ``~``.
+    assert call["env"] == {
+        "PATH": "/trusted", "KIROCREW_POD_REPO": "/repo", "KIROCREW_HOME": str(_host.data_home())
+    }
     assert call["timeout"] == 95
 
 

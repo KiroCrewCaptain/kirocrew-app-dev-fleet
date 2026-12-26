@@ -41,14 +41,15 @@ from typing import Any
 import aiohttp
 
 from . import live
+from .app_name import API_PREFIX, APP_NAME, logger_name
 
-logger = logging.getLogger("kirocrew.app.dev-fleet.broker")
+logger = logging.getLogger(logger_name("broker"))
 
 #: The gateway's own routes this client calls.
 POINTER_ROUTE = "/api/gateway/live-target"
 LEASE_ROUTE = f"{POINTER_ROUTE}/removal-lease"
 #: Dev Fleet's own in-gateway route that runs a relayable ``kirocrew pod`` call.
-POD_RELAY_ROUTE = "/api/apps/dev-fleet/pod-relay"
+POD_RELAY_ROUTE = f"{API_PREFIX}/pod-relay"
 #: The display TTL of Kiro Crew's own resolver behind the route
 #: (``gateway_cutover.cutover._LIVE_TTL``), so the badge is never staler here than
 #: the gateway's own answer; ``tests/test_vendored_host_values.py`` holds it equal.
@@ -81,6 +82,37 @@ def _exchange_hold_secs(retry_after: str | None, refusals: int) -> float:
     return min(max(header, backoff), _EXCHANGE_MAX_WAIT_SECS)
 
 
+#: The most of a refusal's sentence a relayed call hands on.
+_MAX_REFUSAL_CHARS = 600
+
+
+async def _refusal_text(resp: aiohttp.ClientResponse) -> str:
+    """``the gateway's pod relay answered HTTP <n>``, with the gateway's own sentence.
+
+    A refusal names its remedy, such as the API permission the owner has not approved
+    yet (``=/api/apps/dev-fleet/pod-relay`` is held for the owner after an install), so
+    the page can say why it cannot read pods instead of showing none. The sentence goes
+    through the outbound scrub and is cut to :data:`_MAX_REFUSAL_CHARS`.
+    """
+    head = f"the gateway's pod relay answered HTTP {resp.status}"
+    try:
+        data = await resp.json(content_type=None)
+    except (aiohttp.ClientError, ValueError, asyncio.TimeoutError):
+        return head
+    error = data.get("error") if isinstance(data, dict) else None
+    if not isinstance(error, str) or not error.strip():
+        return head
+    from ._host import scrub
+
+    try:
+        from .cli_text import relayed
+
+        text = scrub(relayed(error, "it gave no reason beyond its log records"))
+    except Exception:  # noqa: BLE001 - an unscrubbed sentence is never handed on
+        return head
+    return f"{head}: {text[:_MAX_REFUSAL_CHARS]}"
+
+
 class GatewayPointerBroker:
     """Async callable ``(fresh) -> PointerState`` backed by the gateway route.
 
@@ -89,7 +121,7 @@ class GatewayPointerBroker:
     inherited ``KIROCREW_GATEWAY_ORIGIN``.
     """
 
-    def __init__(self, *, origin: str, app_secret: str, app_name: str = "dev-fleet") -> None:
+    def __init__(self, *, origin: str, app_secret: str, app_name: str = APP_NAME) -> None:
         if not origin:
             raise ValueError("gateway origin must be set")
         self._base = origin
@@ -153,7 +185,7 @@ class GatewayPointerBroker:
                     f"gateway live-target route unreachable: {exc}"
                 ) from exc
             if payload is None:
-                raise live.PointerUnavailable("gateway refused the dev-fleet app token")
+                raise live.PointerUnavailable(f"gateway refused the {APP_NAME} app token")
         return _parse_state(payload)
 
     async def _ensure_token(self) -> str:
@@ -239,7 +271,7 @@ class GatewayPointerBroker:
                         self._token = None
                         continue
                     if resp.status != 200:
-                        return -1, "", f"the gateway's pod relay answered HTTP {resp.status}"
+                        return -1, "", await _refusal_text(resp)
                     data = await resp.json(content_type=None)
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError, live.PointerUnavailable) as exc:
                 return -1, "", f"the gateway's pod relay is unreachable: {exc}"
@@ -255,8 +287,12 @@ class GatewayPointerBroker:
                 and isinstance(stderr, str)
             ):
                 return -1, "", "the gateway's pod relay returned an unexpected shape"
+            # The gateway's pod backend fact rides on every answer (``pod_cli.host_backend``).
+            from . import pod_cli
+
+            pod_cli.note_relayed_backend(data.get("pod_backend"))
             return rc, stdout, stderr
-        return -1, "", "the gateway refused the dev-fleet app token"
+        return -1, "", f"the gateway refused the {APP_NAME} app token"
 
     # -- removal leases ------------------------------------------------------
     async def acquire_removal_lease(self, path: str) -> str | None:
@@ -306,7 +342,7 @@ class GatewayPointerBroker:
             if not isinstance(data, dict):
                 raise live.PointerUnavailable("gateway removal-lease route returned a non-object")
             return data
-        raise live.PointerUnavailable("gateway refused the dev-fleet app token")
+        raise live.PointerUnavailable(f"gateway refused the {APP_NAME} app token")
 
 
 def _parse_service(raw: object) -> live.GatewayService | None:
@@ -328,7 +364,7 @@ def _parse_service(raw: object) -> live.GatewayService | None:
         and isinstance(active, bool)
         and (start_id is None or isinstance(start_id, str))
         and (reason is None or isinstance(reason, str))
-        and isinstance(command, str)
+        and (command is None or isinstance(command, str))
     ):
         logger.warning("gateway live-target route: 'service' is not the expected shape")
         return None

@@ -370,6 +370,10 @@ def test_the_pod_listing_health_is_the_identity_gated_probe(monkeypatch, capsys)
     )
     monkeypatch.setattr(pod_cli_host.read_json, "identity", lambda cfg, name: {})
     monkeypatch.setattr(pod_cli_host.read_json, "provisioned", lambda cfg, name: None)
+    # A newer CLI's rows also name the boot's sign-in (a mapping it spreads into the row,
+    # on the newest one) and the backend's limits.
+    monkeypatch.setattr(pod_cli_host.read_json, "sign_in", lambda cfg, name: {}, raising=False)
+    monkeypatch.setattr(pod_cli_host.read_json, "backend_limits", lambda: {}, raising=False)
     pod_cli_host._ls(SimpleNamespace(), argparse.Namespace(json=True, orphans=False))
 
     assert seen == [("repo-wt-x", 7811)]
@@ -874,7 +878,14 @@ async def test_pod_down_leaves_an_unpinned_home_to_pod_prune():
     """
     answer = _down_answer("failed", pin="absent", refused="expect_checkout", error="no pin")
     result, calls = await _pod_down_with(answer, return_value=set())
-    assert result == {"ok": True, "error": None}
+    # Nothing ran before the stop either: an ordinary "already stopped" (it may have been
+    # stopped outside this action).
+    assert result == {
+        "ok": True,
+        "error": None,
+        "code": "already_stopped",
+        "notice": worktree_ops_mod.ALREADY_STOPPED_NOTE,
+    }
     assert len(calls) == 1
 
 

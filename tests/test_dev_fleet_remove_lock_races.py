@@ -28,6 +28,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from kiro_crew.testing.wait import async_wait_until
 
 from backend import fleet_state, live, repository, runtime, worktree_ops
 
@@ -376,10 +377,7 @@ async def test_forced_prune_delegates_lock_ownership_to_remove(monkeypatch, tmp_
 
     await worktree_ops._prune_run([], force_names={"feature-wt"})
 
-    for _ in range(200):
-        if not worktree_ops._PRUNE_STATE["running"]:
-            break
-        await asyncio.sleep(0)
+    await async_wait_until(lambda: not worktree_ops._PRUNE_STATE["running"], describe=lambda: worktree_ops._PRUNE_STATE)
 
     assert worktree_ops._PRUNE_STATE["running"] is False
     assert calls == [(True, False)]

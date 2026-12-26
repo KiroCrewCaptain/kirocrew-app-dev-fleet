@@ -11,9 +11,11 @@ import os
 import re
 import stat
 import subprocess
+import time
 from pathlib import Path, PurePosixPath
 
 from . import runtime, scratch_worktrees
+from .app_name import APP_NAME
 from ._host import read_json_or, running_package_dir
 from .thread_pool import blocking_executor
 
@@ -121,9 +123,40 @@ def _repo() -> str:
         raise RepoUnreadable(_REPO_CFG_UNREADABLE_MSG)
     if not MAIN_REPO:
         raise RepoNotConfigured("no Kiro Crew checkout found to manage")
+    # Gone first: a folder that is no longer there is a moved checkout, whatever an
+    # earlier check of it said.
+    if not _still_there(MAIN_REPO):
+        raise RepoUnreadable(missing_checkout_text(MAIN_REPO, MAIN_REPO_SOURCE))
     if _REPO_INVALID_MSG:
         raise RepoUnreadable(_REPO_INVALID_MSG)
     return MAIN_REPO
+
+
+#: How long one answer of :func:`_still_there` is kept (seconds): one stat a second at most.
+_STILL_THERE_SECS = 1.0
+_STILL_THERE: dict[str, float] = {}
+
+
+def _still_there(path: str) -> bool:
+    """Whether the resolved checkout is still a folder: it can be deleted or moved after
+    it resolved. One ``stat``, kept a second, so the gate stays cheap on the loop."""
+    now = time.monotonic()
+    if now - _STILL_THERE.get(path, -_STILL_THERE_SECS) < _STILL_THERE_SECS:
+        return True
+    if not os.path.isdir(path):
+        _STILL_THERE.pop(path, None)
+        return False
+    _STILL_THERE[path] = now
+    return True
+
+
+def missing_checkout_text(path: str, source: str) -> str:
+    """The one sentence for a checkout that is gone or moved, and where the owner changes it."""
+    where = {
+        "env": "It is set by the KIROCREW_DEVFLEET_REPO environment variable; change it there.",
+        "config": "It is set by dev_fleet.repo_path in config.json; change it there, or choose another on the Dev Fleet page (Change, beside the path).",
+    }.get(source, "Choose another on the Dev Fleet page (Change, beside the path).")
+    return f"The checkout {path} is missing or was moved. {where}"
 
 
 @functools.cache
@@ -245,8 +278,26 @@ def _configured_main_repo() -> str:
     explicit = os.environ.get("KIROCREW_DEVFLEET_REPO", "").strip()
     if explicit:
         return explicit
+    on_page = _chosen_on_page()
+    if on_page:
+        return on_page
     configured = _load_dev_fleet_cfg().get("repo_path")
     return configured.strip() if isinstance(configured, str) else ""
+
+
+def _chosen_on_page() -> str:
+    """The checkout the owner chose on the page (``checkout_resolution.chosen``), or ``""``.
+
+    Read between the environment variable and ``dev_fleet.repo_path``: see
+    ``checkout_resolution`` for the order and why. Blocking. A record that cannot be read
+    reads as no choice.
+    """
+    try:
+        from . import checkout_resolution
+
+        return checkout_resolution.chosen()
+    except Exception:  # noqa: BLE001 - no readable record is no choice
+        return ""
 
 
 def _configured_main_repo_checked(failed: list[str] | None = None) -> tuple[str, bool]:
@@ -264,12 +315,27 @@ def _configured_main_repo_checked(failed: list[str] | None = None) -> tuple[str,
     receives the names of the config files that could not be read or parsed on the
     config route (an env-set path reads no file, so it stays empty).
     """
+    path, _source, whole = _configured_checked(failed)
+    return path, whole
+
+
+def _configured_checked(failed: list[str] | None = None) -> tuple[str, str, bool]:
+    """:func:`_configured_main_repo_checked`'s path and flag, with the path's source.
+
+    One read gives all three. Reading the source again afterwards could see another
+    answer: the owner can choose a checkout on the page in between, and the path of
+    one read would then carry the source of the next.
+    """
     explicit = os.environ.get("KIROCREW_DEVFLEET_REPO", "").strip()
     if explicit:
-        return explicit, True
+        return explicit, "env", True
+    on_page = _chosen_on_page()
+    if on_page:
+        return on_page, "chosen", True
     section, whole = _load_dev_fleet_cfg_checked(failed)
     configured = section.get("repo_path")
-    return (configured.strip() if isinstance(configured, str) else ""), whole
+    path = configured.strip() if isinstance(configured, str) else ""
+    return path, ("config" if path else ""), whole
 
 
 def _cfg_unreadable_message(failed: list[str]) -> str:
@@ -298,14 +364,115 @@ def _repo_source_hint() -> str:
     """
     if os.environ.get("KIROCREW_DEVFLEET_REPO", "").strip():
         return "It is set by the KIROCREW_DEVFLEET_REPO environment variable."
+    if _chosen_on_page():
+        return "It was chosen on the Dev Fleet page; choose another there (Change, beside the path)."
     configured = _load_dev_fleet_cfg().get("repo_path")
     if isinstance(configured, str) and configured.strip():
         return "It is set by dev_fleet.repo_path in config.json."
     return (
-        "Point Dev Fleet at your Kiro Crew checkout with the "
-        "KIROCREW_DEVFLEET_REPO environment variable, or with "
-        "dev_fleet.repo_path in config.json."
+        "Choose your Kiro Crew checkout on the Dev Fleet page (Change, beside the path), "
+        "or set dev_fleet.repo_path in config.json."
     )
+
+
+#: Which process this is: ``gateway`` (the app's in-gateway hooks, which publish the
+#: checkout they resolve), ``backend`` (the spawned backend, which takes that answer), or
+#: ``standalone`` (a test, a script: the whole chain below). Set by each entry point
+#: (:func:`set_role`); see ``checkout_resolution`` for the rule.
+ROLE = "standalone"
+#: How the main checkout was found: ``env``, ``config``, ``project``, ``own_source`` (the
+#: folder Kiro Crew runs from), ``discovered`` (a usual place), or ``""`` for none. In the
+#: backend it is the gateway's own answer, as it published it.
+MAIN_REPO_SOURCE = ""
+#: The sources that are the owner's own choice; every other one is inferred.
+OWNER_SOURCES = frozenset({"env", "chosen", "config"})
+#: The sources Dev Fleet found by itself. Such a checkout is READ-ONLY for every background
+#: job and every action Dev Fleet takes on its own (fetch, fetch stamp, lock files,
+#: auto-clean, worktree bookkeeping) and for the page's and the tools' changes to its git
+#: directory, until the owner chooses it on the page or configures it
+#: (``KIROCREW_DEVFLEET_REPO``, ``dev_fleet.repo_path``). A pod start keeps its own rule
+#: (``pod_trust.start_refusal``).
+INFERRED_SOURCES = frozenset({"project", "own_source", "discovered"})
+#: The refusal of a change to a checkout nobody chose.
+NOT_CHOSEN = "checkout_not_chosen"
+NOT_CHOSEN_TEXT = (
+    "Dev Fleet found this checkout by itself and changes nothing in it until you choose it: "
+    "use Change, beside the path, and save it."
+)
+
+
+def owner_chose() -> bool:
+    """Whether the checkout in use is the owner's choice (or set by a caller with no source)."""
+    return MAIN_REPO_SOURCE not in INFERRED_SOURCES
+
+
+def not_chosen() -> dict:
+    """The refusal body of a write to a checkout nobody chose."""
+    return {"ok": False, "code": NOT_CHOSEN, "error": NOT_CHOSEN_TEXT}
+
+
+def set_role(role: str) -> None:
+    """Name this process's part (``gateway`` / ``backend`` / ``standalone``)."""
+    global ROLE
+    if role not in ("gateway", "backend", "standalone"):
+        raise ValueError(f"unknown role {role!r}")
+    ROLE = role
+
+
+def _configured_source() -> str:
+    if os.environ.get("KIROCREW_DEVFLEET_REPO", "").strip():
+        return "env"
+    return "chosen" if _chosen_on_page() else "config"
+
+
+def _reopen_discovery() -> None:
+    """Let the next :func:`ensure_main_repo_discovered` resolve again from the start.
+
+    For a change of the owner's choice (``checkout_resolution.reresolve``): the latched
+    answer, and the remote and fallback caches read for it, no longer hold. ``MAIN_REPO``
+    itself is left for that next attempt to write, as every attempt does.
+    """
+    global _DISCOVERY_DONE, _REPO_INVALID_MSG, _UPSTREAM_REMOTE, _FALLBACK_REPOS
+    _DISCOVERY_DONE = False
+    _REPO_INVALID_MSG = None
+    _UPSTREAM_REMOTE = None
+    _FALLBACK_REPOS = None
+
+
+def _discover_with_source(configured: str | None = None, configured_source: str = "") -> tuple[str, str]:
+    """:func:`_discover_main_repo`'s answer and how it was found (:data:`MAIN_REPO_SOURCE`).
+
+    The path and its source come from one resolution, and are kept together: a second
+    pass to name the source can read a record republished in between, and the pair
+    would then describe two different answers. *configured_source* is the source the
+    caller's own read of *configured* found (:func:`_configured_checked`).
+
+    The BACKEND resolves nothing by itself: it takes the checkout the gateway published
+    (``checkout_resolution.published``), and with none published only the owner's own
+    setting. It never infers one: it may not have the gateway's environment, and the
+    folder it runs from is the running gateway's own source checkout.
+    """
+    if configured is None:
+        configured, configured_source, _whole = _configured_checked()
+    if configured and not configured_source:
+        configured_source = _configured_source()
+    if ROLE == "backend":
+        from . import checkout_resolution
+
+        published = checkout_resolution.published()
+        if published is not None:
+            return published["path"], published["source"]
+        return (configured, configured_source) if configured else ("", "")
+    if configured:
+        return configured, configured_source
+    for candidate, source in (
+        (os.environ.get("KIROCREW_PROJECT_DIR", ""), "project"),
+        (_own_source_checkout() or "", "own_source"),
+        *((c, "discovered") for c in _candidate_checkouts()),
+    ):
+        if _is_kirocrew_checkout(candidate):
+            return candidate, source
+    return "", ""
 
 
 def _discover_main_repo(configured: str | None = None) -> str:
@@ -328,18 +495,7 @@ def _discover_main_repo(configured: str | None = None) -> str:
     strength of a configured path the first read had seen. Passing ``None`` reads it
     here, which is what a caller holding no snapshot wants.
     """
-    if configured is None:
-        configured = _configured_main_repo()
-    if configured:
-        return configured
-    for candidate in (
-        os.environ.get("KIROCREW_PROJECT_DIR", ""),
-        _own_source_checkout() or "",
-        *_candidate_checkouts(),
-    ):
-        if _is_kirocrew_checkout(candidate):
-            return candidate
-    return ""
+    return _discover_with_source(configured)[0]
 
 
 def _default_main_repo() -> str:
@@ -481,7 +637,7 @@ async def ensure_main_repo_discovered() -> None:
     often still unresolved) cannot consume it unnoticed.
     """
     global _DISCOVERY_DONE, _DISCOVERY_LOCK, MAIN_REPO, MAIN_REPO_INFERRED, _REPO_INVALID_MSG
-    global _LATCHED_CONFIGURED, _REPO_CFG_UNREADABLE_MSG
+    global _LATCHED_CONFIGURED, _REPO_CFG_UNREADABLE_MSG, MAIN_REPO_SOURCE
     # A latched VALID resolution is final and returns here with no await at all, so an
     # install that has a fleet to serve pays nothing for the per-poll retry. Only the
     # latched-INVALID state falls through, and it settles under the lock so concurrent
@@ -507,8 +663,8 @@ async def ensure_main_repo_discovered() -> None:
         # nothing: the attempt returns, and the next poll retries against a settled
         # file.
         failed_cfg_files: list[str] = []
-        configured, configured_whole = await loop.run_in_executor(
-            blocking_executor(), _configured_main_repo_checked, failed_cfg_files
+        configured, configured_source, configured_whole = await loop.run_in_executor(
+            blocking_executor(), _configured_checked, failed_cfg_files
         )
         if not configured_whole:
             # Publish the UNRESOLVED state rather than leaving the import-time hint
@@ -532,11 +688,13 @@ async def ensure_main_repo_discovered() -> None:
             _REPO_CFG_UNREADABLE_MSG = _cfg_unreadable_message(failed_cfg_files)
             MAIN_REPO = ""
             MAIN_REPO_INFERRED = False
+            MAIN_REPO_SOURCE = ""
             _REPO_INVALID_MSG = None
             _DISCOVERY_DONE = False
             return
-        discovered = await loop.run_in_executor(
-            blocking_executor(), _discover_main_repo, configured
+        # Path and source from ONE resolution: see `_discover_with_source`.
+        discovered, source = await loop.run_in_executor(
+            blocking_executor(), _discover_with_source, configured, configured_source
         )
         invalid_msg: str | None = None
         if discovered:
@@ -552,20 +710,24 @@ async def ensure_main_repo_discovered() -> None:
             # rather than per call, so no request or refresher cycle pays the stats;
             # the message is composed here too because it embeds the config-derived
             # source hint, which reads files.
-            valid, hint = await loop.run_in_executor(
+            valid, hint, there = await loop.run_in_executor(
                 blocking_executor(),
-                lambda: (_is_kirocrew_checkout(discovered), _repo_source_hint()),
+                lambda: (_is_kirocrew_checkout(discovered), _repo_source_hint(), os.path.isdir(discovered)),
             )
             invalid_msg = (
                 None
                 if valid
+                # A folder that is gone is a moved checkout, never one without markers.
+                else missing_checkout_text(discovered, source)
+                if not there
                 else (
                     f"not a Kiro Crew checkout: {discovered} exists but does not carry the "
                     f"markers (.git, src/{_package_dir_name()}/, pyproject.toml). {hint}"
                 )
             )
         MAIN_REPO = discovered
-        MAIN_REPO_INFERRED = bool(discovered and not configured)
+        MAIN_REPO_INFERRED = bool(discovered and source not in OWNER_SOURCES)
+        MAIN_REPO_SOURCE = source if discovered else ""
         # Assigned on BOTH branches. An attempt that found nothing must not inherit
         # an earlier attempt's invalid-path message, or `_repo()` would raise
         # RepoUnreadable against a path this process does not hold.
@@ -595,6 +757,13 @@ async def ensure_main_repo_discovered() -> None:
         await _upstream_remote()
         # The local, not the global: see the ratchet note in the docstring.
         _DISCOVERY_DONE = bool(discovered)
+        if ROLE == "gateway" and discovered and invalid_msg is None:
+            # The one answer: the backend takes this path (``checkout_resolution``).
+            from . import checkout_resolution
+
+            await loop.run_in_executor(
+                blocking_executor(), checkout_resolution.publish, discovered, source
+            )
 
 
 # --- base branch resolution (replaces hardcoded 'main') ---
@@ -937,7 +1106,7 @@ async def _upstream_remote() -> str:
 
 
 async def _resolve_remote_for(base: str) -> str:
-    """The remote configured for ``base`` (``branch.<base>.remote``), else ``origin``.
+    """The remote configured for ``base`` (``branch.<base>.remote``), else ``origin``, else the only remote.
 
     Pure: resolves from the given base and touches no module globals, so the rebase
     path can resolve the remote for its OWN locally-resolved base without reading or
@@ -959,10 +1128,16 @@ async def _resolve_remote_for(base: str) -> str:
     # Repo-writable config could smuggle an option-like value ("--exec=...")
     # that later argv interpolation (`git rebase {remote}/main`) would parse
     # as a flag. Accept only a plausible remote NAME that git itself lists.
-    if _plausible_remote_name(cand):
-        rc2, remotes, _ = await runtime._run_cmd(["git", "-C", repo, "remote"], timeout=5)
-        if rc2 == 0 and cand in remotes.split():
-            return cand
+    rc2, remotes, _ = await runtime._run_cmd(["git", "-C", repo, "remote"], timeout=5)
+    names = remotes.split() if rc2 == 0 else []
+    if _plausible_remote_name(cand) and cand in names:
+        return cand
+    # The same fallback as `_resolve_base_snapshot`: `origin` when it exists, else the
+    # checkout's only remote. A checkout whose one remote is `upstream` and whose base
+    # tracks nothing would otherwise take its base from `upstream` and then fetch from
+    # an `origin` it does not have.
+    if "origin" not in names and len(names) == 1 and _plausible_remote_name(names[0]):
+        return names[0]
     return "origin"
 
 
@@ -1139,8 +1314,8 @@ async def _load_trusted_credential_helpers() -> None:
                 # No secret is logged: the helper VALUE is deliberately
                 # withheld; only the config KEY name is recorded.
                 runtime.logger.warning(
-                    "dev-fleet: skipping helper with unverifiable provenance"
-                    " for config key %s (%s scope)",
+                    "%s: skipping helper with unverifiable provenance"
+                    " for config key %s (%s scope)", APP_NAME,
                     key,
                     scope.lstrip("-"),
                 )
@@ -1293,7 +1468,7 @@ async def _worktree_porcelain_entries() -> list[dict]:
             # discovery failed in <repo>" would send users to debug a healthy
             # checkout. The trusted-PATH detail is
             # operator-diagnostic, so it goes to the log, not the banner.
-            runtime.logger.warning("dev-fleet: %s", raw)
+            runtime.logger.warning("%s: %s", APP_NAME, raw)
             raise RepoUnreadable(runtime._unresolved_tool_message("git"))
         # Every other git failure must NOT be swallowed into a silent [] —
         # which the UI renders as the "No worktrees found / Nothing under the
@@ -1789,6 +1964,10 @@ __all__ = (
     "BASE_BRANCH",
     "MAIN_REPO",
     "MAIN_REPO_INFERRED",
+    "MAIN_REPO_SOURCE",
+    "OWNER_SOURCES",
+    "ROLE",
+    "set_role",
     "RepoNotConfigured",
     "RepoUnavailable",
     "RepoUnreadable",
@@ -1812,6 +1991,7 @@ __all__ = (
     "_resolve_remote_for",
     "_candidate_checkouts",
     "_configured_main_repo",
+    "_configured_checked",
     "_configured_main_repo_checked",
     "_cfg_unreadable_message",
     "_default_main_repo",
@@ -1822,6 +2002,7 @@ __all__ = (
     "_dirty_split",
     "_discard_untracked_files",
     "_discover_main_repo",
+    "_discover_with_source",
     "ensure_main_repo_discovered",
     "_discover_worktrees",
     "_find_retained_worktree_path",

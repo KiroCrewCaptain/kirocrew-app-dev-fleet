@@ -472,7 +472,7 @@ async def test_sync_handler_maps_already_running_to_409(monkeypatch):
     monkeypatch.setattr(
         worktree_ops,
         "_sync",
-        AsyncMock(return_value={"ok": False, "error": "sync already running"}),
+        AsyncMock(return_value={"ok": False, "code": "sync_already_running", "error": "sync already running"}),
     )
     request = MagicMock()
     request.content_length = 0

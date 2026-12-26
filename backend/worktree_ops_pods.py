@@ -18,7 +18,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from . import fleet_state, live, pod_cli, pod_trust, pods_seam, repository, runtime
+from . import checkout_lock, fleet_state, live, pod_cli, pod_trust, pods_seam, repository, runtime
 from ._host import IS_WINDOWS, read_bytes_nofollow, sandboxed_argv_async, spawn_limited
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
@@ -150,7 +150,11 @@ _POD_START_REFUSAL = (
 
 
 async def _pod_up(
-    name: str, memory: str = "", cpu: str = "", env: dict[str, str] | None = None
+    name: str,
+    memory: str = "",
+    cpu: str = "",
+    env: dict[str, str] | None = None,
+    sign_in: str = "",
 ) -> dict:
     """Start the worktree's pod while holding the worktree's lock and reservation.
 
@@ -175,9 +179,12 @@ async def _pod_up(
     validates them against the host and records them in the pod's env file.
     *env* entries become ``--env=KEY=VALUE``, one argv element each so a value
     can never read as a flag; the CLI checks them against its allowlist.
+    *sign_in* is ``host``, ``api-key``, ``host-login`` or ``none``, passed as ``--sign-in`` (the CLI
+    records it for the pod); ``""`` leaves it out, so the saved ``pods.sign_in`` applies.
     """
     env_argv = [f"--env={key}={val}" for key, val in (env or {}).items()]
-    return await _pod_start(name, "up", [*_limit_argv(memory, cpu), *env_argv])
+    sign_in_argv = [f"--sign-in={sign_in}"] if sign_in else []
+    return await _pod_start(name, "up", [*_limit_argv(memory, cpu), *env_argv, *sign_in_argv])
 
 
 def _limit_argv(memory: str, cpu: str) -> list[str]:
@@ -190,19 +197,73 @@ def _limit_argv(memory: str, cpu: str) -> list[str]:
     return argv
 
 
+#: What a start answers for a pod that already runs from this worktree's checkout.
+ALREADY_RUNNING_NOTE = "already running: it was started outside this action, and is left as it is"
+#: What a stop answers for a pod that was not running when it was asked.
+ALREADY_STOPPED_NOTE = "already stopped: it was stopped outside this action"
+
+
+async def _already_running(name: str, path: str) -> dict | None:
+    """The answer for a pod *name* already up from *path*, read fresh; else None.
+
+    Pods belong to the computer, and another app or a terminal may have started this
+    one since the page last read it. ``pod up`` on a running pod restarts it, which
+    would cut whoever is using it, so a start reads the pod first and leaves a running
+    pod of this checkout as it is. A pod that cannot be read, or that runs from another
+    checkout, is the start's own checks' to refuse.
+    """
+    if not runtime._POD_AVAILABLE:
+        return None
+    try:
+        doc = await pod_cli.status(name)
+    except Exception:  # noqa: BLE001 - an unread pod is the start's own checks' to judge
+        return None
+    checkout = doc.get("checkout")
+    if (
+        doc.get("status") == "up"
+        and doc.get("pin") == pod_cli.PIN_PINNED
+        and isinstance(checkout, str)
+        and await asyncio.to_thread(_same_checkout_or_false, checkout, path)
+    ):
+        return {
+            "ok": True,
+            "code": "already_running",
+            "notice": ALREADY_RUNNING_NOTE,
+            "name": name,
+            "checkout": checkout,
+            "port": doc.get("port") if isinstance(doc.get("port"), int) else None,
+        }
+    return None
+
+
 async def _pod_start(name: str, verb: str, extra: list[str]) -> dict:
-    """Run ``pod up`` or ``pod restart`` under the worktree's lock and reservation."""
+    """Run ``pod up`` or ``pod restart`` under the worktree's lock and reservation.
+
+    ``up`` first reads the pod fresh (:func:`_already_running`): one that already runs
+    from this checkout is an ordinary answer, not a second start.
+    """
     target, ferr = await repository._find_worktree(name)
     if target is None:
         return {"ok": False, "error": ferr or f"unknown worktree: {name!r}"}
+    if verb == "up":
+        already = await _already_running(name, target["path"])
+        if already is not None:
+            return already
     worktree_lock = _wt_lock(name)
     if worktree_lock.locked():
         return {"ok": False, "error": _POD_START_REFUSAL}
     async with worktree_lock:
-        async with live.pod_start_reservation(target["path"]) as reserved:
-            if not reserved:
-                return {"ok": False, "error": _POD_START_REFUSAL}
-            return await _pod_up_locked(name, verb, extra)
+        # The worktree's lock holds in this process; the checkout's file lock holds
+        # against another process (another app, a second copy) on the same worktree.
+        async with checkout_lock.holding(
+            target["path"], checkout_lock.worktree_lock_name(target["path"]), what=f"pod {verb} {name}"
+        ) as busy:
+            if busy is not None:
+                return busy.refusal(f"a pod start or removal of {name}")
+            async with live.pod_start_reservation(target["path"]) as reserved:
+                if not reserved:
+                    return {"ok": False, "error": _POD_START_REFUSAL}
+                return await _pod_up_locked(name, verb, extra)
 
 
 async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = None) -> dict:
@@ -223,13 +284,22 @@ async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = 
     # `pod restart` never mints, so it takes no --no-token.
     if verb == "up":
         cmd += ["--checkout", checkout, "--no-token"]
-    rc, stdout, stderr = await runtime._run_cmd(
-        cmd,
-        cwd=repository._repo(),
-        env=_pod_env(),
-        timeout=180,
-        keep_session_services=pod_cli.keeps_session_services([verb, *(extra or [])]),
+    # On a host whose pods are detached processes (no systemd), the gateway runs the
+    # pod CLI outside the sandbox (``ctx.pods.cli``); ``restart`` names the checkout the
+    # pod must be pinned to. Elsewhere it is the sandboxed spawn, as before.
+    answer = await pod_cli.gateway_cli(
+        cmd[len(runtime._find_cli()) + 1 :], 180, checkout if verb == "restart" else None
     )
+    if answer is not None:
+        rc, stdout, stderr = answer
+    else:
+        rc, stdout, stderr = await runtime._run_cmd(
+            cmd,
+            cwd=repository._repo(),
+            env=_pod_env(),
+            timeout=180,
+            keep_session_services=pod_cli.keeps_session_services([verb, *(extra or [])]),
+        )
     if rc != 0:
         return {"ok": False, "error": runtime._redact(stderr or stdout)}
     try:
@@ -273,11 +343,15 @@ def _same_checkout_or_false(pinned: str, path: str) -> bool:
 
 async def _refuse_another_checkout(name: str, checkout: str, booted: object) -> dict:
     """Refuse a pod that did not boot *checkout*, stopping it only while its pin names it."""
+    # ``--json`` (``pod_cli.down``): the shape the gateway's ``ctx.pods.cli`` admits
+    # on a detached host, and a stop whose outcome is read rather than its exit alone.
     try:
-        await pod_cli.run(
-            ["down", name, "--expect-checkout", checkout], timeout=_POD_DOWN_TIMEOUT_SECS
+        report = await pod_cli.down(name, checkout, timeout=_POD_DOWN_TIMEOUT_SECS)
+        stopped = (
+            "it was stopped"
+            if report.outcome in (pod_cli.STOPPED, pod_cli.RECLAIMED)
+            else f"it was not stopped: {report.error or report.refused or report.outcome}"
         )
-        stopped = "it was stopped"
     except pod_cli.PodCliError as exc:
         stopped = f"it was not stopped: {exc}"
     return {
@@ -312,10 +386,21 @@ async def _pod_down(name: str) -> dict:
         guard = await _pod_checkout_guard(name)
         if guard:
             return {"ok": False, "error": guard}
-        try:
-            report = await pod_cli.down(name, target["path"], timeout=_POD_DOWN_TIMEOUT_SECS)
-        except pod_cli.PodCliError as exc:
-            return {"ok": False, "error": str(exc)}
+        # Read fresh: a pod stopped outside this action is an ordinary answer. The stop
+        # still runs, as it reclaims a home the pod left.
+        was_down = await _reads_down(name)
+        # Against another process starting or removing this worktree's pod: the
+        # checkout's file lock, as a start holds it. This process's own start or
+        # removal holding it is not "elsewhere"; the CLI's name lock orders those.
+        async with checkout_lock.holding(
+            target["path"], checkout_lock.worktree_lock_name(target["path"]), what=f"pod down {name}"
+        ) as busy:
+            if busy is not None and not busy.held_here():
+                return busy.refusal(f"a pod start, stop or removal of {name}")
+            try:
+                report = await pod_cli.down(name, target["path"], timeout=_POD_DOWN_TIMEOUT_SECS)
+            except pod_cli.PodCliError as exc:
+                return {"ok": False, "error": str(exc)}
         nothing_to_stop = (
             report.outcome == pod_cli.FAILED
             and report.refused == pod_cli.REFUSED_EXPECT_CHECKOUT
@@ -338,6 +423,10 @@ async def _pod_down(name: str) -> dict:
                 }
             if name in active:
                 return {"ok": False, "error": "pod still active after shutdown"}
+        # A stop the CLI reports as ``stopped`` stopped a running pod, whatever the read
+        # before it saw; only a stop that found nothing running is "already stopped".
+        if was_down and report.outcome != pod_cli.STOPPED:
+            return {"ok": True, "error": None, "code": "already_stopped", "notice": ALREADY_STOPPED_NOTE}
         return {"ok": True, "error": None}
 
     recorded, rerr = await repository._find_retained_worktree_path(name)
@@ -354,6 +443,16 @@ async def _pod_down(name: str) -> dict:
     if report.done:
         return {"ok": True, "error": None}
     return {"ok": False, "error": f"pod {name!r} was not reclaimed: {report.describe()}"}
+
+
+async def _reads_down(name: str) -> bool:
+    """Whether pod *name* is not running now; pods that cannot be listed are not down."""
+    if not runtime._POD_AVAILABLE:
+        return False
+    try:
+        return name not in (await pod_cli.listing()).pods
+    except Exception:  # noqa: BLE001 - an unread listing proves nothing
+        return False
 
 
 async def _pod_restart(name: str, memory: str = "", cpu: str = "") -> dict:
@@ -547,6 +646,25 @@ async def _pod_provision(name: str) -> dict:
 #: Output lines a provision status answer carries, newest last.
 _PROVISION_TAIL_LINES = 40
 
+#: The start of the line ``kirocrew pod provision`` refuses with while another
+#: provision of the same pod holds its lock (core's ``pod.cli._provision_lock``): another
+#: app, a terminal or a chat is building that worktree now.
+_PROVISION_ELSEWHERE_MARK = "another provision of "
+
+
+def provision_code(run: dict | None) -> str:
+    """``"provision_elsewhere"`` for a provision that found another one running; else ``""``.
+
+    Read from the run's own output, as the CLI prints it, so this app's record of its
+    own runs (``_PROVISION_INFLIGHT``) is never taken for the computer's.
+    """
+    if not isinstance(run, dict) or not str(run.get("label") or "").startswith("provision "):
+        return ""
+    if run.get("status") == "running" or run.get("exit_code") == 0:
+        return ""
+    out = run.get("output") or []
+    return "provision_elsewhere" if any(_PROVISION_ELSEWHERE_MARK in str(line) for line in out) else ""
+
 
 async def _pod_provision_status(name: str, run_id: str) -> dict | None:
     """The state of provision run *run_id* for *name*, or None when it is not that run.
@@ -564,6 +682,7 @@ async def _pod_provision_status(name: str, run_id: str) -> dict | None:
         return {
             "status": run.get("status"),
             "exit_code": run.get("exit_code"),
+            "code": provision_code(run),
             "output": [
                 runtime._redact(line)
                 for line in list(run.get("output") or [])[-_PROVISION_TAIL_LINES:]

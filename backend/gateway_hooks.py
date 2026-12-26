@@ -21,13 +21,17 @@ runs, so the gates read their seams from that context and from nothing a caller 
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-from . import _host
+from aiohttp import web
+
+from . import _host, checkout_resolution, repository, thread_pool
+from .app_name import API_PREFIX
 
 #: The namespace the gateway serves an app's hook routes under.
-_PREFIX = "/api/apps/dev-fleet"
+_PREFIX = API_PREFIX
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,10 @@ def _relative(path: str) -> str:
 def _adapt(handler: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
     async def _handler(request: Any, ctx: Any) -> Any:
         _host.bind(ctx)
+        repository.set_role("gateway")
+        refused = await _checkout_refusal(request)
+        if refused is not None:
+            return web.json_response(refused, status=409)
         return await handler(request)
 
     _handler.__name__ = getattr(handler, "__name__", "_handler")
@@ -90,17 +98,50 @@ def _adapt(handler: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[An
     return _handler
 
 
+async def _checkout_refusal(request: Any) -> dict[str, Any] | None:
+    """``checkout_mismatch`` when the page names another checkout than this gateway's.
+
+    Only a request that says which checkout it acts on (the page's, ``HEADER``) is
+    checked; an agent's tool call acts on the gateway's own resolution.
+    """
+    claimed = checkout_resolution.claimed(getattr(request, "headers", None))
+    if not claimed or getattr(request, "method", "GET") in ("GET", "HEAD"):
+        return None
+    try:
+        await repository.ensure_main_repo_discovered()
+    except Exception:  # noqa: BLE001 - the handler answers a checkout it cannot resolve
+        return None
+    return await asyncio.get_running_loop().run_in_executor(
+        thread_pool.blocking_executor(), checkout_resolution.mismatch, claimed
+    )
+
+
 def collect_routes() -> list[tuple[str, str, Callable[..., Awaitable[Any]]]]:
     """Every in-gateway route the built-in installed, as ``(method, path, handler)``.
 
-    The last is the one route the manifest's ``agentTools`` are served on
-    (``agent_tools.py``), which the built-in registers through its own route hook.
+    The page's host routes (``gateway_hosts_routes``) and source routes
+    (``gateway_source_routes``) are this app's own, added after the port. The last is
+    the one route the manifest's ``agentTools`` are served on (``agent_tools.py``),
+    which the built-in registers through its own route hook. The owner action routes
+    (``owner_kinds``) answer Kiro Crew's own owner action call and nothing else.
     """
-    from . import agent_pod_api, agent_tools, gateway_routes
+    from . import (
+        agent_pod_api,
+        agent_tools,
+        gateway_checkout_routes,
+        gateway_hosts_routes,
+        gateway_routes,
+        gateway_source_routes,
+        owner_kinds,
+    )
 
     recorder = _AppRecorder()
     agent_pod_api.register_routes(recorder)  # type: ignore[arg-type]
     gateway_routes.register_routes(recorder)  # type: ignore[arg-type]
+    gateway_hosts_routes.register_routes(recorder)  # type: ignore[arg-type]
+    gateway_checkout_routes.register_routes(recorder)  # type: ignore[arg-type]
+    gateway_source_routes.register_routes(recorder)  # type: ignore[arg-type]
+    owner_kinds.register_routes(recorder)  # type: ignore[arg-type]
     recorder.router.add_post(_PREFIX + agent_tools.TOOL_ROUTE, agent_tools.handle_agent_tool)
     return list(recorder.router.added)
 
@@ -127,11 +168,18 @@ async def on_startup(ctx: Any) -> None:
     It first builds the gateway process's own thread pool for the app's blocking calls
     (``thread_pool``), which :func:`on_shutdown` shuts down.
     """
-    from . import pod_trust, thread_pool
+    from . import pod_trust
 
     _host.bind(ctx)
+    repository.set_role("gateway")
     thread_pool.start_blocking_executor()
     await pod_trust.ensure_baseline()
+    # Resolve and publish the checkout now, so the backend finds the gateway's answer
+    # before its first request (``checkout_resolution``). Never raises.
+    try:
+        await repository.ensure_main_repo_discovered()
+    except Exception:  # noqa: BLE001 - an unresolved checkout is answered per request
+        pass
 
 
 async def on_shutdown(ctx: Any) -> None:

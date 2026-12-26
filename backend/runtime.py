@@ -17,9 +17,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import npm_preflight, sync_runner
+from . import _vendored, npm_preflight, sync_runner
+from .app_name import APP_NAME
 from ._host import (
-    APP_NAME,
     INSTALL_SANDBOX_MODE,
     IS_POSIX,
     IS_WINDOWS,
@@ -128,9 +128,16 @@ _RUN_DEADLINE_S = 1800
 #
 # On Windows the check is the pod CLI's own: ``schtasks.exe`` found in the fixed system
 # folders, never through PATH (the backend SDK's ``trusted_system_bin``).
+#
+# A Linux host with no systemd (a container, for example) runs pods as detached
+# processes, with no service manager (Kiro Crew's ``pod.detached``); there the gateway
+# runs the pod CLI outside the sandbox (``ctx.pods.cli``), so such a host CAN run pods,
+# with no memory, CPU or task limit (``pod_cli.host_backend``).
 _POD_AVAILABLE = False
 _POD_ERROR = ""
 if sys.platform == "linux" and shutil.which("systemctl"):
+    _POD_AVAILABLE = True
+elif sys.platform == "linux" and _vendored.detached_pods_selected():
     _POD_AVAILABLE = True
 elif sys.platform == "darwin" and shutil.which("launchctl"):
     _POD_AVAILABLE = True
@@ -139,7 +146,10 @@ elif sys.platform == "win32" and trusted_system_bin("schtasks"):
 elif sys.platform == "darwin":
     _POD_ERROR = "Pods are launchd user agents on macOS, but no `launchctl` was found on PATH."
 elif sys.platform == "linux":
-    _POD_ERROR = "Pods require `systemctl --user`, but no `systemctl` was found on PATH."
+    _POD_ERROR = (
+        "Pods require `systemctl --user`, but no `systemctl` was found on PATH, and this "
+        "host was booted with systemd, so pods do not run as detached processes either."
+    )
 elif sys.platform == "win32":
     _POD_ERROR = (
         "Pods are per-user Task Scheduler tasks on Windows, but no trusted "
@@ -1309,7 +1319,7 @@ async def _start_run(
             # task here keeps the worker from running to completion after the
             # gateway exits and mutating shared checkout state.
             task.cancel()
-            raise RuntimeError("dev-fleet shutdown in progress: run refused")
+            raise RuntimeError(f"{APP_NAME} shutdown in progress: run refused")
         _ACTIVE_RUNS[rid] = (task, None)
     task.add_done_callback(lambda _t: _ACTIVE_RUNS.pop(rid, None))
     return rid
@@ -1504,9 +1514,10 @@ def _audit():
     """This app's writer to the gateway's security event log (the backend SDK's ``audit_log``).
 
     ``record(operation, outcome, *, resources="", error="")`` appends one row attributed
-    ``app:dev-fleet``, with the operation prefixed ``dev-fleet.``, and never raises. The
-    name is passed rather than read from ``KIROCREW_APP_NAME`` because the hook routes and
-    agent tools also write rows, from inside the gateway, where that variable is unset.
+    ``app:<name>``, with the operation prefixed ``<name>.``, and never raises. The name is
+    ``app_name.APP_NAME``, passed rather than left to the SDK because the hook routes and
+    agent tools also write rows from inside the gateway, where ``KIROCREW_APP_NAME`` is
+    unset and the manifest's name is the fallback.
     """
     return audit_log(APP_NAME)
 

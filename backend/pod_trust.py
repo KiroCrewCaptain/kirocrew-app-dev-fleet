@@ -47,6 +47,7 @@ import threading
 from typing import Any
 
 from . import repository
+from .app_name import APP_NAME, logger_name
 from ._host import (
     HostUnavailable,
     SealedRecordUnreadable,
@@ -59,9 +60,7 @@ from ._host import (
 from ._vendored import GRANTS_LEAF
 from .thread_pool import blocking_executor
 
-logger = logging.getLogger("kirocrew.app.dev-fleet.pod-trust")
-
-APP_NAME = "dev-fleet"
+logger = logging.getLogger(logger_name("pod-trust"))
 #: The file the record was before the sealed record held it, in the same folder.
 _LEGACY_STORE_NAME = f"{APP_NAME}.pod-trust.json"
 #: One writer process (the gateway), several threads; each write is a check-then-write.
@@ -181,8 +180,8 @@ def _refusal_sync(main_repo: str, inferred: bool, name: str) -> str | None:
         return None
     return (
         f"Can't start {name!r}: Dev Fleet found the checkout {main_repo} by discovery "
-        "and it is not one you registered. Set dev_fleet.repo_path in config.json to "
-        "it, then start the pod again."
+        "and it is not one you registered. Choose it on the Dev Fleet page (Change, "
+        "beside the path), then start the pod again."
     )
 
 
@@ -224,4 +223,4 @@ async def ensure_baseline() -> None:
     try:
         await asyncio.get_running_loop().run_in_executor(blocking_executor(), mark_fresh_baseline)
     except Exception:  # noqa: BLE001 - the start check reads a missing record as nothing registered
-        logger.warning("dev-fleet: pod trust baseline not written", exc_info=True)
+        logger.warning("%s: pod trust baseline not written", APP_NAME, exc_info=True)

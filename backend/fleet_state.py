@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import git_facts, live, pod_cli, repository, runtime
+from . import cli_text, git_facts, live, pod_cli, repository, runtime
+from .app_name import APP_NAME
 from ._host import (
     checkout_has_dist,
     checkout_has_venv,
@@ -84,8 +85,18 @@ async def _repo_owner_name() -> str | None:
     # ``?access_token=...`` keeps ``.git`` from stripping AND rides into the
     # ``owner/repo`` this hands to ``gh --repo`` in child argv.
     url = runtime.remote_url_locator(stdout)
-    m = re.search(r"[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
+    m = _GITHUB_REMOTE.fullmatch(url)
     return m.group(1) if m else None
+
+
+#: A remote on github.com, as ``git remote get-url`` prints it (scp form, ``https://``,
+#: ``ssh://``), capturing ``owner/repo``. Pull requests are read with ``gh`` only for
+#: such a remote: on any other host there are none to read, and a guessed ``owner/repo``
+#: handed to ``gh --repo`` fails on every refresh.
+_GITHUB_REMOTE = re.compile(
+    r"(?:(?:https?|ssh|git)://)?(?:[^@/\s]+@)?github\.com(?::\d+)?[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?",
+    re.IGNORECASE,
+)
 
 
 async def _get_owner_repo() -> str | None:
@@ -664,6 +675,9 @@ _FLEET_INFLIGHT_BEGUN = False
 # reaped by the first build that started after them.
 _FLEET_EPOCH = 0
 _FLEET_TOMBSTONES: dict[str, int] = {}
+# Bumped when the main checkout changes (``forget_checkout_caches``): a build that began
+# for the old checkout stores nothing.
+_CHECKOUT_GEN = 0
 
 
 def _drop_worktrees(data: dict, names: set[str]) -> dict:
@@ -685,7 +699,11 @@ async def _fleet_build() -> dict:
     global _FLEET_TOMBSTONES, _FLEET_INFLIGHT_BEGUN
     _FLEET_INFLIGHT_BEGUN = True
     started = _FLEET_EPOCH
+    gen = _CHECKOUT_GEN
     data = await _build_fleet()
+    if gen != _CHECKOUT_GEN:
+        # Built for the checkout the owner just left: answer it, keep none of it.
+        return data
     # Removals that landed DURING this build are invisible to it — the git state
     # it read predates them. Re-apply them so a slow build cannot put back a row
     # an eviction already removed.
@@ -732,6 +750,27 @@ async def _fleet_refresh(*, after_action: bool = False) -> dict:
     return await asyncio.shield(task)
 
 
+def forget_checkout_caches() -> None:
+    """Drop everything this process cached about the main checkout's worktrees.
+
+    For a change of checkout (``checkout_resolution.reresolve``): the fleet, PR, context,
+    pod size and disk caches all describe the old checkout. A build already in flight for
+    it finishes for its own caller and stores nothing (``_CHECKOUT_GEN``).
+    """
+    global _CHECKOUT_GEN, _FLEET_INFLIGHT, _OWNER_REPO, _OWNER_REPO_RETRY_AT
+    _CHECKOUT_GEN += 1
+    # The pull requests' owner/repo is the old checkout's remote too.
+    _OWNER_REPO = None
+    _OWNER_REPO_RETRY_AT = 0.0
+    _FLEET_INFLIGHT = None
+    _FLEET_CACHE["data"] = None
+    _FLEET_CACHE["ts"] = 0.0
+    for cache in (_PR_CACHE, _CTX_CACHE, _CTX_LOG_CACHE, _POD_HOME_SIZE_CACHE, _POD_CPU_SAMPLES, _FLEET_TOMBSTONES):
+        cache.clear()
+    _DISK.clear()
+    _DISK.update({"status": "idle", "total_mb": None, "per": {}})
+
+
 def _fleet_forget(name: str) -> None:
     """Evict one worktree from the cached snapshot and mark it for rebuild.
 
@@ -756,7 +795,7 @@ def _log_fleet_rebuild_failure(task: asyncio.Task) -> None:
         return
     exc = task.exception()
     if exc is not None:
-        runtime.logger.warning("dev-fleet: background fleet rebuild failed: %s", exc)
+        runtime.logger.warning("%s: background fleet rebuild failed: %s", APP_NAME, exc)
 
 
 async def _fleet_cached() -> dict:
@@ -928,6 +967,23 @@ def _usage_count(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return value
+
+
+#: The ``sign_in_problem`` codes ``pod ls --json`` names; any other value is dropped.
+_SIGN_IN_PROBLEMS = frozenset({"locked", "not_allowed", "no_lend_grant", "no_host_gateway", "host_not_signed_in"})
+
+
+#: The ``sign_in`` modes ``pod ls --json`` names (``none``: started signed out on purpose).
+_SIGN_IN_MODES = frozenset({"host", "api_key", "host_login", "none"})
+
+
+def _sign_in_mode(value: object) -> str | None:
+    """How a running pod's last boot signed in, or None when the CLI does not say."""
+    return value if isinstance(value, str) and value in _SIGN_IN_MODES else None
+
+
+def _sign_in_problem(value: object) -> str | None:
+    return value if isinstance(value, str) and value in _SIGN_IN_PROBLEMS else None
 
 
 def _pod_resources(units: dict[str, str], rows: dict[str, dict]) -> dict[str, dict]:
@@ -1277,12 +1333,30 @@ async def _build_fleet() -> dict:
     # worktree and on Windows one scheduled task each. None where pods cannot run,
     # or when the CLI could not answer.
     pods: pod_cli.PodListing | None = None
+    # Why the running pods could not be read, so the page says so instead of reading
+    # an unanswered listing as "no pod running" (a relay the owner has not approved
+    # yet answers 403 with the remedy).
+    pods_unreadable: str | None = None
     if runtime._POD_AVAILABLE:
         try:
             pods = await pod_cli.listing(orphans=True, usage=True)
-        except Exception:  # noqa: BLE001
-            pass
+        except pod_cli.PodCliError as exc:
+            pods_unreadable = (
+                runtime._redact(cli_text.relayed(str(exc), "the pod CLI gave no answer"))
+            )
+        except Exception as exc:  # noqa: BLE001
+            pods_unreadable = f"the pod list could not be read ({type(exc).__name__})"
     active_pods = pods.pods if pods is not None else {}
+    # On a detached host a crashed pod is no running row: its home is left, and
+    # ``pod status`` says its process died (asked once per crash, ``pod_cli.died``).
+    died: set[str] = set()
+    if pods is not None:
+        try:
+            died = await pod_cli.died(
+                pods, {Path(w.get("path", "")).name for w in worktrees if not w.get("is_main")}
+            )
+        except Exception:  # noqa: BLE001 - a crash that cannot be read is not shown
+            died = set()
     legacy_prefixes = tuple(
         f"{r.split('/')[-1].lower()}-wt-" for r in (repository._FALLBACK_REPOS or [])
     )
@@ -1401,6 +1475,16 @@ async def _build_fleet() -> dict:
                 # stays None for stopped pods, the main row, and off Linux — the
                 # UI hides the readout entirely when it is absent.
                 "pod_resources": None,
+                # ``died``: on a detached host, the pod's process went away without a
+                # stop (a crash, a kill, a container restart); Start pod starts it again.
+                "pod_process": "died" if not running and not is_main and name in died else None,
+                # Why a running pod booted signed out (``pod ls --json``'s
+                # ``sign_in_problem``, newer Kiro Crew): one of the CLI's codes, or None.
+                "pod_sign_in_problem": (
+                    _sign_in_problem(active_pods[name].get("sign_in_problem")) if running else None
+                ),
+                # How that boot signed in (``pod ls --json``'s ``sign_in``), or None.
+                "pod_sign_in": _sign_in_mode(active_pods[name].get("sign_in")) if running else None,
             }
         )
     seen = {wt.get("path", "") for wt in worktrees}
@@ -1427,8 +1511,8 @@ async def _build_fleet() -> dict:
         running_names = [nm for nm in live_row_names if nm not in collided]
         if collided:
             runtime.logger.warning(
-                "dev-fleet: withholding pod resources for %d ambiguous worktree "
-                "basename(s) -- a shared basename cannot be attributed to one pod",
+                "%s: withholding pod resources for %d ambiguous worktree "
+                "basename(s) -- a shared basename cannot be attributed to one pod", APP_NAME,
                 len(collided),
             )
         # The unit and home of each pod are the listing's own names for them.
@@ -1513,6 +1597,9 @@ async def _build_fleet() -> dict:
         "main_repo": runtime._redact(repository._repo()),
         "main_repo_inferred": repository.MAIN_REPO_INFERRED,
         "base_branch": repository.BASE_BRANCH,
+        # Whether pull requests can be read at all: the checkout's remote is on GitHub.
+        # False hides the page's PR slot rather than showing an empty one per row.
+        "prs": bool(await _get_owner_repo()),
         "build_pending": _build_pending(),
         # The service facts come from the same pointer read as the rows: whether a
         # restart from here runs by itself is Kiro Crew's own restart check. Unknown
@@ -1556,6 +1643,12 @@ async def _build_fleet() -> dict:
         "pods_available": runtime._POD_AVAILABLE,
         "fleet_totals": fleet_totals,
         "pods_unavailable_reason": runtime._POD_ERROR or None,
+        # Pods can run here but this refresh could not list them: the reason, else None.
+        "pods_unreadable": pods_unreadable,
+        # On a host whose pods are detached processes (no systemd), the page says once
+        # that no memory, CPU or task limit is enforced and no crashed pod restarts.
+        # From the gateway's answer to a relayed call; ``None`` until one came back.
+        "pod_backend": pod_cli.host_backend(),
     }
 
 
@@ -1829,6 +1922,7 @@ __all__ = (
     "_fleet_build",
     "_fleet_cached",
     "_fleet_forget",
+    "forget_checkout_caches",
     "_fleet_rebuild_task",
     "_fleet_refresh",
     "_get_owner_repo",

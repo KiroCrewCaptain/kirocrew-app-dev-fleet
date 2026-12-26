@@ -410,21 +410,17 @@ def test_manifest_declares_every_platform_the_app_runs_on():
     manifest = json.loads((Path(mod.__file__).resolve().parents[1] / "app.json").read_text(encoding="utf-8"))
     assert manifest["platform"]["os"] == ["macos", "linux", "windows"]
 
-    # The pod requirement is carried in the UI copy, not the manifest gate. It
-    # must track reality: pods run on Linux (systemd --user) AND macOS
-    # (launchd) — with no enforced resource ceiling on macOS — and Make Live
-    # stages its pointer on every platform, restarting automatically only under
-    # a systemd --user unit or a macOS LaunchAgent (``live._service_manager``).
-    # This test guards the manifest against lying in either direction.
-    assert any(
-        "launchd" in h and "Linux" in h for h in manifest["highlights"]
-    ), "the highlight must state pods' per-platform reality (Linux systemd + macOS launchd)"
-    assert any(
-        "Make Live stages its pointer on every platform" in h
-        and "systemd --user" in h
-        and "LaunchAgent" in h
-        for h in manifest["highlights"]
-    ), "the manifest copy must state Make Live's per-platform restart reality"
+    # The pod requirement is carried in the README, not the manifest gate (the store
+    # copy stays short). It must track reality: pods run on Linux (systemd --user)
+    # AND macOS (launchd), with no enforced resource ceiling on macOS, and Make Live
+    # stages its pointer on every platform, restarting automatically only under a
+    # systemd --user unit or a macOS LaunchAgent (``live._service_manager``).
+    readme = (Path(mod.__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    flat = " ".join(readme.split())
+    assert "systemd user services on Linux, launchd on macOS" in flat
+    assert "On macOS a pod has no enforced memory or CPU ceiling." in flat
+    assert "Make Live stages its pointer on every platform" in flat
+    assert "systemd --user unit or a macOS LaunchAgent" in flat
 
 
 def test_declared_platforms_all_resolve_to_a_real_sys_platform():

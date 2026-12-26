@@ -48,9 +48,9 @@ def test_the_copy_is_core_function_as_written():
 
 def test_a_quoted_path_takes_windows_quoting_on_windows(monkeypatch) -> None:
     monkeypatch.setattr(shell_quoting.platform_compat, "IS_WINDOWS", True)
-    assert shell_quoted("C:\\Program Files\\kiro-cli.exe") == '"C:\\Program Files\\kiro-cli.exe"'
-    assert shell_quoted("C:\\tools\\kiro-cli.exe") == "C:\\tools\\kiro-cli.exe"
-    assert shell_quoted("C:\\a(1)\\repo") == "C:\\a(1)\\repo"
+    assert shell_quoted("C:\\Program Files\\Kiro Crew\\kirocrew.exe") == '"C:\\Program Files\\Kiro Crew\\kirocrew.exe"'
+    assert shell_quoted("C:\\tools\\kirocrew.exe") == "C:\\tools\\kirocrew.exe"
+    assert shell_quoted("C:\\a(1)\\repo") == '"C:\\a(1)\\repo"'
 
 
 @pytest.mark.parametrize(

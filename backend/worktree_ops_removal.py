@@ -13,7 +13,8 @@ import asyncio
 import os
 from typing import Callable
 
-from . import fleet_state, live, pod_cli, repository, runtime
+from . import checkout_lock, fleet_state, live, pod_cli, repository, runtime
+from .app_name import APP_NAME
 from .worktree_ops_pods import _POD_DOWN_TIMEOUT_SECS, _wt_lock
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
@@ -64,9 +65,20 @@ async def _worktree_remove(
             ),
         }
     async with worktree_lock:
-        return await _worktree_remove_locked(
-            name, force, progress, _caller, discard_untracked_paths
-        )
+        # Against another process on the same worktree: the checkout's file lock.
+        target, _err = await repository._find_worktree(name)
+        if target is None:
+            return await _worktree_remove_locked(
+                name, force, progress, _caller, discard_untracked_paths
+            )
+        async with checkout_lock.holding(
+            target["path"], checkout_lock.worktree_lock_name(target["path"]), what=f"remove {name}"
+        ) as busy:
+            if busy is not None:
+                return busy.refusal(f"a pod start or removal of {name}")
+            return await _worktree_remove_locked(
+                name, force, progress, _caller, discard_untracked_paths
+            )
 
 
 async def _worktree_remove_locked(
@@ -103,7 +115,8 @@ async def _worktree_remove_locked(
     """
     target, err = await repository._find_worktree(name)
     if target is None:
-        return {"ok": False, "error": err}
+        gone = await _already_gone(name, err)
+        return gone if gone is not None else {"ok": False, "error": err}
     # _find_worktree ran discovery, so the checkout is resolved from here on;
     # the accessor keeps the removal git calls off the bare global.
     repo = repository._repo()
@@ -625,9 +638,9 @@ async def _worktree_remove_locked(
                 # live gateway is the one outcome teardown must never risk — but an
                 # operator who is told the path can reclaim it with `pod down`.
                 runtime.logger.warning(
-                    "dev-fleet worktree_remove: pod backend absent, so %r's pod state "
+                    "%s worktree_remove: pod backend absent, so %r's pod state "
                     "cannot be verified and %s is left in place; reclaim it with "
-                    "`kirocrew pod down %s` once the backend is back",
+                    "`kirocrew pod down %s` once the backend is back", APP_NAME,
                     name,
                     pod.get("home") or "its isolated HOME under the pod root",
                     name,
@@ -693,6 +706,9 @@ async def _worktree_remove_locked(
                             "ok": False,
                             "error": f"cannot re-verify pod state before removal: {runtime._redact(str(exc))}",
                         }
+                    elsewhere = await _pods_elsewhere(name, path, active3)
+                    if elsewhere is not None:
+                        return elsewhere
             # Execute the approved untracked-only discard. Once it runs, work the
             # user approved for deletion is gone even if the removal itself is later
             # refused — so when a discard is pending THIS is the point of no return,
@@ -964,6 +980,59 @@ async def _worktree_remove_locked(
 _NOT_THIS_CHECKOUTS_PINS = frozenset({pod_cli.PIN_ABSENT, pod_cli.PIN_UNSET, pod_cli.PIN_PINNED})
 
 
+#: What a removal answers for a worktree git no longer has at all.
+ALREADY_GONE_NOTE = "already gone: it was removed outside this action"
+
+
+async def _already_gone(name: str, err: str | None) -> dict | None:
+    """The answer for a worktree removed outside this action, read fresh; else None.
+
+    Worktrees belong to the computer: another app or a terminal may remove one after
+    the page last read it. Only a name git has no record of at all, not even one whose
+    files are gone, reads as already gone; the cached row is dropped with it.
+    """
+    if err != f"worktree not found: {name}":
+        return None
+    try:
+        recorded, _rerr = await repository._find_retained_worktree_path(name)
+    except Exception:  # noqa: BLE001 - a listing that failed proves nothing
+        return None
+    if recorded is not None:
+        return None
+    fleet_state._fleet_forget(name)
+    return {"ok": True, "code": "already_gone", "notice": ALREADY_GONE_NOTE, "error": None}
+
+
+#: The code a removal answers when a pod under another name runs from the checkout.
+POD_ELSEWHERE = "pod_elsewhere"
+
+
+async def _pods_elsewhere(name: str, path: str, names: object = None) -> dict | None:
+    """The refusal when a running pod other than *name*'s runs from *path*; else None.
+
+    Read fresh from the pod CLI (:func:`pod_cli.pods_running_from`). A listing or a
+    status that gave no answer refuses too: the checkout may be in use.
+    """
+    if not runtime._POD_AVAILABLE:
+        return None
+    try:
+        others = await pod_cli.pods_running_from(
+            path, besides=name, names=names if isinstance(names, dict) else None
+        )
+    except Exception as exc:  # noqa: BLE001 - an unread pod may run from the checkout
+        return {"ok": False, "error": f"cannot verify which pods run from it: {runtime._redact(str(exc))}"}
+    if not others:
+        return None
+    return {
+        "ok": False,
+        "code": POD_ELSEWHERE,
+        "error": (
+            f"refusing: pod {others[0]!r} runs from this worktree and was not started for it "
+            "-- stop it first"
+        ),
+    }
+
+
 def _refusal(error: str) -> dict:
     return {"ok": False, "error": error}
 
@@ -1002,6 +1071,13 @@ async def _stop_or_reclaim_pod(name: str, path: str, home: object) -> dict:
     refusal. A listing or a ``pod down`` that gave no answer raises.
     """
     pods = await pod_cli.listing(orphans=True)
+    # A pod under another name may run from this checkout: pods belong to the computer,
+    # and another app or a terminal starts them from any checkout. A removal stops only
+    # the worktree's own pod (named after it), so another one refuses the removal, before
+    # anything is stopped, and a prune refuses this row and goes on.
+    elsewhere = await _pods_elsewhere(name, path, pods.pods)
+    if elsewhere is not None:
+        return elsewhere
     if name in pods.pods:
         report = await pod_cli.down(name, path, timeout=_POD_DOWN_TIMEOUT_SECS)
         if not report.done:
@@ -1039,8 +1115,8 @@ async def _stop_or_reclaim_pod(name: str, path: str, home: object) -> dict:
         # Not ours to delete, which is a reason to leave it -- never a reason to refuse
         # this checkout's own removal: the listing already saw nothing using it.
         runtime.logger.warning(
-            "dev-fleet worktree_remove: left a pod HOME named %r in place (%s); "
-            "continuing the removal",
+            "%s worktree_remove: left a pod HOME named %r in place (%s); "
+            "continuing the removal", APP_NAME,
             name,
             report.describe(),
         )
@@ -1063,9 +1139,9 @@ async def _reclaim_unlisted(name: str, path: str, home: object) -> dict:
     checkout it serves.
     """
     runtime.logger.warning(
-        "dev-fleet worktree_remove: could not look for %r's pod HOME among the pod homes "
+        "%s worktree_remove: could not look for %r's pod HOME among the pod homes "
         "left behind; list them with `kirocrew pod ls --orphans`, sweep them with "
-        "`kirocrew pod prune`",
+        "`kirocrew pod prune`", APP_NAME,
         name,
     )
     loop = asyncio.get_running_loop()

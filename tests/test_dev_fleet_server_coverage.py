@@ -726,7 +726,8 @@ async def test_a_start_that_names_another_checkout_is_stopped_and_refused(
     monkeypatch.setattr(
         repository, "_find_worktree", AsyncMock(return_value=({"path": "/w"}, None))
     )
-    run = AsyncMock(return_value=(0, stdout, ""))
+    stopped = json.dumps({"outcome": "stopped", "pin": "pinned"})
+    run = AsyncMock(side_effect=[(0, stdout, ""), (0, stopped, "")])
     monkeypatch.setattr(runtime, "_run_cmd", run)
 
     res = await (worktree_ops._pod_up if verb == "up" else worktree_ops._pod_restart)("feat")
@@ -737,7 +738,8 @@ async def test_a_start_that_names_another_checkout_is_stopped_and_refused(
     start, down = (call.args[0] for call in run.await_args_list)
     assert start[start.index(verb) :][:3] == [verb, "feat", "--json"]
     assert ("--checkout" in start) is (verb == "up")
-    assert down[-4:] == ["down", "feat", "--expect-checkout", _W]
+    # ``--json``: the stop's outcome is read, and it is the shape ``ctx.pods.cli`` admits.
+    assert down[-5:] == ["down", "feat", "--json", "--expect-checkout", _W]
 
 
 @pytest.mark.asyncio

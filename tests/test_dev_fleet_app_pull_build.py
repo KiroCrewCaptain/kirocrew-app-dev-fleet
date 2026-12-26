@@ -21,7 +21,7 @@ from dev_fleet_app_helpers import _LAST_CLEANUP_PATHS, _SYNC_REPO, _run_sync, _s
 from dev_fleet_app_helpers import _STAGED_SYNC_PREFIXES
 
 import backend.server as mod
-from backend import npm_preflight
+from backend import app_name, npm_preflight
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
 from backend import worktree_ops as worktree_ops_mod
@@ -667,7 +667,7 @@ async def test_a_full_tmpdir_refuses_the_sync_instead_of_raising(monkeypatch, tm
     assert "preflight" in result["error"].lower(), result
     assert "No space left on device" in result["error"], result
     assert cmd is None, "the sync started a run despite failing to stage"
-    leaked = list(tmp_path.glob("kirocrew-npm-preflight-*"))
+    leaked = list(tmp_path.glob(app_name.owned("npm-preflight-") + "*"))
     assert not leaked, f"the refusal left {leaked} behind; every failed sync would leak one"
 
 
@@ -742,7 +742,7 @@ async def test_a_step_that_cannot_be_scanned_or_prepared_removes_what_was_staged
 
     assert result == {"ok": False, "error": wording}
     assert cmd is None, "the sync started a run despite the refusal"
-    assert staged_at_refusal == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
+    assert staged_at_refusal == [app_name.owned("dep-sync"), app_name.owned("npm-preflight")]
     assert _staged_in(tmp_path) == [], "the refusal left the staged snapshots behind"
 
 
@@ -795,7 +795,7 @@ async def test_an_early_refusal_removes_what_was_staged(monkeypatch, tmp_path, r
 
     assert result.get("ok") is False and result["error"].startswith(expected), result
     assert cmd is None, "the sync started a run despite the refusal"
-    assert staged_before == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
+    assert staged_before == [app_name.owned("dep-sync"), app_name.owned("npm-preflight")]
     assert _staged_in(tmp_path) == [], "the refusal left the staged snapshots behind"
     assert not [p for p in spawn_temporaries if p.exists()], "a step's spawn temporary leaked"
 
@@ -823,7 +823,7 @@ async def test_a_build_path_the_sdk_refuses_removes_what_was_staged(monkeypatch,
     assert result.get("ok") is False, result
     assert result["error"].startswith("refusing to sync: npm "), result
     assert cmd is None, "the sync started a run despite the refusal"
-    assert staged_at_refusal == ["kirocrew-dep-sync", "kirocrew-npm-preflight"]
+    assert staged_at_refusal == [app_name.owned("dep-sync"), app_name.owned("npm-preflight")]
     assert _staged_in(tmp_path) == [], "the refusal left the staged snapshots behind"
 
 

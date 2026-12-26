@@ -16,7 +16,9 @@ exit, so it is read whole (:class:`DownReport`).
 :func:`status` runs ``pod status``, and only a user action may call it. On Windows
 every ``pod status --json`` process creates and deletes one scheduled task, because its
 backend probe is remembered per process only, so a refresh that asked it once per
-worktree would create a task per worktree on every poll.
+worktree would create a task per worktree on every poll. The one exception is
+:func:`died`, on a detached host only (Linux, never Windows): one ``pod status`` per pod
+home that a crash left behind, once per crash, not per poll.
 """
 
 from __future__ import annotations
@@ -24,11 +26,12 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from . import _vendored, repository, runtime
+from . import _host, _vendored, cli_text, pods_seam, repository, runtime
+from .app_name import APP_NAME
 
 #: How long one listing may run: a health probe per running pod, and the CLI's start.
 _LIST_TIMEOUT_SECS = 30
@@ -123,8 +126,25 @@ class PodListing:
 
 
 def pod_env() -> dict:
-    """Environment for pod CLI subprocesses (allowlisted base + pod repo)."""
-    return {**runtime._build_env(), "KIROCREW_POD_REPO": repository._repo()}
+    """Environment for pod CLI subprocesses: the allowlisted base, the pod repo, and the
+    host facts the pod CLI reads.
+
+    ``KIROCREW_HOME`` is the data home the gateway runs on (``_host.data_home``:
+    ``ctx.data_home`` in the gateway, the ``KIROCREW_HOME`` the gateway's spawn gives the
+    backend). ``pod up`` records it as the pod's ``HOST_HOME`` and reads the pod sign-in
+    setting and key from it, so a child that fell back to ``~/.kiro/crew`` on a gateway
+    with another data home boots a pod that is not signed in. The owner's own pod
+    settings (:data:`_vendored.POD_CLI_HOST_ENV`, ``KIROCREW_POD_BACKEND`` among them)
+    pass as this process has them, so the child places and runs pods where the owner's
+    own ``kirocrew pod`` would. Resolving the data home can raise; so can ``_repo()``.
+    """
+    env = runtime._build_env()
+    env.update(
+        {k: v for k in _vendored.POD_CLI_HOST_ENV if (v := os.environ.get(k))}
+    )
+    env["KIROCREW_POD_REPO"] = repository._repo()
+    env["KIROCREW_HOME"] = str(_host.data_home())
+    return env
 
 
 def is_pod_name(name: str) -> bool:
@@ -219,8 +239,170 @@ def keeps_session_services(args: list[str]) -> bool:
     return bool(args) and args[0] in _UNIT_VERBS and "--provision" not in args
 
 
+#: What the pod CLI's detached backend does not enforce, as ``pod status --json`` names it.
+DETACHED = "detached"
+
+#: The backend fact the gateway last answered a relayed call with (the spawned backend
+#: binds no context, so it learns it from the relay): ``{"backend", "not_enforced"}`` on
+#: a detached host, ``{}`` on a host with a service manager, ``None`` while unknown.
+_relayed_backend: dict[str, Any] | None = None
+
+
+def gateway_backend() -> dict[str, Any] | None:
+    """This host's pod backend fact, read from ``ctx.pods`` in the gateway.
+
+    ``{"backend": "detached", "not_enforced": [...]}`` where the gateway runs the pod
+    CLI outside the sandbox (``ctx.pods.cli_required()``), ``{}`` where it does not,
+    ``None`` with no such seam (no context bound, or a Kiro Crew without it).
+    """
+    seam = _host.pods_cli()
+    if seam is None:
+        return None
+    try:
+        required = seam.cli_required() is True
+    except Exception:  # noqa: BLE001 - an unanswered probe is no detached host
+        return None
+    if not required:
+        return {}
+    return {"backend": DETACHED, "not_enforced": list(_vendored.DETACHED_NOT_ENFORCED)}
+
+
+def note_relayed_backend(fact: object) -> None:
+    """Keep the backend fact a relay answer carried (the spawned backend's side)."""
+    global _relayed_backend
+    if isinstance(fact, dict) and (
+        fact == {} or (fact.get("backend") == DETACHED and isinstance(fact.get("not_enforced"), list))
+    ):
+        _relayed_backend = {k: fact[k] for k in ("backend", "not_enforced") if k in fact}
+
+
+def host_backend() -> dict[str, Any] | None:
+    """The pod backend fact for this host, in whichever process asks.
+
+    In the gateway, :func:`gateway_backend`; in the spawned backend, the last fact a
+    relayed call brought back (``None`` until one did).
+    """
+    fact = gateway_backend()
+    return fact if fact is not None else _relayed_backend
+
+
+def is_detached(listing: "PodListing | None" = None) -> bool:
+    """Whether this host's pods are detached processes: the host fact, or a listed row."""
+    fact = host_backend()
+    if fact and fact.get("backend") == DETACHED:
+        return True
+    rows = listing.pods.values() if listing is not None else ()
+    return any(isinstance(r, dict) and r.get("backend") == DETACHED for r in rows)
+
+
+#: ``process`` of ``pod status --json`` on a detached host: the pod's record is left
+#: and its process is gone (a crash, a kill, a container restart).
+PROCESS_DIED = "died"
+
+#: The most ``pod status`` calls one refresh makes for pod homes a crash left behind.
+_MAX_DIED_READS = 3
+
+#: What ``pod status`` said of each pod home left behind, by pod name, with the home it
+#: said it of: read once per home, dropped when the name runs again or its home goes.
+_died_seen: dict[str, tuple[str, str]] = {}
+
+
+async def died(listing: "PodListing", names: set[str]) -> set[str]:
+    """The names in *names* whose pod crashed, on a detached host.
+
+    A detached pod that crashed is no ``pod ls`` row (its leader is gone) and its home
+    stays, so it is an ``--orphans`` entry; a pod stopped by ``pod down`` has no home and
+    is not. An orphan row does not say why it is left, so each new one is asked once
+    with ``pod status <name> --json`` and its ``process`` is kept until the name runs
+    again or its home goes: at most :data:`_MAX_DIED_READS` calls a refresh, and none
+    for a home already asked. Nothing is asked on a host with a service manager or
+    with the orphans unknown, so the Windows rule above holds. A read that fails says
+    nothing and is asked again on a later refresh.
+    """
+    if listing.orphans is None or runtime.IS_WINDOWS or not is_detached(listing):
+        _died_seen.clear()
+        return set()
+    left = {
+        row["name"]: str(row.get("home") or "")
+        for row in listing.orphans
+        if row.get("name") in names and row.get("name") not in listing.pods
+    }
+    for name in [n for n in _died_seen if left.get(n) != _died_seen[n][0]]:
+        del _died_seen[name]
+    reads = 0
+    for name, home in sorted(left.items()):
+        if name in _died_seen or reads >= _MAX_DIED_READS:
+            continue
+        reads += 1
+        try:
+            doc = await run_json(["status", name, "--json"], timeout=_LIST_TIMEOUT_SECS)
+        except PodCliError:
+            continue
+        process = doc.get("process") if isinstance(doc, dict) else None
+        _died_seen[name] = (home, process if isinstance(process, str) else "")
+    return {n for n, (_home, process) in _died_seen.items() if process == PROCESS_DIED}
+
+
+def limits_not_enforced(doc: object) -> list[str]:
+    """What a pod's backend does not enforce, from a ``pod status``/``ls`` row or this host."""
+    if isinstance(doc, dict) and doc.get("backend") == DETACHED:
+        named = doc.get("not_enforced")
+        return [str(x) for x in named] if isinstance(named, list) else list(_vendored.DETACHED_NOT_ENFORCED)
+    fact = host_backend()
+    if fact and fact.get("backend") == DETACHED:
+        return [str(x) for x in fact.get("not_enforced") or []]
+    return []
+
+
+async def gateway_cli(
+    args: list[str], timeout: int, expected_checkout: str | None
+) -> tuple[int, str, str] | None:
+    """``kirocrew pod <args>`` run by the gateway outside the sandbox, or ``None``.
+
+    Only where ``ctx.pods.cli_required()`` is True: a Linux host with no systemd, whose
+    pods are detached processes that a sandboxed CLI can neither start nor see. There
+    the gateway runs its own pod CLI for the calls Kiro Crew admits (``ctx.pods.cli``).
+    Everywhere else, and in the spawned backend, ``None``: the caller spawns the CLI
+    in the sandbox as before. A refusal comes back as exit ``-1`` with its sentence on
+    stderr, which callers read as no answer.
+    """
+    seam = _host.pods_cli()
+    if seam is None:
+        return None
+    try:
+        if seam.cli_required() is not True:
+            return None
+    except Exception:  # noqa: BLE001 - an unanswered probe keeps the sandboxed path
+        return None
+    own = tuple(
+        cls for cls in (getattr(seam, "Refused", None), getattr(seam, "Failed", None))
+        if isinstance(cls, type)
+    )
+    try:
+        answer = await seam.cli(list(args), timeout=timeout, expected_checkout=expected_checkout)
+    except Exception as exc:  # noqa: BLE001 - every failure is one refusal line
+        if own and isinstance(exc, own):
+            return -1, "", pods_seam.failure(exc)["error"]
+        return -1, "", "the gateway could not run the pod command"
+    if not (
+        isinstance(answer, tuple)
+        and len(answer) == 3
+        and isinstance(answer[0], int)
+        and isinstance(answer[1], str)
+        and isinstance(answer[2], str)
+    ):
+        return -1, "", "the gateway's pod command returned an unexpected shape"
+    return answer
+
+
 async def spawn_here(args: list[str], *, timeout: int) -> tuple[int, str, str]:
-    """Run ``kirocrew pod <args>`` as this process's own child: ``(rc, stdout, stderr)``."""
+    """Run ``kirocrew pod <args>`` as this process's own child: ``(rc, stdout, stderr)``.
+
+    On a detached host the gateway runs it outside the sandbox instead (:func:`gateway_cli`).
+    """
+    answer = await gateway_cli(args, timeout, None)
+    if answer is not None:
+        return answer
     await runtime._warm_build_path()
     return await runtime._run_cmd(
         runtime._find_cli() + ["pod", *args],
@@ -246,9 +428,10 @@ async def _spawn(args: list[str], *, timeout: int) -> tuple[int, str, str]:
 
 def _failure(args: list[str], rc: int, stdout: str, stderr: str) -> PodCliError:
     """The error for a call that did not answer: its output redacted, or its exit."""
-    detail = runtime._redact((stderr or stdout or "").strip())
+    # The CLI's own ``pod: <msg>`` refusal, without the logger records it wrote on the way.
     # A spawn that never ran, or ran past its timeout, comes back as -1.
-    return PodCliError(detail or f"pod {args[0]} exited {rc}", refused=rc > 0)
+    detail = runtime._redact(cli_text.relayed(stderr or stdout or "", f"pod {args[0]} exited {rc}"))
+    return PodCliError(detail, refused=rc > 0)
 
 
 async def run(args: list[str], *, timeout: int) -> str:
@@ -321,6 +504,31 @@ async def down(
     )
 
 
+async def pods_running_from(
+    path: str, *, besides: str, names: Iterable[str] | None = None
+) -> list[str]:
+    """The running pods other than *besides* that run from *path*, by name.
+
+    Pods belong to the computer: another app, a terminal or another chat can start one
+    from any checkout under any name. A pod whose pin names *path*, or whose pin cannot
+    be read (so it may), is listed. *names* are the running pods when the caller has
+    just listed them; else they are listed here. A listing or a status that gave no
+    answer raises :class:`PodCliError`, so the caller refuses rather than guesses.
+    """
+    if names is None:
+        names = (await listing()).pods
+    found: list[str] = []
+    for other in sorted(set(names) - {besides}):
+        doc = await status(other)
+        pin = doc.get("pin")
+        checkout = doc.get("checkout")
+        if pin == PIN_UNREADABLE or (
+            pin == PIN_PINNED and isinstance(checkout, str) and repository._same_path(checkout, path)
+        ):
+            found.append(other)
+    return found
+
+
 def _named_rows(value: object, what: str) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not all(
         isinstance(row, dict) and isinstance(row.get("name"), str) for row in value
@@ -350,7 +558,7 @@ async def listing(*, orphans: bool = False, usage: bool = False) -> PodListing:
     except PodCliError as exc:
         if not exc.refused:
             raise
-        runtime.logger.warning("dev-fleet: pod homes left behind are unknown: %s", exc)
+        runtime.logger.warning("%s: pod homes left behind are unknown: %s", APP_NAME, exc)
         return await listing(usage=usage)
     if not isinstance(doc, dict):
         raise PodCliError("pod ls --orphans returned an unexpected shape")

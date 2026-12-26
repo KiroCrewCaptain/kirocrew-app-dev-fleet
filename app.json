@@ -1,8 +1,8 @@
 {
   "name": "dev-fleet",
-  "version": "1.1.11",
+  "version": "1.2.0",
   "displayName": "Dev Fleet",
-  "description": "A control panel for working on Kiro Crew itself. Lists every feature worktree alongside its pull request state, commit count, and disk usage, and can bring any of them up as a pod: a complete preview instance on its own port with its own data directory, so you can click through an unfinished change without disturbing your live gateway. It also handles the chores around that — pulling main and rebuilding, rebasing a branch, streaming pod logs, and pruning worktrees whose work has already merged. Enabling it also lets AGENT sessions start and stop pods through the pod tools, which means code from a worktree an agent can write runs outside the agent's sandbox, as you.",
+  "description": "Develop Kiro Crew: each worktree with its pull request and disk use, one-click pods here or on a host, sync, rebase and prune. Agent pods run code outside the sandbox.",
   "author": "kirocrew",
   "license": "Apache-2.0",
   "minKiroCrewVersion": "0.17.0",
@@ -12,13 +12,11 @@
     "worktrees"
   ],
   "highlights": [
-    "Bring up any worktree as an isolated pod on its own port and data directory, leaving your live gateway untouched",
-    "Fleet view with per-branch PR status, commit counts, and disk usage",
-    "Sync (pull main and rebuild) or rebase a branch without leaving the dashboard",
-    "'Prune merged' refuses to delete a worktree with uncommitted or untracked work rather than discarding it",
-    "Stream pod logs and mint pod access tokens from the UI",
-    "Built for people developing Kiro Crew itself — not needed for everyday use",
-    "Pods run on Linux (systemd --user), macOS (launchd) and Windows (Task Scheduler) — but the macOS pod has no enforced memory/CPU ceiling; Make Live stages its pointer on every platform, and automatic restart needs a systemd --user unit or a macOS LaunchAgent; the fleet view, PR status, sync, rebase and prune work on any platform"
+    "Run any worktree as an isolated pod",
+    "Pods here or on a launched host",
+    "Pull request state and disk use",
+    "Pull, rebuild and rebase in place",
+    "Prune merged keeps uncommitted work"
   ],
   "defaultEnabled": false,
   "platform": {
@@ -48,11 +46,32 @@
       "=/api/gateway/live-target/removal-lease",
       "=/api/restart",
       "/api/pods/host-sign-in/*",
-      "=/api/apps"
+      "=/api/apps",
+      "=/api/apps/dev-fleet/hosts",
+      "=/api/apps/dev-fleet/hosts/remove",
+      "=/api/apps/dev-fleet/aws-profiles",
+      "=/api/apps/dev-fleet/host-pod",
+      "=/api/apps/dev-fleet/checkout",
+      "=/api/apps/dev-fleet/fetch-bases",
+      "=/api/pods/sign-in",
+      "=/api/pods/sign-in/remove",
+      "=/api/apps/dev-fleet/source-list",
+      "=/api/apps/dev-fleet/source-pod",
+      "=/api/apps/dev-fleet/source-moved",
+      "/api/cloud/launch/*/signin",
+      "/api/cloud/launch/*/forget",
+      "=/api/hosts/attached",
+      "/api/hosts/attached/*/check",
+      "/api/hosts/attached/*/detach"
     ],
     "network": true,
     "terminal": true,
-    "pods": true
+    "pods": true,
+    "hosts": true,
+    "hostData": [
+      "awsProfiles.read",
+      "awsProfiles.edit"
+    ]
   },
   "skills": [
     "skills/pod-e2e",
@@ -64,7 +83,7 @@
     "tools": [
       {
         "name": "pod_up",
-        "description": "Boot a Kiro Crew POD -- a complete preview gateway for one git worktree, on its own port with its own data directory -- and get back its base_url, port and checkout. On a host whose sandbox denies this session the systemd user bus, this is the only way to start a pod: a pod is a systemd --user unit, and `kirocrew pod up` in your shell then fails with `Permission denied`. Check with `systemctl --user is-system-running` if you want to know which case you are in; either way this tool works, because the gateway holds the host bus and does the systemd part for you. Use it to test an unfinished change end to end without touching the live gateway. Blocking: it returns once the pod answers its own health check, a few seconds for a worktree that is already built. A worktree with no built dist is REFUSED with the CLI's own remedy in the message -- provisioning (venv + SPA build) is minutes of work and is not reachable from here; run it from the Dev Fleet page or `kirocrew pod provision <wt>`. Create the worktree under `<repo>/.worktrees/<name>`, never under `$KIROCREW_SCRATCH`: a session's scratch is private to it, so Dev Fleet cannot see a worktree there and refuses it. Requires the Dev Fleet app to be enabled. The reply carries no credential: read the pod's API with `pod_api`, and the owner opens a signed-in pod from its Dev Fleet card. Calling pod_up again on a running pod leaves it running. Release the pod with `pod_down` when done -- a pod holds a port and memory until it is stopped. `memory` and `cpu` set the pod's ceilings (default 4G and 200%); on a pod that is already running they are recorded and take effect with `pod_restart` (on Windows, with `pod_down` then `pod_up`).",
+        "description": "Boot a Kiro Crew POD -- a complete preview gateway for one git worktree, on its own port with its own data directory -- and get back its base_url, port and checkout. On a host whose sandbox denies this session the systemd user bus, this is the only way to start a pod: a pod is a systemd --user unit, and `kirocrew pod up` in your shell then fails with `Permission denied`. Check with `systemctl --user is-system-running` if you want to know which case you are in; either way this tool works, because the gateway holds the host bus and does the systemd part for you. Use it to test an unfinished change end to end without touching the live gateway. Blocking: it returns once the pod answers its own health check, a few seconds for a worktree that is already built. A worktree with no built dist is REFUSED with the CLI's own remedy in the message: build it first with pod_provision_start (minutes of work), or from the Dev Fleet page. Create the worktree under `<repo>/.worktrees/<name>`, never under `$KIROCREW_SCRATCH`: a session's scratch is private to it, so Dev Fleet cannot see a worktree there and refuses it. Requires the Dev Fleet app to be enabled. The reply carries no credential: read the pod's API with `pod_api`, and the owner opens a signed-in pod from its Dev Fleet card. Calling pod_up again on a pod that runs the same commit leaves it running; on a host, another commit rebuilds it. Release the pod with `pod_down` when done -- a pod holds a port and memory until it is stopped. `memory` and `cpu` set the pod's ceilings (default 4G and 200%); on a pod that is already running they are recorded and take effect with `pod_restart` (on Windows, with `pod_down` then `pod_up`). With `host` set to a host from pod_host_ls, the pod starts on that machine instead: Dev Fleet ships the worktree's committed HEAD (uncommitted changes do not travel, and the reply says so), the host builds and boots it, and the call returns at once; follow it with pod_status and the same host until its phase reads up (several minutes). memory, cpu, env and sign_in apply to a pod on this computer only.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -85,12 +104,27 @@
             },
             "env": {
               "type": "array",
-              "description": "Optional environment overrides for the pod's gateway, as KEY=VALUE strings, to point it at a test double. Only KIROCREW_KIRO_BIN is accepted: an absolute path to an executable, such as a fake kiro-cli that fails the way you want to see, e.g. ['KIROCREW_KIRO_BIN=/abs/path/fake-kiro-cli']. With it set, a kiro-cli that cannot start no longer stops the pod from booting, so the error shows in the pod's UI. Other keys are refused. Each pod_up replaces the overrides, so a pod_up without env clears them; pod_restart keeps them",
+              "description": "Optional environment overrides for the pod's gateway, as KEY=VALUE strings, to point it at a test double. Accepted keys: KIROCREW_BUNDLED_KAS_DIR, an absolute path to a fake KAS engine root, so the pod's chats run the packaged fake ACP backend instead of a model (write one with the worktree's own interpreter, `.venv/bin/python -m kiro_crew.testing.fake_kas_engine DIR`, which prints the path, e.g. ['KIROCREW_BUNDLED_KAS_DIR=/abs/path/engine']); KIROCREW_FAKE_ACP_SCRIPT, an absolute path to a reply script for that backend; KIROCREW_DEV_FAKE_USAGE_FILE, an absolute path to a fake usage answer. pod_up refuses an engine root the pod's gateway would not run. Other keys are refused. Each pod_up replaces the overrides, so a pod_up without env clears them; pod_restart keeps them",
               "items": {
                 "type": "string",
                 "maxLength": 1100
               },
               "maxItems": 4
+            },
+            "host": {
+              "type": "string",
+              "description": "Optional: the host this call is about, 'local' (this computer, the default) or a host's job_id from pod_host_ls. On another host the pod runs the worktree's committed HEAD, built there; that needs a Kiro Crew that can run pods on a host, and an older one refuses any host but 'local'",
+              "maxLength": 64
+            },
+            "sign_in": {
+              "type": "string",
+              "description": "Optional: how this pod signs in to Kiro. 'host_login' borrows this computer's Kiro Crew sign-in (the owner turns it on first, see pod_sign_in), 'api_key' signs it in with the Kiro API key the owner saved for pods, 'host' is the old mode (signed in only while Kiro Crew's pod sign-in Feature Preview is on), 'none' starts it signed out. Left out, the saved pod sign-in applies. Kept for this pod until a later pod_up sets it; it applies at boot, so on a running pod pod_restart picks it up. pod_status says why a pod started signed out",
+              "enum": [
+                "host_login",
+                "api_key",
+                "host",
+                "none"
+              ]
             }
           },
           "required": [
@@ -121,6 +155,11 @@
               "type": "string",
               "description": "Optional CPU ceiling, e.g. '800%' for eight cores (default 200%, capped at the host CPU count). Kept across restarts",
               "maxLength": 16
+            },
+            "host": {
+              "type": "string",
+              "description": "Optional: the host this call is about, 'local' (this computer, the default) or a host's job_id from pod_host_ls. On another host the pod runs the worktree's committed HEAD, built there; that needs a Kiro Crew that can run pods on a host, and an older one refuses any host but 'local'",
+              "maxLength": 64
             }
           },
           "required": [
@@ -141,6 +180,11 @@
               "type": "string",
               "description": "The worktree whose pod should be stopped",
               "maxLength": 200
+            },
+            "host": {
+              "type": "string",
+              "description": "Optional: the host this call is about, 'local' (this computer, the default) or a host's job_id from pod_host_ls. On another host the pod runs the worktree's committed HEAD, built there; that needs a Kiro Crew that can run pods on a host, and an older one refuses any host but 'local'",
+              "maxLength": 64
             }
           },
           "required": [
@@ -161,6 +205,11 @@
               "type": "string",
               "description": "The worktree whose pod state you want",
               "maxLength": 200
+            },
+            "host": {
+              "type": "string",
+              "description": "Optional: the host this call is about, 'local' (this computer, the default) or a host's job_id from pod_host_ls. On another host the pod runs the worktree's committed HEAD, built there; that needs a Kiro Crew that can run pods on a host, and an older one refuses any host but 'local'",
+              "maxLength": 64
             }
           },
           "required": [
@@ -173,10 +222,16 @@
       },
       {
         "name": "pod_ls",
-        "description": "Every pod currently ACTIVE on this host, with its port and health. Takes no arguments. Read this before starting a pod: it is what tells you a pod you need is already up (start nothing), or that someone else's run owns the port yours would derive. The list is deliberately not filtered to one repository -- a filtered list would hide exactly the pod that explains a refusal.",
+        "description": "Every pod currently ACTIVE on this host, with its port and health. Takes no arguments. Read this before starting a pod: it is what tells you a pod you need is already up (start nothing), or that someone else's run owns the port yours would derive. The list is deliberately not filtered to one repository -- a filtered list would hide exactly the pod that explains a refusal. It also names the pods Dev Fleet runs on other hosts, each with its host; pass `host` to read each of that host's pods with its state.",
         "inputSchema": {
           "type": "object",
-          "properties": {}
+          "properties": {
+            "host": {
+              "type": "string",
+              "description": "Optional: the host this call is about, 'local' (this computer, the default) or a host's job_id from pod_host_ls. On another host the pod runs the worktree's committed HEAD, built there; that needs a Kiro Crew that can run pods on a host, and an older one refuses any host but 'local'",
+              "maxLength": 64
+            }
+          }
         },
         "maxResultChars": 60000,
         "timeoutSeconds": 45,
@@ -184,7 +239,7 @@
       },
       {
         "name": "pod_api",
-        "description": "Send ONE request to a running pod's own API and get back its status and body. The gateway mints the pod token, spends it on this one request over the pod's private socket, and scrubs it from the reply, so you never hold a token. Use it on a pod you started with pod_up. Reads: GET /api/health, GET /api/kas-login, GET /api/kas-bundle (it confirms a bundle switch), or the endpoint under test. Writes (POST, PUT, PATCH, DELETE, with a JSON `body`) drive the pod's chats as its owner, so do them yourself and never ask the owner to click: POST /api/chat/yolo-scope {\"scope\": \"gateway\"} turns on YOLO, POST /api/chat/mode {\"mode\": \"trust\"} turns on Trust, POST /api/chat {\"message\": ..., \"slot\": ...} sends a message (only those two fields; a new slot key opens the chat). Any other write or field (an approval answer, a stop, a config field, a file, a skill, an import) is refused: it stays the owner's `kirocrew pod api <worktree> PATCH ... --allow-write`. `path` is an /api path, with an optional query; a full URL's host is ignored, the request always goes to this pod. A route that mints, returns or manages a credential (a token, a sign-in link, an invite, a secret, a terminal, a cron job, an MCP server, hook or agent definition), and a read only the pod's owner may make (such as GET /api/config/kirocrew), are refused with nothing sent. The pod must be running from this worktree's checkout. Every call is recorded in the Security Event Log. The reply body is cut at 50,000 characters. Requires the Dev Fleet app to be enabled and its pod access approved.",
+        "description": "Send ONE request to a running pod's API; get its status and body (cut at 50,000 characters; HEAD: status only). GET and HEAD read. A write (POST, PUT, PATCH or DELETE with a JSON `body`) only drives the chats of a pod on this computer: POST /api/chat/yolo-scope, /api/chat/mode or /api/chat; do these yourself. A pod on another host is read only. You never hold the pod's credential.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -207,6 +262,11 @@
               "type": "string",
               "description": "A write's JSON body as text, e.g. '{\"scope\": \"gateway\"}'. Leave it out for GET and HEAD",
               "maxLength": 65536
+            },
+            "host": {
+              "type": "string",
+              "description": "Optional: the host this call is about, 'local' (this computer, the default) or a host's job_id from pod_host_ls. On another host the pod runs the worktree's committed HEAD, built there; that needs a Kiro Crew that can run pods on a host, and an older one refuses any host but 'local'",
+              "maxLength": 64
             }
           },
           "required": [
@@ -221,7 +281,7 @@
       },
       {
         "name": "pod_provision_start",
-        "description": "Start provisioning a worktree so pod_up can boot it: build its .venv and its SPA dist, the same run as the Dev Fleet page's Provision button. Returns at once with a run_id; the build itself takes minutes, so follow it with pod_provision_status and call pod_up once it reports done. A run already in flight for this worktree is refused and its run_id named. The build runs the worktree's own pip and npm steps inside a strict sandbox. Requires the Dev Fleet app to be enabled.",
+        "description": "Start provisioning a worktree so pod_up can boot it: build its .venv and SPA dist in a strict sandbox, the same run as the page's Provision button. Returns a run_id at once; follow it with pod_provision_status and call pod_up once it reads done. A run already in flight is refused with its run_id. On another host nothing is provisioned first: pod_up with the host builds the pod there.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -229,6 +289,11 @@
               "type": "string",
               "description": "The worktree to provision, as pod_ls and the Dev Fleet page name it",
               "maxLength": 200
+            },
+            "host": {
+              "type": "string",
+              "description": "Optional: the host this call is about, 'local' (this computer, the default) or a host's job_id from pod_host_ls. On another host the pod runs the worktree's committed HEAD, built there; that needs a Kiro Crew that can run pods on a host, and an older one refuses any host but 'local'",
+              "maxLength": 64
             }
           },
           "required": [
@@ -254,6 +319,11 @@
               "type": "string",
               "description": "The run_id pod_provision_start returned",
               "maxLength": 64
+            },
+            "host": {
+              "type": "string",
+              "description": "Optional: the host this call is about, 'local' (this computer, the default) or a host's job_id from pod_host_ls. On another host the pod runs the worktree's committed HEAD, built there; that needs a Kiro Crew that can run pods on a host, and an older one refuses any host but 'local'",
+              "maxLength": 64
             }
           },
           "required": [
@@ -264,6 +334,411 @@
         "maxResultChars": 60000,
         "timeoutSeconds": 30,
         "result": "text"
+      },
+      {
+        "name": "pod_host_ls",
+        "description": "List the hosts pods can run on: this computer, the hosts Dev Fleet launched and the machines attached for it, each with its job_id, state, sign-in and pods, then the providers, the owner's limits and the AWS profiles. Read it to follow a launch. action=check runs an attached host's preflight again; action=sign_in_code shows the address and code that sign a waiting host in to Kiro.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "description": "Optional: 'list' (the default), 'check' (an attached host's preflight again: platform, whether it can run pods, what is missing) or 'sign_in_code' (a launched host waiting for its Kiro sign-in: the address and user code to show the owner, a lapsed code is renewed; never a token)",
+              "enum": [
+                "list",
+                "check",
+                "sign_in_code"
+              ]
+            },
+            "job_id": {
+              "type": "string",
+              "description": "The host's job_id, for check and sign_in_code",
+              "maxLength": 64
+            },
+            "acknowledged": {
+              "type": "boolean",
+              "description": "Optional, for check: ask the owner to let this attached host receive the Kiro API key saved for pods (the owner reads Kiro Crew's sentence first)"
+            }
+          }
+        },
+        "maxResultChars": 60000,
+        "timeoutSeconds": 150,
+        "result": "text"
+      },
+      {
+        "name": "pod_host_add",
+        "description": "Add a host. A NEW machine (provider and size from pod_host_ls) is launched in the owner's account within the owner's limits and billed when the provider bills; it returns a job_id at once, then follow it with pod_host_ls. An EXISTING machine (destination, provider ssh_attach) is attached only after the owner's approval in this chat. Remove a host with pod_host_rm when done.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "description": "A provider id pod_host_ls lists, e.g. 'aws_ec2', or 'ssh_attach' for a machine the owner already has",
+              "maxLength": 64
+            },
+            "profile": {
+              "type": "string",
+              "description": "For a new machine, what pod_host_ls says the provider takes: a registered AWS profile (left out: the owner's default; one not registered yet: the owner is asked in this chat to register it, then call again), or a machine name",
+              "maxLength": 128
+            },
+            "region": {
+              "type": "string",
+              "description": "Optional AWS region, e.g. 'us-east-1'; left out, the profile's own region",
+              "maxLength": 32
+            },
+            "size": {
+              "type": "string",
+              "description": "For a new machine: one of the sizes pod_host_ls lists under limits (at most the owner's number of hosts at once, each removed after at most the owner's lifetime)",
+              "maxLength": 64
+            },
+            "label": {
+              "type": "string",
+              "description": "Optional short name for the host, shown in Dev Fleet's host list",
+              "maxLength": 80
+            },
+            "ttl_hours": {
+              "type": "number",
+              "description": "Optional lifetime in hours, at most the owner's limit that pod_host_ls lists; left out, that limit. Kiro Crew removes the host when it ends",
+              "minimum": 0.1,
+              "maximum": 72
+            },
+            "sign_in": {
+              "type": "string",
+              "description": "Optional, for a new machine: 'api_key' signs it in with this computer's saved Kiro API key (the key never passes through this chat); 'device_code' leaves it waiting for a sign-in code (pod_host_ls action=sign_in_code shows it); 'skip' (the default) leaves it signed out",
+              "enum": [
+                "api_key",
+                "device_code",
+                "skip"
+              ]
+            },
+            "destination": {
+              "type": "string",
+              "description": "For an existing machine: its SSH destination, an alias from the owner's ssh configuration or user@host. The owner is asked in this chat, with the user a pod there runs as; Kiro Crew then runs one preflight",
+              "maxLength": 255
+            },
+            "port": {
+              "type": "integer",
+              "description": "Optional SSH port for an existing machine; left out, the owner's ssh configuration's",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "required": []
+        },
+        "maxResultChars": 60000,
+        "timeoutSeconds": 180,
+        "result": "text"
+      },
+      {
+        "name": "pod_host_rm",
+        "description": "Remove a host pod_host_ls lists. A launched host is DELETED with what its launch made and stops billing, which cannot be undone; it reads removing until its provider confirms. An attached host is detached: the machine and its files stay. clean=true also deletes an attached host's host pods folder, and forget=true drops a host whose removal keeps failing; both ask the owner in this chat first.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "job_id": {
+              "type": "string",
+              "description": "The job_id pod_host_ls lists for the host",
+              "maxLength": 64
+            },
+            "clean": {
+              "type": "boolean",
+              "description": "Optional, an attached host only: also delete ~/kirocrew-host-pods on it (the owner is asked first)"
+            },
+            "forget": {
+              "type": "boolean",
+              "description": "Optional: forget a host whose removal kept failing, once pod_host_ls says it can be forgotten; the machine may still exist at its provider (the owner is asked first)"
+            }
+          },
+          "required": [
+            "job_id"
+          ]
+        },
+        "maxResultChars": 60000,
+        "timeoutSeconds": 120,
+        "result": "text"
+      },
+      {
+        "name": "pod_sign_in",
+        "description": "Read or choose how pods sign in to Kiro. No argument: the mode in effect and whether each choice works now, with the next step when not. mode saves 'api_key' or 'host_login' (pods borrow this computer's sign-in; the first time needs the owner's approval). key=enter asks the owner to type a pod API key into a field no chat sees; key=remove asks to remove it. No key passes through this tool.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "description": "Optional: 'host_login' or 'api_key'. A running pod picks a change up at pod_restart; pod_up's sign_in overrides it for one pod",
+              "enum": [
+                "host_login",
+                "api_key"
+              ]
+            },
+            "key": {
+              "type": "string",
+              "description": "Optional: 'enter' asks the owner in this chat to type a Kiro API key for pods (the answer says only whether it was saved); 'remove' asks to remove the saved one",
+              "enum": [
+                "enter",
+                "remove"
+              ]
+            }
+          }
+        },
+        "maxResultChars": 60000,
+        "timeoutSeconds": 120,
+        "result": "text"
+      },
+      {
+        "name": "pod_source_up",
+        "description": "Start a pod from any source of the Kiro Crew repository in one step: fetch the ref, make a worktree under <repo>/.worktrees/, build it and start its pod, here or on a host. Returns a job_id; poll pod_source_status. Local changes are never overwritten. A fork's pull request or another remote's channel starts only after the owner says yes: ask_owner=true asks in this chat.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "description": "main, nightly (the main commit of the newest nightly), insider, stable, lts (the newest), insider:<version>, stable:<x.y.z>, lts:<x.y.z>, branch:<name>, pr:<n>, commit:<oid> (already in the checkout) or channel:<id>[:<version>]; pod_sources lists them. An existing worktree is updated fast-forward only and rebuilt",
+              "maxLength": 260
+            },
+            "host": {
+              "type": "string",
+              "description": "Optional: 'local' (this computer, the default) or a host's job_id from pod_host_ls. On another host the pod is built and runs there",
+              "maxLength": 64
+            },
+            "stop_after": {
+              "type": "string",
+              "description": "Optional: 'worktree' (only create or update it), 'build' (build, do not start) or 'start' (the default)",
+              "enum": [
+                "worktree",
+                "build",
+                "start"
+              ]
+            },
+            "ask_owner": {
+              "type": "boolean",
+              "description": "Optional: ask the owner in this chat before starting a source only the owner may start (a pull request from another repository, a channel on another remote): its code builds and runs on this computer as them"
+            }
+          },
+          "required": [
+            "source"
+          ]
+        },
+        "maxResultChars": 60000,
+        "timeoutSeconds": 120,
+        "result": "text"
+      },
+      {
+        "name": "pod_source_status",
+        "description": "Read one pod_source_up job: each step (resolve, fetch, worktree, build, start) and how it ended, its worktree name and, once up, the pod's port. Requires the Dev Fleet app to be enabled.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "job_id": {
+              "type": "string",
+              "description": "The job_id pod_source_up answered",
+              "maxLength": 32
+            }
+          },
+          "required": [
+            "job_id"
+          ]
+        },
+        "maxResultChars": 60000,
+        "timeoutSeconds": 30,
+        "result": "text"
+      },
+      {
+        "name": "pod_sources",
+        "description": "List what pod_source_up can start: main, the nightly, the insider, stable and lts versions (an older one by its version), the checkout remote's branches, its open pull requests (with author; a fork is marked and starts only with ask_owner) when the remote is on GitHub and its CLI is signed in, and the owner's channels. filter narrows it.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "filter": {
+              "type": "string",
+              "description": "Optional word to narrow the list",
+              "maxLength": 80
+            }
+          }
+        },
+        "maxResultChars": 60000,
+        "timeoutSeconds": 90,
+        "result": "text"
+      },
+      {
+        "name": "pod_fleet",
+        "description": "Dev Fleet's worktree, checkout and live-gateway actions. Reads: list, worktree, merged, logs, run, checkout. Inside the page's own limits: rebase (aborts on a conflict), remove and prune (merged or clean work only), dismiss, close_link, fetch_bases on=false. The owner is asked in this chat first for remove force=true, fetch_bases on=true, choose_checkout, pull_build, restart and make_live.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "description": "list: every worktree with its stage, branch, PR and pod; worktree: one worktree's files, commits and pod; merged: what prune removes and what it keeps, and why; logs: a pod's log (host for a pod on another host); run: a Pull + Build or provision run by run_id; checkout: the checkout Dev Fleet works on and the ones it finds; rebase: the worktree onto main; remove: one worktree (force: discard its changes and unmerged commits, the owner is asked); prune: every merged worktree merged lists; dismiss: a failed provision run; close_link: the link Open made to a pod on a host; fetch_bases: on or off for host pods from this checkout; choose_checkout: path; pull_build: pull main and rebuild; restart: Kiro Crew; make_live: the worktree becomes the live Kiro Crew",
+              "enum": [
+                "list",
+                "worktree",
+                "merged",
+                "logs",
+                "run",
+                "checkout",
+                "rebase",
+                "remove",
+                "prune",
+                "dismiss",
+                "close_link",
+                "fetch_bases",
+                "choose_checkout",
+                "pull_build",
+                "restart",
+                "make_live"
+              ]
+            },
+            "worktree": {
+              "type": "string",
+              "description": "The worktree, named as list names it (its directory basename)",
+              "maxLength": 200
+            },
+            "host": {
+              "type": "string",
+              "description": "Optional: 'local' (this computer, the default) or a host's job_id from pod_host_ls",
+              "maxLength": 64
+            },
+            "run_id": {
+              "type": "string",
+              "description": "For run: the run id list or pull_build answered",
+              "maxLength": 64
+            },
+            "filter": {
+              "type": "string",
+              "description": "For list: a word that narrows the rows",
+              "maxLength": 80
+            },
+            "force": {
+              "type": "boolean",
+              "description": "For remove: discard the worktree's changes and unmerged commits (the owner is asked first)"
+            },
+            "on": {
+              "type": "boolean",
+              "description": "For fetch_bases: true asks the owner first; false turns it off at once"
+            },
+            "path": {
+              "type": "string",
+              "description": "For choose_checkout: the full path of a Kiro Crew checkout",
+              "maxLength": 1024
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        "maxResultChars": 60000,
+        "timeoutSeconds": 180,
+        "result": "text"
+      }
+    ]
+  },
+  "ownerActions": {
+    "kinds": [
+      "host.attach",
+      "host.check",
+      "host.sign_in_code",
+      "host.detach",
+      "host.forget",
+      "pod_sign_in.set_mode",
+      "pod_sign_in.set_key",
+      "pod_sign_in.remove_key",
+      "gateway.restart",
+      "gateway.cutover",
+      "main.pull_build",
+      "worktree.discard",
+      "source.owner_only",
+      "checkout.choose",
+      "fetch_bases.allow",
+      "aws_profile.register"
+    ],
+    "own": [
+      {
+        "name": "main.pull_build",
+        "verb": "build",
+        "object": "main in the checkout Dev Fleet works on",
+        "risk": "low",
+        "route": "/owner-actions/pull-build",
+        "args": [
+          "checkout"
+        ],
+        "facts": [
+          "checkout",
+          "restarts"
+        ]
+      },
+      {
+        "name": "worktree.discard",
+        "verb": "discard",
+        "object": "a worktree and its uncommitted work",
+        "risk": "high",
+        "route": "/owner-actions/discard",
+        "args": [
+          "worktree"
+        ],
+        "facts": [
+          "worktree",
+          "files",
+          "tracked",
+          "commits"
+        ]
+      },
+      {
+        "name": "source.owner_only",
+        "verb": "start",
+        "object": "a pod from code outside this checkout's repository",
+        "risk": "high",
+        "route": "/owner-actions/source",
+        "args": [
+          "source",
+          "host",
+          "stop_after"
+        ],
+        "facts": [
+          "source",
+          "host"
+        ]
+      },
+      {
+        "name": "checkout.choose",
+        "verb": "choose",
+        "object": "the checkout Dev Fleet works on",
+        "risk": "low",
+        "route": "/owner-actions/checkout",
+        "args": [
+          "path"
+        ],
+        "facts": [
+          "path",
+          "current"
+        ]
+      },
+      {
+        "name": "fetch_bases.allow",
+        "verb": "allow",
+        "object": "fetching missing file versions for host pods",
+        "risk": "low",
+        "route": "/owner-actions/fetch-bases",
+        "args": [
+          "checkout"
+        ],
+        "facts": [
+          "checkout"
+        ]
+      },
+      {
+        "name": "aws_profile.register",
+        "verb": "register",
+        "object": "an AWS profile Dev Fleet may launch hosts with",
+        "risk": "low",
+        "route": "/owner-actions/aws-profile",
+        "args": [
+          "profile",
+          "region"
+        ],
+        "facts": [
+          "profile",
+          "region"
+        ]
       }
     ]
   },

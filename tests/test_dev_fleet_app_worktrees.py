@@ -1034,7 +1034,7 @@ async def test_a_worktree_no_pod_can_have_is_removed_past_the_pod_gates(tmp_path
             results = [await mod._worktree_remove(n, force=False) for n in names]
             assert [r["ok"] for r in results] == [True, True], results
         elif via == "reaper":
-            assert await mod._auto_prune_once() == {"removed": names, "failed": [], "error": None}
+            assert await mod._auto_prune_once() == {"removed": names, "failed": [], "skipped": [], "error": None}
         else:
             assert await mod._prune_run(names) == {"ok": True, "total": 2}
             await async_wait_until(lambda: not mod._PRUNE_STATE["running"])
