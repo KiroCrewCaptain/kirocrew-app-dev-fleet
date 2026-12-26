@@ -40,7 +40,7 @@ const LIST = {
   older: { stable: 30, insider: 120 },
   branches: [{ name: 'feat/x', commit: '111111111111' }, { name: 'feat/y', commit: '222222222222' }],
   prs: [
-    { number: 9, title: 'Fork change', author: 'stranger', head: 'patch-1', fork: true },
+    { number: 9, title: 'Fork change', author: 'stranger', head: 'patch-1', commit: '9f'.repeat(20), fork: true },
     { number: 7, title: 'Add x', author: 'someone', head: 'feat/x', fork: false },
   ],
   channels: [{ id: 'partner-beta', label: 'Partner beta', remote: 'partner', versions: ['2.1.0', '2.0.0'], error: '', owner_only: true, pinned: false }],
@@ -154,16 +154,30 @@ describe('New pod from a source', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'POST' && (c.body as { source?: string })?.source === 'pr:1234')).toBe(true))
   })
 
-  it('starts a fork only after a confirm that names its author', async () => {
+  it('starts a fork only after a confirm that names its author and its head commit', async () => {
     const calls = mock()
     const d = await openPicker()
     fireEvent.click(within(within(d).getByTestId('source-row-pr:9')).getByRole('radio'))
     const confirm = within(d).getByTestId('source-fork-confirm')
-    expect(confirm).toHaveTextContent('Fork #9 by stranger runs here as you. Start anyway.')
+    expect(confirm).toHaveTextContent('Fork #9 by stranger at 9f9f9f9f9f9f runs here as you. Start anyway.')
     expect(within(d).getByTestId('source-start')).toBeDisabled()
     fireEvent.click(within(confirm).getByRole('checkbox'))
     fireEvent.click(within(d).getByTestId('source-start'))
-    await waitFor(() => expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ source: 'pr:9', stop_after: 'start', confirm_fork: 9 }))
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST')?.body).toEqual(
+      { source: 'pr:9', stop_after: 'start', confirm_fork: 9, confirm_head: '9f'.repeat(20) }))
+  })
+
+  it('offers no confirm for a fork whose head commit could not be read', async () => {
+    const prs = [{ number: 9, title: 'Fork change', author: 'stranger', head: 'patch-1', commit: '', fork: true }]
+    const calls = mock({ list: { ...LIST, prs } })
+    const d = await openPicker()
+    fireEvent.click(within(within(d).getByTestId('source-row-pr:9')).getByRole('radio'))
+    expect(within(d).queryByTestId('source-fork-confirm')).toBeNull()
+    expect(within(d).getByTestId('source-fork-no-head')).toHaveTextContent(
+      'The head commit of #9 could not be read, so it cannot start.')
+    expect(within(d).getByTestId('source-start')).toBeDisabled()
+    fireEvent.click(within(d).getByTestId('source-start'))
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
   })
 
   it('offers a source with a worktree as Update and rebuild', async () => {

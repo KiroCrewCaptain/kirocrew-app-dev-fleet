@@ -14,7 +14,8 @@ Routes, under ``/api/apps/dev-fleet/``:
     upstream's heads and ``v*`` tags, ``gh pr list`` when it is signed in, and each
     configured channel's own listing.
 ``POST source-pod``
-    Body ``{source, host?, stop_after?, confirm_fork?}``. Answers ``{ok, job}`` at once.
+    Body ``{source, host?, stop_after?, confirm_fork?, confirm_head?}``: a fork's pull request
+    starts only with its number and the head commit the page showed. Answers ``{ok, job}`` at once.
 ``GET source-pod?id=<job>``
     ``{ok, job}``: its steps, its worktree name and how it ended.
 ``GET source-moved``
@@ -94,6 +95,7 @@ async def handle_source_pod(request: web.Request) -> web.Response:
             stop_after=body.get("stop_after", "start"),
             caller="owner",
             confirm_fork=body.get("confirm_fork"),
+            confirm_head=body.get("confirm_head"),
         )
     except source_pods.SourceError as exc:
         return _refused(exc)

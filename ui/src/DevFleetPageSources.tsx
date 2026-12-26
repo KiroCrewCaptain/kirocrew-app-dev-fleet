@@ -221,16 +221,16 @@ export function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onE
   const chosen = entries.find((e) => e.spelling === pick) ?? (pick ? { spelling: pick, title: pick, group: '', icon: null } as Entry : null)
   const fork = chosen?.pr?.fork ? chosen.pr : null
   const existing = chosen && list ? list.existing[chosen.key ?? chosen.spelling] : undefined
-  const canStart = !!chosen && !chosen.disabled && !starting && !job && (!fork || forkOk)
+  const canStart = !!chosen && !chosen.disabled && !starting && !job && (!fork || (forkOk && !!fork.commit))
 
   async function start() {
-    if (!chosen || (fork && !forkOk)) return
+    if (!chosen || (fork && (!forkOk || !fork.commit))) return
     setStarting(true)
     setStartError(null)
     try {
       const j = await startSource({
         source: chosen.spelling, stop_after: stopAfter,
-        ...(host ? { host } : {}), ...(fork ? { confirm_fork: fork.number } : {}),
+        ...(host ? { host } : {}), ...(fork ? { confirm_fork: fork.number, confirm_head: fork.commit } : {}),
       }, i18nT('pages.devFleetPage.source_start_failed'))
       setStarted(j)
     } catch (e) {
@@ -311,11 +311,14 @@ export function SourcePickerDialog({ open, onClose, host, hostLabel, preset, onE
           {host && stopAfter !== 'worktree' ? <p className="dfl-note" role="note">{i18nT('pages.devFleetPage.source_remote_builds', { host: hostLabel })}</p> : null}
           {existing ? <p className="dfl-note" role="note" data-testid="source-existing">{i18nT('pages.devFleetPage.source_existing', { name: existing })}</p> : null}
           {chosen?.ownerOnly ? <p className="dfl-note" role="note">{chosen.ownerOnly}</p> : null}
-          {fork ? (
+          {fork && fork.commit ? (
             <label className="dfl-opt" style={{ marginTop: 12 }} data-testid="source-fork-confirm">
               <input type="checkbox" checked={forkOk} onChange={(e) => setForkOk(e.target.checked)} />
-              <span>{i18nT('pages.devFleetPage.source_fork_confirm', { number: String(fork.number), author: fork.author || '\u2014' })}</span>
+              <span>{i18nT('pages.devFleetPage.source_fork_confirm', { number: String(fork.number), author: fork.author || '\u2014', commit: fork.commit.slice(0, 12) })}</span>
             </label>
+          ) : null}
+          {fork && !fork.commit ? (
+            <p className="dfl-note" role="note" data-testid="source-fork-no-head">{i18nT('pages.devFleetPage.source_fork_no_head', { number: String(fork.number) })}</p>
           ) : null}
           <p className="dfl-note" role="note" data-testid="source-build-note">
             {i18nT('pages.devFleetPage.source_build_note')}

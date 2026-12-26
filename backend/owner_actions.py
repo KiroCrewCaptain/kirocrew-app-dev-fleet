@@ -129,7 +129,7 @@ OWN: dict[str, Own] = {
             "removing the worktree and its unsaved work", "the worktree's row, Remove",
             f"POST /apps/{APP_NAME}/api/worktree/remove"),
         Own("source.owner_only", "start", "a pod from code outside this checkout's repository", "high",
-            "/owner-actions/source", ("source", "host", "stop_after"), ("source", "host"),
+            "/owner-actions/source", ("source", "host", "stop_after"), ("source", "host", "head"),
             "starting that source", "New pod from a source", f"POST /api/apps/{APP_NAME}/source-pod"),
         Own("checkout.choose", "choose", "the checkout Dev Fleet works on", "low",
             "/owner-actions/checkout", ("path",), ("path", "current"),
@@ -238,17 +238,33 @@ FACT_CHARS = 120
 LIST_SHOWN = 20
 
 
+def whole(value: Any) -> str:
+    """*value* as one printable line, never cut (core's ``request_kinds.whole``)."""
+    text = " ".join(str(value if value is not None else "").split())
+    return "".join(ch for ch in text if ch.isprintable())
+
+
 def shown(value: Any) -> str:
     """*value* as core shows a fact: one line, printable, at most :data:`FACT_CHARS`."""
-    text = " ".join(str(value if value is not None else "").split())
-    text = "".join(ch for ch in text if ch.isprintable())
+    text = whole(value)
     return text if len(text) <= FACT_CHARS else text[: FACT_CHARS - 1] + "…"
 
 
+def scalar_fact(value: Any) -> str:
+    """A string fact as core keeps it: shown, and when cut, ending in a digest of its whole
+    text, so two values that differ past the cut stay apart (``_scalar_fact``)."""
+    text, full = shown(value), whole(value)
+    if text == full:
+        return text
+    return f"{text} ({hashlib.sha256(full.encode('utf-8', 'surrogatepass')).hexdigest()[:12]})"
+
+
 def list_fact(values: list[Any]) -> dict[str, Any]:
-    """A list fact as core keeps it: ``{names, count, digest}``."""
+    """A list fact as core keeps it: ``{names, count, digest}``, the digest of the whole
+    names, so a name that differs past what is shown still changes it (``_list_fact``)."""
+    full = sorted(whole(v) for v in values)
+    digest = hashlib.sha256("\n".join(full).encode("utf-8", "surrogatepass")).hexdigest()
     names = sorted(shown(v) for v in values)
-    digest = hashlib.sha256("\n".join(names).encode("utf-8", "surrogatepass")).hexdigest()
     return {"names": names[:LIST_SHOWN], "count": len(names), "digest": digest[:16]}
 
 
@@ -257,12 +273,12 @@ def same_fact(seen: Any, now: Any) -> bool:
     if isinstance(now, list):
         kept = list_fact(now)
         return isinstance(seen, dict) and seen.get("digest") == kept["digest"] and seen.get("count") == kept["count"]
-    return seen == shown(now)
+    return seen == scalar_fact(now)
 
 
 __all__ = [
     "ASK", "ASKED", "CORE", "DECLINED", "DONE", "ENVELOPE_KEY", "KINDS", "NEEDS_DASHBOARD",
     "NO_APPROVAL_SURFACE", "OWN", "OWNER_ABSENT", "OWNER_NO_ANSWER", "READING", "REFUSED", "SEAM",
     "SECRET_NAMES", "STATES", "Core", "Own", "answer", "available", "call_of", "envelope",
-    "list_fact", "manifest_block", "no_seam_text", "same_fact", "seam", "shown",
+    "list_fact", "manifest_block", "no_seam_text", "same_fact", "scalar_fact", "seam", "shown", "whole",
 ]

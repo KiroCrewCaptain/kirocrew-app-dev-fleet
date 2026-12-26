@@ -196,8 +196,8 @@ async def _merged() -> str:
         return refused
     cands = [c for c in body.get("candidates") or [] if isinstance(c, dict)]
     kept = [k for k in body.get("kept") or [] if isinstance(k, dict)]
-    lines = [f"{len(cands)} merged worktree(s) prune removes (action=prune):"]
-    lines += [f"  {c.get('name')}" + ("  (unmerged commits)" if c.get("unmerged_commits") else "") for c in cands]
+    lines = [f"{len(cands)} worktree(s) prune removes (action=prune), each with why:"]
+    lines += [f"  {c.get('name')}  {_prune_why(c)}" for c in cands]
     if kept:
         lines.append(f"{len(kept)} kept, each with why (action=remove force=true asks the owner to discard):")
         for k in kept:
@@ -303,18 +303,31 @@ def _owner(kind: str, args: dict[str, Any], lead: str) -> dict[str, Any]:
     return owner_actions.answer(kind, args, lead)
 
 
+def _prune_why(cand: dict[str, Any]) -> str:
+    """Why prune removes *cand*, in its verdict's words: a closed pull request is not merged."""
+    code = cand.get("code")
+    if code == "closed":
+        return "pull request closed without a merge" + (
+            "; it has commits main does not have" if cand.get("unmerged_commits") else "")
+    if code == "empty":
+        return "no commits of its own"
+    return "merged" if code == "merged" else str(code or "prunable")
+
+
 async def _prune() -> str:
     status, body = await _backend("GET", "/prune-candidates", timeout=_ACT_TIMEOUT_SECS)
     refused = _refusal(status, body, "pod fleet prune")
     if refused:
         return refused
-    names = [str(c.get("name")) for c in body.get("candidates") or [] if isinstance(c, dict) and c.get("name")]
+    cands = [c for c in body.get("candidates") or [] if isinstance(c, dict) and c.get("name")]
+    names = [str(c.get("name")) for c in cands]
     if not names:
-        return "No merged worktree to remove."
+        return "No worktree to prune: none is merged, closed and clean, or empty."
     refused, _ = await _post("/prune-run", {"names": names}, "pod fleet prune")
     if refused:
         return refused
-    return f"Removing {len(names)} merged worktree(s): {', '.join(names)}. Read the progress with action=merged."
+    listed = ", ".join(f"{c.get('name')} ({_prune_why(c)})" for c in cands)
+    return f"Removing {len(names)} worktree(s): {listed}. Read the progress with action=merged."
 
 
 async def _dismiss(name: str) -> str:

@@ -274,13 +274,17 @@ class PullRequest:
     state: str = ""
 
 
-def fork_refusal(pr: PullRequest, *, caller: str, confirm_fork: object = None) -> SourceError | None:
-    """Why *caller* (``owner`` or ``agent``) may not start *pr*, or None.
+def fork_refusal(
+    pr: PullRequest, *, caller: str, confirm_fork: object = None, confirm_head: object = None, head: str = "",
+) -> SourceError | None:
+    """Why *caller* (``owner`` or ``agent``) may not start *pr* at commit *head*, or None.
 
     A head in the same repository is the owner's project: anyone the route admits may
     start it. A head in another repository, or one whose repository is unknown, is a
     stranger's code: an agent never, the owner only with ``confirm_fork`` equal to its
-    number (the page's confirm).
+    number and ``confirm_head`` equal to the commit that is started (the page's confirm,
+    or the facts of the owner's yes). The author can push after the owner looked, so a
+    yes to the number alone is not a yes to the code that would run.
     """
     if pr.cross_repository is False:
         return None
@@ -297,6 +301,24 @@ def fork_refusal(pr: PullRequest, *, caller: str, confirm_fork: object = None) -
             "fork_needs_confirm",
             f"Pull request #{pr.number} by {who} comes from another repository. Its code builds "
             "and then runs on this computer as you. Confirm to start it.",
+        )
+    confirmed = confirm_head.strip().lower() if isinstance(confirm_head, str) else ""
+    if not _OID_RE.fullmatch(confirmed):
+        return SourceError(
+            "fork_head_unconfirmed",
+            f"The confirm for pull request #{pr.number} names no head commit, so nothing was started. "
+            "Confirm it again on the page, which shows the commit it starts.",
+        )
+    if not _OID_RE.fullmatch(head or ""):
+        return SourceError(
+            "fork_head_unknown",
+            f"The head commit of pull request #{pr.number} could not be read, so nothing was started.",
+        )
+    if confirmed != head:
+        return SourceError(
+            "fork_head_moved",
+            f"Pull request #{pr.number} is at {head[:12]} now, not at {confirmed[:12]} that you confirmed. "
+            "Nothing was started; look at it again and confirm the new head.",
         )
     return None
 
@@ -994,6 +1016,29 @@ async def _write_record(path: str, record: dict) -> None:
     await asyncio.to_thread(lambda: (Path(admin) / _RECORD).write_text(text, encoding="utf-8"))
 
 
+#: The record's keys for the commit the chain last built in the worktree and the commit its
+#: pod on this computer last booted from: a later run skips a step only for that commit.
+BUILT = "built"
+BOOTED = "booted"
+
+
+async def _mark(path: str, key: str, oid: str) -> None:
+    """Record in *path*'s source record that step *key* finished for *oid*.
+
+    A worktree with no record (a branch checked out by hand) keeps none, and so never
+    skips a step."""
+    record = await read_record(path)
+    if record is not None:
+        record[key] = oid
+        await _write_record(path, record)
+
+
+async def _marked(path: str, key: str) -> str:
+    record = await read_record(path) if path else None
+    value = record.get(key) if record else None
+    return value if isinstance(value, str) else ""
+
+
 async def find_existing(repo: str, resolved: Resolved) -> dict | None:
     """The worktree already made from *resolved*'s source (or checked out on its branch)."""
     for entry in await _registered(repo):
@@ -1192,6 +1237,7 @@ async def start(
     stop_after: object = "start",
     caller: str = "agent",
     confirm_fork: object = None,
+    confirm_head: object = None,
     verbs: PodVerbs | None = None,
 ) -> Job:
     """Check the request, then run the chain in the background; returns the job at once.
@@ -1216,7 +1262,7 @@ async def start(
         raise SourceError("chain_busy", "Another source is being set up; wait for it, then try again.")
     new = Job(uuid.uuid4().hex[:12], source.spelling, host_id, str(stop_after), caller)
     _remember(new)
-    task = asyncio.ensure_future(_run(new, source, confirm_fork, verbs or _default_verbs))
+    task = asyncio.ensure_future(_run(new, source, (confirm_fork, confirm_head), verbs or _default_verbs))
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
     return new
@@ -1234,7 +1280,7 @@ def _checkout() -> str:
         raise SourceError("repo_unavailable", str(exc)) from None
 
 
-async def _run(j: Job, source: Source, confirm_fork: object, verbs: PodVerbs) -> None:
+async def _run(j: Job, source: Source, confirm: tuple[object, object], verbs: PodVerbs) -> None:
     step = "resolve"
     try:
         async with _CHAIN_LOCK:
@@ -1246,7 +1292,9 @@ async def _run(j: Job, source: Source, confirm_fork: object, verbs: PodVerbs) ->
             if resolved.pr is not None or resolved.owner_only == "fork":
                 pr = resolved.pr or PullRequest(int(source.value))
                 if resolved.owner_only == "fork":
-                    refused = fork_refusal(pr, caller=j.caller, confirm_fork=confirm_fork)
+                    refused = fork_refusal(
+                        pr, caller=j.caller, confirm_fork=confirm[0], confirm_head=confirm[1], head=resolved.oid,
+                    )
                     if refused is not None:
                         raise refused
             if resolved.owner_only == "remote" and j.caller != "owner":
@@ -1270,8 +1318,9 @@ async def _run(j: Job, source: Source, confirm_fork: object, verbs: PodVerbs) ->
             j.steps[step] = "active"
             await _preflight(repo)
             current = False
+            path = ""
             if existing is not None:
-                j.name = existing["name"]
+                j.name, path = existing["name"], existing["path"]
                 j.updated = True
                 try:
                     await fast_forward(existing["path"], resolved.oid, branch_mode=bool(resolved.branch))
@@ -1283,7 +1332,7 @@ async def _run(j: Job, source: Source, confirm_fork: object, verbs: PodVerbs) ->
             else:
                 taken = {os.path.basename(e.get("path") or "") for e in await _registered(repo)}
                 j.name = derive_name(resolved.source, resolved.oid, taken)
-                await _add_worktree(repo, resolved, j.name)
+                path = await _add_worktree(repo, resolved, j.name)
                 _audit("dev_fleet_source_worktree", "success", f"{j.name} {resolved.source.spelling}")
             j.steps[step] = "done"
         if j.stop_after == "worktree":
@@ -1291,13 +1340,16 @@ async def _run(j: Job, source: Source, confirm_fork: object, verbs: PodVerbs) ->
             j.status = "done"
             return
         step = "build"
-        if j.host or current:
+        if j.host or (current and await _marked(path, BUILT) == resolved.oid):
             # On a launched host the pod is built there, as part of its start; a
-            # worktree already at the source's commit has nothing new to build.
+            # worktree at the source's commit that a run already built has nothing new
+            # to build. Being at the commit alone is not that: a build may have failed,
+            # or a run may have stopped after the worktree.
             j.steps[step] = "skipped"
         else:
             j.steps[step] = "active"
             await _build(j, verbs)
+            await _mark(path, BUILT, resolved.oid)
             j.steps[step] = "done"
         if j.stop_after == "build" and not j.host:
             j.steps["start"] = "skipped"
@@ -1305,10 +1357,15 @@ async def _run(j: Job, source: Source, confirm_fork: object, verbs: PodVerbs) ->
             return
         step = "start"
         j.steps[step] = "active"
-        if current and not j.host and await _running(j.name):
+        if (current and not j.host and await _marked(path, BOOTED) == resolved.oid
+                and await _running(j.name)):
+            # Its pod runs and was booted from this commit; one booted from an older
+            # commit is restarted below.
             j.steps[step] = "skipped"
         else:
             await _start_pod(j, verbs)
+            if not j.host:
+                await _mark(path, BOOTED, resolved.oid)
             j.steps[step] = "done"
         j.status = "done"
     except SourceError as exc:
@@ -1481,7 +1538,7 @@ async def list_sources(*, with_prs: bool = True) -> dict[str, Any]:
         "branches": branches[:500],
         "prs": None if prs is None else [
             {"number": p.number, "title": p.title, "author": p.author, "head": p.head_branch,
-             "fork": p.cross_repository is not False}
+             "commit": p.head_oid, "fork": p.cross_repository is not False}
             for p in prs
         ],
         "channels": extra,

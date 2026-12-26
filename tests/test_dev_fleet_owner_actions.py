@@ -37,6 +37,8 @@ from test_dev_fleet_remote_pods import FakeHosts105, seam105  # noqa: F401 - fix
 
 ROOT = Path(__file__).resolve().parents[1]
 SECRET = "sk-THIS-NEVER-SHOWS-0123456789"
+#: The head of pull request #7, a fork's, as gh reads it.
+HEAD7 = "7" * 40
 LEVEL = _host.OPTIONAL_SEAM_LEVELS["owner_actions"]
 
 
@@ -169,13 +171,29 @@ def side_effects(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     async def reresolve() -> None:
         return None
 
+    async def read_pr(number: str) -> source_pods.PullRequest:
+        return source_pods.PullRequest(int(number), "Fork change", "stranger", "patch-1", HEADS[number], True, "OPEN")
+
     monkeypatch.setattr(source_pods, "start", start)
+    monkeypatch.setattr(source_pods, "read_pr", read_pr)
     monkeypatch.setattr(hosts_seam, "register_profile", register)
     monkeypatch.setattr(checkout_resolution, "choose", lambda p: done.append(("choose", p)) or {"ok": True, "path": p})
     monkeypatch.setattr(checkout_resolution, "set_fetch_bases", lambda p, on: done.append(("fetch", p, on)))
     monkeypatch.setattr(checkout_resolution, "reresolve", reresolve)
     monkeypatch.setattr("backend.agent_pod_api.enabled_refusal", _no_refusal)
     return done
+
+
+#: Each pull request's head, by number, as the fake gh reads it now.
+HEADS: dict[str, str] = {}
+
+
+@pytest.fixture(autouse=True)
+def _heads() -> Any:
+    HEADS.clear()
+    HEADS["7"] = HEAD7
+    yield
+    HEADS.clear()
 
 
 async def _no_refusal() -> None:
@@ -286,6 +304,8 @@ def test_cores_states_codes_and_facts_are_the_ones_named_here() -> None:
     assert (owner_kinds.PHASE_CHECK, owner_kinds.PHASE_PERFORM) == (app_kinds.PHASE_CHECK, app_kinds.PHASE_PERFORM)
     for value in ("a  b\n", "x" * 300, None, 3, "tab\there"):
         assert owner_actions.shown(value) == request_kinds.shown(value)
+        assert owner_actions.whole(value) == request_kinds.whole(value)
+        assert owner_actions.scalar_fact(value) == app_kinds._scalar_fact(value)
     files = [f"f{i}.py" for i in range(25)] + ["z b.txt"]
     assert owner_actions.list_fact(files) == app_kinds._list_fact(files)
 
@@ -421,9 +441,17 @@ async def _check_then_perform(kind: str, args: dict[str, Any]) -> tuple[dict[str
     """Core's two calls, with the facts kept as core keeps them."""
     status, body = await _phase(kind, "check", args)
     assert status == 200, body
-    kept = {name: owner_actions.list_fact(v) if isinstance(v, list) else owner_actions.shown(v)
+    return body["facts"], await _phase(kind, "perform", args, facts=_kept(kind, body), request_id="3f9a0c1b2d4e",
+                                       via="card")
+
+
+def _kept(kind: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The facts as core keeps them: its own ``facts_of`` where the core under test has it."""
+    app_kinds = _core("kiro_crew.owner_actions.app_kinds")
+    if app_kinds is not None:
+        return app_kinds.facts_of(owner_actions.OWN[kind], body)
+    return {name: owner_actions.list_fact(v) if isinstance(v, list) else owner_actions.scalar_fact(v)
             for name, v in body["facts"].items()}
-    return body["facts"], await _phase(kind, "perform", args, facts=kept, request_id="3f9a0c1b2d4e", via="card")
 
 
 @pytest.mark.asyncio
@@ -459,10 +487,58 @@ async def test_each_own_kind_checks_then_performs(backend: _Backend, side_effect
     facts, (status, body) = await _check_then_perform("aws_profile.register", {"profile": "team"})
     assert facts == {"profile": "team", "region": "the profile's own"} and side_effects[-1] == ("register", "team", "")
     facts, (status, body) = await _check_then_perform("source.owner_only", {"source": "pr:7"})
-    assert facts == {"source": "pr:7", "host": "this computer"}
+    assert facts == {"source": "pr:7", "host": "this computer", "head": HEAD7}
     assert status == 409 and body["code"] == "chain_busy"
     assert side_effects[-1][0] == "start" and side_effects[-1][2]["caller"] == "owner"
-    assert side_effects[-1][2]["confirm_fork"] == "7"
+    assert (side_effects[-1][2]["confirm_fork"], side_effects[-1][2]["confirm_head"]) == ("7", HEAD7)
+    facts, _ = await _check_then_perform("source.owner_only", {"source": "main"})
+    assert facts["head"] == "" and side_effects[-1][2]["confirm_head"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_yes_to_a_fork_is_a_yes_to_the_head_the_owner_saw(
+    backend: _Backend, side_effects: list[Any], seam: FakeSeam,
+) -> None:
+    status, checked = await _phase("source.owner_only", "check", {"source": "pr:7"})
+    assert status == 200 and checked["facts"]["head"] == HEAD7
+    # The author pushed after the owner saw the card: a late yes does nothing.
+    HEADS["7"] = "8" * 40
+    starts = len(side_effects)
+    status, body = await _phase("source.owner_only", "perform", {"source": "pr:7"},
+                                facts=_kept("source.owner_only", checked))
+    assert status == 409 and body["code"] == owner_kinds.FACTS_CHANGED and "head" in body["error"]
+    assert len(side_effects) == starts
+    # A head gh cannot read: nobody is asked.
+    HEADS["7"] = ""
+    status, body = await _phase("source.owner_only", "check", {"source": "pr:7"})
+    assert status == 409 and body["code"] == "fork_head_unknown"
+
+
+@pytest.mark.parametrize("value", [
+    "/src/kc", "", None, 3, "a  b\n", "x" * 119, "x" * 120, "x" * 121,
+    "/home/dev/" + "very-long-folder/" * 12 + "checkout",
+    "/home/dev/" + "very-long-folder/" * 12 + "checkout-b",
+])
+def test_a_fact_compares_as_cores_own_facts_of_keeps_it(value: Any) -> None:
+    app_kinds = pytest.importorskip("kiro_crew.owner_actions.app_kinds")
+    decl = owner_actions.OWN["checkout.choose"]
+    kept = app_kinds.facts_of(decl, {"facts": {"path": value, "current": "/src/kc"}})
+    assert owner_actions.same_fact(kept["path"], value)
+    if isinstance(value, str) and len(value) > owner_actions.FACT_CHARS:
+        # Two long values that differ only past the cut never read as the same.
+        assert not owner_actions.same_fact(kept["path"], value + "-other")
+
+
+def test_a_list_fact_with_a_long_name_compares_as_core_keeps_it() -> None:
+    app_kinds = pytest.importorskip("kiro_crew.owner_actions.app_kinds")
+    decl = owner_actions.OWN["worktree.discard"]
+    long_name = "logs/" + "a-very-long-generated-name-" * 6 + "1.txt"
+    files = [f"f{i}.py" for i in range(25)] + [long_name]
+    kept = app_kinds.facts_of(decl, {"facts": {"worktree": "feat-a", "files": files, "tracked": "unchanged",
+                                               "commits": "none"}})
+    assert owner_actions.same_fact(kept["files"], files)
+    assert owner_actions.list_fact(files) == kept["files"]
+    assert not owner_actions.same_fact(kept["files"], [*files[:-1], long_name.replace("1.txt", "2.txt")])
 
 
 @pytest.mark.asyncio

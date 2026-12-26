@@ -4,7 +4,8 @@
  * the owner's alone:
  *
  *   GET  /api/apps/dev-fleet/source-list      -> SourceList
- *   POST /api/apps/dev-fleet/source-pod       <- { source, host?, stop_after?, confirm_fork? }, -> { ok, job }
+ *   POST /api/apps/dev-fleet/source-pod       <- { source, host?, stop_after?, confirm_fork?, confirm_head? }, -> { ok, job }
+ *     (a fork's pull request starts only with its number and the head commit the confirm named)
  *   GET  /api/apps/dev-fleet/source-pod?id=   -> { ok, job }
  *   GET  /api/apps/dev-fleet/source-moved     -> { ok, moved: [{ name, source, at, now }] }
  *
@@ -18,7 +19,8 @@ export type StopAfter = 'worktree' | 'build' | 'start'
 export const STOP_AFTER: StopAfter[] = ['worktree', 'build', 'start']
 
 export interface VersionRow { version: string; commit: string }
-export interface PrRow { number: number; title: string; author: string; head: string; fork: boolean }
+/** `commit` is the pull request's head commit as gh read it, `''` when it could not. */
+export interface PrRow { number: number; title: string; author: string; head: string; commit: string; fork: boolean }
 export interface ChannelRow {
   id: string; label: string; remote: string; versions: string[]; error: string; ownerOnly: boolean; pinned: boolean
 }
@@ -53,6 +55,8 @@ export interface MovedSource { name: string; source: string; at: string; now: st
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+/** A full commit id, or `''`: a fork's confirm names the whole commit it starts. */
+const oid = (v: unknown): string => (typeof v === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(v) ? v : '')
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 const versions = (v: unknown): VersionRow[] =>
   arr(v).flatMap((r) => (isObj(r) && str(r.version) ? [{ version: str(r.version), commit: str(r.commit) }] : []))
@@ -78,7 +82,7 @@ export function parseSourceList(b: unknown): SourceList {
     branches: arr(o.branches).flatMap((r) => (isObj(r) && str(r.name) ? [{ name: str(r.name), commit: str(r.commit) }] : [])),
     prs: Array.isArray(o.prs)
       ? o.prs.flatMap((p) => (isObj(p) && typeof p.number === 'number'
-        ? [{ number: p.number, title: str(p.title), author: str(p.author), head: str(p.head), fork: p.fork !== false }]
+        ? [{ number: p.number, title: str(p.title), author: str(p.author), head: str(p.head), commit: oid(p.commit), fork: p.fork !== false }]
         : []))
       : null,
     channels: arr(o.channels).flatMap((c) => (isObj(c) && str(c.id)
@@ -109,7 +113,9 @@ export async function fetchSources(): Promise<SourceList> {
   return parseSourceList(b)
 }
 
-export interface StartRequest { source: string; host?: string; stop_after: StopAfter; confirm_fork?: number }
+export interface StartRequest {
+  source: string; host?: string; stop_after: StopAfter; confirm_fork?: number; confirm_head?: string
+}
 
 /** Start a source chain; the gateway answers at once with the job to poll. */
 export async function startSource(req: StartRequest, fallback: string): Promise<SourceJob> {

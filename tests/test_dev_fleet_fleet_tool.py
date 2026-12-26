@@ -40,7 +40,7 @@ class Backend:
         self.answers: dict[str, tuple[int, Any]] = {
             "/fleet": (200, FLEET),
             "/worktree": (200, {"branch": "feat/a", "commits": [{"hash": "abc", "subject": "add a"}]}),
-            "/prune-candidates": (200, {"candidates": [{"name": "old"}], "kept": [{"name": "feat-b", "dirty": True}]}),
+            "/prune-candidates": (200, {"candidates": [{"name": "old", "code": "merged"}], "kept": [{"name": "feat-b", "dirty": True}]}),
             "/prune-status": (200, {"running": False}),
             "/pod/logs": (200, {"ok": True, "logs": "line one\nline two"}),
             "/run": (200, {"status": "done", "exit_code": 0, "output": ["built", "ok"]}),
@@ -81,7 +81,7 @@ async def test_the_reads_answer_from_the_backend(backend: Backend) -> None:
         'Worktree feat-a: {"branch": "feat/a", "commits": [{"hash": "abc"')
     assert backend.calls[-1][2] == {"name": "feat-a"}
     text = await _tool("pod_fleet", {"action": "merged"})
-    assert "1 merged worktree(s) prune removes" in text and "  old" in text and "  feat-b  has changes" in text
+    assert "1 worktree(s) prune removes" in text and "  old  merged" in text and "  feat-b  has changes" in text
     assert await _tool("pod_fleet", {"action": "logs", "worktree": "feat-a"}) == "Log of pod feat-a:\nline one\nline two"
     assert await _tool("pod_fleet", {"action": "run", "run_id": "r1"}) == "Run r1: done, exit code 0.\nbuilt\nok"
 
@@ -110,10 +110,26 @@ async def test_the_actions_inside_the_pages_limits_send_no_override(backend: Bac
     assert await _tool("pod_fleet", {"action": "remove", "worktree": "old"}) == "Removed worktree old."
     assert backend.calls[-1][3] == {"name": "old"}
     text = await _tool("pod_fleet", {"action": "prune"})
-    assert text.startswith("Removing 1 merged worktree(s): old.") and backend.calls[-1][3] == {"names": ["old"]}
+    assert text.startswith("Removing 1 worktree(s): old (merged).") and backend.calls[-1][3] == {"names": ["old"]}
     assert await _tool("pod_fleet", {"action": "dismiss", "worktree": "feat-b"}) == "Dismissed feat-b's provision run p9."
     assert backend.calls[-1][3] == {"name": "feat-b", "run_id": "p9"}
     assert (await _tool("pod_fleet", {"action": "dismiss", "worktree": "feat-a"})).startswith("Nothing to dismiss")
+
+
+@pytest.mark.asyncio
+async def test_prune_never_calls_a_closed_pull_requests_worktree_merged(backend: Backend) -> None:
+    backend.answers["/prune-candidates"] = (200, {"candidates": [
+        {"name": "old", "code": "merged"},
+        {"name": "gone", "code": "closed", "unmerged_commits": False},
+        {"name": "ahead", "code": "closed", "unmerged_commits": True},
+    ], "kept": []})
+    text = await _tool("pod_fleet", {"action": "merged"})
+    assert "  gone  pull request closed without a merge\n" in text + "\n"
+    assert "  ahead  pull request closed without a merge; it has commits main does not have" in text
+    assert "merged worktree" not in text
+    text = await _tool("pod_fleet", {"action": "prune"})
+    assert text.startswith("Removing 3 worktree(s): old (merged), gone (pull request closed without a merge), ")
+    assert "merged worktree" not in text
 
 
 @pytest.mark.asyncio

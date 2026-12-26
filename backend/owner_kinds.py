@@ -142,7 +142,18 @@ async def _source_facts(args: dict[str, Any]) -> dict[str, Any]:
         parsed = source_pods.parse_source(args.get("source"))
     except source_pods.SourceError as exc:
         raise Refused(exc.code, exc.text, 400) from None
-    return {"source": parsed.spelling, "host": _host_word(args)}
+    head = ""
+    if parsed.kind == "pr":
+        # The owner's yes names the commit, not only the number: its author can push after
+        # the owner looked, and the start refuses any other head (``fork_refusal``).
+        pr = await source_pods.read_pr(parsed.value)
+        head = pr.head_oid if pr is not None else ""
+        if not head:
+            raise Refused(
+                "fork_head_unknown",
+                f"The head commit of pull request #{parsed.value} could not be read, so the owner is not asked.",
+            )
+    return {"source": parsed.spelling, "host": _host_word(args), "head": head}
 
 
 async def _source(args: dict[str, Any], seen: dict[str, Any]) -> dict[str, Any]:
@@ -152,8 +163,9 @@ async def _source(args: dict[str, Any], seen: dict[str, Any]) -> dict[str, Any]:
     try:
         job = await source_pods.start(
             spelling, host=args.get("host"), stop_after=args.get("stop_after") or "start", caller="owner",
-            # The owner's yes names this one pull request: the page's confirm.
+            # The owner's yes names this one pull request at the head they saw: the page's confirm.
             confirm_fork=spelling.split(":", 1)[1] if spelling.startswith("pr:") else None,
+            confirm_head=now["head"] or None,
         )
     except source_pods.SourceError as exc:
         raise Refused(exc.code, exc.text) from None

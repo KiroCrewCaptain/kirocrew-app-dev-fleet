@@ -190,9 +190,23 @@ def test_a_fork_or_an_unknown_head_is_the_owners_after_a_confirm(cross: Any) -> 
     owner = sp.fork_refusal(pr, caller="owner")
     assert owner is not None and owner.code == "fork_needs_confirm"
     assert "stranger" in owner.text and "runs on this computer as you" in owner.text
-    assert sp.fork_refusal(pr, caller="owner", confirm_fork=6) is not None
-    assert sp.fork_refusal(pr, caller="owner", confirm_fork=5) is None
-    assert sp.fork_refusal(pr, caller="owner", confirm_fork="5") is None
+    assert sp.fork_refusal(pr, caller="owner", confirm_fork=6, confirm_head=D, head=D) is not None
+    assert sp.fork_refusal(pr, caller="owner", confirm_fork=5, confirm_head=D, head=D) is None
+    assert sp.fork_refusal(pr, caller="owner", confirm_fork="5", confirm_head=D, head=D) is None
+
+
+def test_a_yes_to_a_fork_names_the_commit_it_starts() -> None:
+    pr = sp.PullRequest(5, author="stranger", cross_repository=True)
+    codes = {
+        "number only": sp.fork_refusal(pr, caller="owner", confirm_fork=5, head=D),
+        "short head": sp.fork_refusal(pr, caller="owner", confirm_fork=5, confirm_head=D[:12], head=D),
+        "head unread": sp.fork_refusal(pr, caller="owner", confirm_fork=5, confirm_head=D, head=""),
+        "moved": sp.fork_refusal(pr, caller="owner", confirm_fork=5, confirm_head=C, head=D),
+    }
+    assert {k: v.code if v else None for k, v in codes.items()} == {
+        "number only": "fork_head_unconfirmed", "short head": "fork_head_unconfirmed",
+        "head unread": "fork_head_unknown", "moved": "fork_head_moved"}
+    assert sp.fork_refusal(pr, caller="owner", confirm_fork=5, confirm_head=D.upper(), head=D) is None
 
 
 @pytest.mark.parametrize(
@@ -645,10 +659,15 @@ def chain(remote: Remote, monkeypatch: pytest.MonkeyPatch) -> Chain:
         return list(c.registered)
 
     async def _record(path: str) -> dict | None:
-        return c.records.get(path)
+        return dict(c.records[path]) if path in c.records else None
+
+    async def _write(path: str, record: dict) -> None:
+        c.records[path] = dict(record)
 
     async def _add(_repo: str, resolved: sp.Resolved, name: str) -> str:
         c.added.append((name, resolved.oid, resolved.branch))
+        c.records[f"/repo/.worktrees/{name}"] = {"source": resolved.source.spelling, "ref": resolved.ref,
+                                                 "oid": resolved.oid}
         return f"/repo/.worktrees/{name}"
 
     async def _ff(path: str, oid: str, *, branch_mode: bool) -> None:
@@ -665,6 +684,7 @@ def chain(remote: Remote, monkeypatch: pytest.MonkeyPatch) -> Chain:
     monkeypatch.setattr(sp, "_preflight", _noop)
     monkeypatch.setattr(sp, "_registered", _registered)
     monkeypatch.setattr(sp, "read_record", _record)
+    monkeypatch.setattr(sp, "_write_record", _write)
     monkeypatch.setattr(sp, "_add_worktree", _add)
     monkeypatch.setattr(sp, "fast_forward", _ff)
     monkeypatch.setattr(sp, "_running", _running)
@@ -735,12 +755,59 @@ async def test_main_follows_one_worktree_by_its_record(chain: Chain) -> None:
 @pytest.mark.asyncio
 async def test_an_up_to_date_worktree_skips_the_build_and_a_running_pod(chain: Chain) -> None:
     chain.registered.append({"path": "/repo/.worktrees/feat-x", "branch": "refs/heads/feat/x", "head": B})
+    chain.records["/repo/.worktrees/feat-x"] = {"source": "branch:feat/x", "ref": "refs/heads/feat/x",
+                                                "built": B, "booted": B}
     chain.ff_raises = sp.SourceError("up_to_date", "The worktree is already at the source's newest commit.")
     chain.running.add("feat-x")
     view = await _finish(chain, "feat/x")
     assert view["status"] == "done" and chain.verbs == []
     assert _steps(view)["build"] == "skipped" and _steps(view)["start"] == "skipped"
     assert "already at" in view["detail"]
+
+
+def _current_at_b(chain: Chain, **marks: str) -> str:
+    """A worktree of feat/x already at its newest commit, with the record's *marks*."""
+    path = "/repo/.worktrees/feat-x"
+    chain.registered.append({"path": path, "branch": "refs/heads/feat/x", "head": B})
+    chain.records[path] = {"source": "branch:feat/x", "ref": "refs/heads/feat/x", **marks}
+    chain.ff_raises = sp.SourceError("up_to_date", "The worktree is already at the source's newest commit.")
+    return path
+
+
+@pytest.mark.asyncio
+async def test_a_worktree_at_the_commit_whose_build_failed_is_built_again(chain: Chain) -> None:
+    path = _current_at_b(chain)
+    chain.build_fails = True
+    failed = await _finish(chain, "feat/x")
+    assert failed["code"] == "build_failed" and "built" not in chain.records[path]
+    chain.build_fails = False
+    chain.verbs.clear()
+    view = await _finish(chain, "feat/x", stop_after="build")
+    assert view["status"] == "done" and _steps(view)["build"] == "done"
+    assert [v for v, _ in chain.verbs] == ["provision", "provision_status"]
+    assert chain.records[path]["built"] == B
+
+
+@pytest.mark.asyncio
+async def test_a_worktree_a_run_stopped_after_is_built_and_started_next_time(chain: Chain) -> None:
+    first = await _finish(chain, "feat/x", stop_after="worktree")
+    assert first["status"] == "done" and chain.verbs == []
+    path = "/repo/.worktrees/feat-x"
+    chain.registered.append({"path": path, "branch": "refs/heads/feat/x", "head": B})
+    chain.ff_raises = sp.SourceError("up_to_date", "The worktree is already at the source's newest commit.")
+    view = await _finish(chain, "feat/x")
+    assert view["status"] == "done" and _steps(view)["build"] == "done" and _steps(view)["start"] == "done"
+    assert [v for v, _ in chain.verbs] == ["provision", "provision_status", "up"]
+    assert (chain.records[path]["built"], chain.records[path]["booted"]) == (B, B)
+
+
+@pytest.mark.asyncio
+async def test_a_pod_still_on_an_older_commit_is_restarted(chain: Chain) -> None:
+    path = _current_at_b(chain, built=B, booted=A)
+    chain.running.add("feat-x")
+    view = await _finish(chain, "feat/x")
+    assert view["status"] == "done" and _steps(view)["build"] == "skipped" and _steps(view)["start"] == "done"
+    assert [v for v, _ in chain.verbs] == ["restart"] and chain.records[path]["booted"] == B
 
 
 @pytest.mark.asyncio
@@ -801,9 +868,24 @@ async def test_an_agent_is_refused_a_fork_and_the_owner_needs_the_confirm(chain:
     assert agent["code"] == "fork_needs_owner" and chain.fetched == []
     owner = await _finish(chain, "pr:9", caller="owner")
     assert owner["code"] == "fork_needs_confirm" and chain.fetched == []
-    ok = await _finish(chain, "pr:9", caller="owner", confirm_fork=9, stop_after="worktree")
+    number_only = await _finish(chain, "pr:9", caller="owner", confirm_fork=9, stop_after="worktree")
+    assert number_only["code"] == "fork_head_unconfirmed" and chain.fetched == []
+    ok = await _finish(chain, "pr:9", caller="owner", confirm_fork=9, confirm_head=D, stop_after="worktree")
     assert ok["status"] == "done" and chain.fetched == [("origin", "refs/pull/9/head")]
     assert chain.added == [("pr-9", D, "")]
+
+
+@pytest.mark.asyncio
+async def test_a_fork_whose_head_moved_before_the_pages_start_is_refused(chain: Chain, monkeypatch) -> None:
+    async def _pr(_n: str) -> sp.PullRequest:
+        return sp.PullRequest(9, "Fork change", "stranger", "patch-1", D, True, "OPEN")
+
+    monkeypatch.setattr(sp, "read_pr", _pr)
+    # The page showed C; the author pushed D before the owner pressed Start.
+    moved = await _finish(chain, "pr:9", caller="owner", confirm_fork=9, confirm_head=C, stop_after="worktree")
+    assert moved["status"] == "failed" and moved["code"] == "fork_head_moved"
+    assert D[:12] in moved["error"] and C[:12] in moved["error"]
+    assert chain.fetched == [] and chain.added == []
 
 
 @pytest.mark.asyncio
@@ -864,7 +946,7 @@ async def test_the_list_shows_recent_lines_and_counts_the_rest(chain: Chain, mon
     assert got["insider_newest"] == "0.17.0-rc.3" and got["stable_newest"] == "0.16.1"
     assert [r["version"] for r in got["lts"]] == ["0.3.0"]
     assert got["branches"] == [{"name": "feat/x", "commit": B[:12]}]
-    assert [(p["number"], p["fork"]) for p in got["prs"]] == [(9, True), (7, False)]
+    assert [(p["number"], p["fork"], p["commit"]) for p in got["prs"]] == [(9, True, D), (7, False, B)]
     assert got["channels"][0]["versions"] == ["2.1.0", "2.0.0"] and got["channels"][0]["owner_only"] is True
     assert got["note"] == sp.SOURCE_BUILD_NOTE
 
@@ -1019,10 +1101,11 @@ async def test_the_owner_starts_and_reads_a_job(page_ready: None, chain: Chain, 
     client = await _client(_page(""))
     try:
         r = await client.post("/api/apps/dev-fleet/source-pod",
-                              json={"source": "feat/x", "stop_after": "worktree", "confirm_fork": 3})
+                              json={"source": "feat/x", "stop_after": "worktree", "confirm_fork": 3,
+                                    "confirm_head": D})
         assert r.status == 200, await r.text()
         job = (await r.json())["job"]
-        assert seen["caller"] == "owner" and seen["confirm_fork"] == 3
+        assert seen["caller"] == "owner" and seen["confirm_fork"] == 3 and seen["confirm_head"] == D
         await async_wait_until(lambda: sp.job(job["id"]).status != "running", describe=lambda: sp.job(job["id"]).view())  # type: ignore[union-attr]
         read = await (await client.get(f"/api/apps/dev-fleet/source-pod?id={job['id']}")).json()
         assert read["job"]["status"] == "done" and read["job"]["name"] == "feat-x"

@@ -22,7 +22,7 @@ from . import checkout_lock, fleet_state, live, pod_cli, pod_trust, pods_seam, r
 from ._host import IS_WINDOWS, read_bytes_nofollow, sandboxed_argv_async, spawn_limited
 from .thread_pool import blocking_executor
 from .loop_lock import LoopBoundLock
-from ._vendored import POD_HOLD_BUDGET_SECS, SYSTEMCTL_STOP_WAIT_SECS
+from ._vendored import ENV_OVERRIDE_KEYS, POD_HOLD_BUDGET_SECS, RETIRED_ENV_KEYS, SYSTEMCTL_STOP_WAIT_SECS
 from .pod_cli import pod_env as _pod_env
 
 #: How long ``kirocrew pod down`` may run: the wait for the pod's lock while a
@@ -38,7 +38,17 @@ _POD_DOWN_TIMEOUT_SECS = math.ceil(POD_HOLD_BUDGET_SECS) + SYSTEMCTL_STOP_WAIT_S
 def _read_pin_strict(cfg: Any, name: str) -> tuple[bool, str | None]:
     """Read the pod's pinned CHECKOUT with failures PROPAGATED.
 
-    Returns ``(env_file_exists, checkout_or_none)``. Unlike the pod runtime's
+    Returns ``(env_file_exists, checkout_or_none)``; :func:`_read_env_strict` reads it."""
+    env = _read_env_strict(cfg, name)
+    if env is None:
+        return False, None
+    return True, env.get("CHECKOUT") or None
+
+
+def _read_env_strict(cfg: Any, name: str) -> dict[str, str] | None:
+    """The pod's env file as ``{key: value}``, None when there is none; failures PROPAGATED.
+
+    Unlike the pod runtime's
     ``read_env_file`` (which swallows OSError and returns ``{}``), a read
     failure raises — the caller must treat "file exists but cannot be
     positively read" as deny, never as "unpinned". The pin file must be a
@@ -48,7 +58,7 @@ def _read_pin_strict(cfg: Any, name: str) -> tuple[bool, str | None]:
     """
     env_path = cfg.env_file(name)
     if not env_path.exists():
-        return False, None
+        return None
     # TOCTOU-safe: O_NOFOLLOW open + fstat validation of the DESCRIPTOR
     # (symlink/regular-file/containment/sensitivity checked atomically
     # against the opened inode, not a raceable path). Raises -> caller denies.
@@ -61,18 +71,33 @@ def _read_pin_strict(cfg: Any, name: str) -> tuple[bool, str | None]:
     # otherwise ride on the first key, so a CHECKOUT pin on line one reads as
     # absent -- the same mark the pod runtime's ``_parse_env_text`` drops.
     text = data.decode("utf-8", errors="replace").removeprefix("\ufeff")
+    out: dict[str, str] = {}
     for ln in text.splitlines():
         ln = ln.strip()
         if not ln or ln.startswith("#") or "=" not in ln:
             continue
         key, val = ln.split("=", 1)
-        if key.strip() != "CHECKOUT":
-            continue
         raw = val.strip()
         if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
             raw = raw[1:-1]
-        return True, raw or None
-    return True, None
+        out.setdefault(key.strip(), raw)
+    return out
+
+
+async def _overrides_to_clear(name: str) -> bool:
+    """Whether ``pod up`` with no ``--env`` would clear an override pod *name* still has.
+
+    The CLI writes each override it is not given empty, so a running pod's next boot
+    drops it. A file that cannot be read reads as yes: the CLI is the one to judge it.
+    """
+    cfg = runtime._load_cfg()
+    if cfg is None:
+        return False
+    try:
+        env = await asyncio.get_running_loop().run_in_executor(blocking_executor(), _read_env_strict, cfg, name)
+    except Exception:  # noqa: BLE001 - unread: let the CLI record what it must
+        return True
+    return any((env or {}).get(key) for key in (*ENV_OVERRIDE_KEYS, *RETIRED_ENV_KEYS))
 
 
 def _same_checkout(pinned: str, path: str) -> bool:
@@ -199,6 +224,12 @@ def _limit_argv(memory: str, cpu: str) -> list[str]:
 
 #: What a start answers for a pod that already runs from this worktree's checkout.
 ALREADY_RUNNING_NOTE = "already running: it was started outside this action, and is left as it is"
+#: What it answers when that start also had settings to record for the pod's next boot.
+RECORDED_NOTE = (
+    "already running, and left running: the memory, cpu, env and sign_in given here (and any env "
+    "override this call clears) are recorded and take effect when the pod restarts (pod_restart; "
+    "on Windows, pod_down then pod_up)"
+)
 #: What a stop answers for a pod that was not running when it was asked.
 ALREADY_STOPPED_NOTE = "already stopped: it was stopped outside this action"
 
@@ -207,10 +238,11 @@ async def _already_running(name: str, path: str) -> dict | None:
     """The answer for a pod *name* already up from *path*, read fresh; else None.
 
     Pods belong to the computer, and another app or a terminal may have started this
-    one since the page last read it. ``pod up`` on a running pod restarts it, which
-    would cut whoever is using it, so a start reads the pod first and leaves a running
-    pod of this checkout as it is. A pod that cannot be read, or that runs from another
-    checkout, is the start's own checks' to refuse.
+    one since the page last read it. ``pod up`` on a running pod does not restart it: it
+    records the boot settings it is given for the next boot. So a start with nothing to
+    record answers here, and one with settings still runs the CLI (:func:`_pod_start`).
+    A pod that cannot be read, or that runs from another checkout, is the start's own
+    checks' to refuse.
     """
     if not runtime._POD_AVAILABLE:
         return None
@@ -240,14 +272,17 @@ async def _pod_start(name: str, verb: str, extra: list[str]) -> dict:
     """Run ``pod up`` or ``pod restart`` under the worktree's lock and reservation.
 
     ``up`` first reads the pod fresh (:func:`_already_running`): one that already runs
-    from this checkout is an ordinary answer, not a second start.
+    from this checkout is an ordinary answer when there is nothing to record or clear.
+    With *extra* settings, or an env override to clear, the CLI still runs, which records
+    them for the next boot and leaves the pod running; the answer says so.
     """
     target, ferr = await repository._find_worktree(name)
     if target is None:
         return {"ok": False, "error": ferr or f"unknown worktree: {name!r}"}
+    already = None
     if verb == "up":
         already = await _already_running(name, target["path"])
-        if already is not None:
+        if already is not None and not extra and not await _overrides_to_clear(name):
             return already
     worktree_lock = _wt_lock(name)
     if worktree_lock.locked():
@@ -263,7 +298,10 @@ async def _pod_start(name: str, verb: str, extra: list[str]) -> dict:
             async with live.pod_start_reservation(target["path"]) as reserved:
                 if not reserved:
                     return {"ok": False, "error": _POD_START_REFUSAL}
-                return await _pod_up_locked(name, verb, extra)
+                answer = await _pod_up_locked(name, verb, extra)
+    if already is not None and answer.get("ok"):
+        answer.update(code="recorded_for_next_boot", notice=RECORDED_NOTE)
+    return answer
 
 
 async def _pod_up_locked(name: str, verb: str = "up", extra: list[str] | None = None) -> dict:

@@ -694,7 +694,8 @@
         ],
         "facts": [
           "source",
-          "host"
+          "host",
+          "head"
         ]
       },
       {

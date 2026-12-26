@@ -200,8 +200,9 @@ how new pods sign in to Kiro.
    this computer. A source that has a worktree already reads **Update and rebuild**:
    Dev Fleet moves it forward only, and leaves it as it is, with the reason, when it
    has local changes or commits of its own. A pull request from another repository
-   (a fork) is marked, and starts only after you confirm, because its code then runs
-   on this computer as you. When a source moves on the remote, a line above the
+   (a fork) is marked, and starts only after you confirm the head commit the confirm
+   names, because its code then runs on this computer as you. If its author pushes
+   after you looked, the start is refused and names the new head. When a source moves on the remote, a line above the
    lists names the worktree and offers **Pull and rebuild**. A pod from source
    differs from the shipped build in three ways: a `main` or nightly pod reports the
    bare next version, it reports a source build, and it uses this computer's engine,
