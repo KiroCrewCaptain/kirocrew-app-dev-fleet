@@ -507,6 +507,8 @@ async def _worktree_remove_within(
 
     A removal done by then answers as usual. A longer one goes on, and the answer names
     a run (``GET /api/run?id=``) that says ``running`` until it ends, then how it ended.
+    The security event log gets that end as a row of its own: the request's row says only
+    ``started``.
     """
     task = asyncio.create_task(
         _worktree_remove(name, force, discard_untracked_paths=discard_untracked_paths)
@@ -523,15 +525,26 @@ async def _worktree_remove_within(
         runtime._RUNS[rid] = run
 
     def _record(ended: asyncio.Task) -> None:
+        ok, outcome, error = False, "failure", ""
         if ended.cancelled():
-            ok, line = False, "The removal was cut off by a shutdown; read the worktree list."
+            error = "cancelled"
+            line = "The removal was cut off by a shutdown; read the worktree list."
         elif ended.exception() is not None:
-            ok, line = False, f"The removal did not complete ({type(ended.exception()).__name__})."
+            error = type(ended.exception()).__name__
+            line = f"The removal did not complete ({error})."
         else:
             answer = ended.result()
             ok = bool(answer.get("ok"))
-            line = f"Removed worktree {name}." if ok else f"Not removed: {answer.get('error')}"
+            outcome = "success" if ok else "denied"
+            error = "" if ok else str(answer.get("error"))
+            line = f"Removed worktree {name}." if ok else f"Not removed: {error}"
         run.update(status="done", exit_code=0 if ok else 1, output=[runtime._redact(line)])
+        runtime._audit().record(
+            "dev_fleet_worktree_remove",
+            outcome,
+            resources=runtime._redact(name),
+            error=runtime._redact(error)[:200],
+        )
 
     task.add_done_callback(_record)
     return {"ok": True, "code": STILL_RUNNING, "run_id": rid}

@@ -255,7 +255,9 @@ how new pods sign in to Kiro.
 9. **Rebase.** **⋯ → Rebase onto base branch** moves the branch onto the latest
    main. If git finds a conflict, the rebase is undone and the row says so.
 10. **Make live.** **⋯ → Make live** switches your everyday Kiro Crew to run from
-   that checkout after a restart, and a banner offers **Switch back**.
+   that checkout after a restart, and a banner offers **Switch back**. As long as it
+   runs from a checkout, **Restore installed build** above the list goes back to the
+   Kiro Crew installed on this machine. It needs Kiro Crew 0.19.0 or later.
 11. **Clean up.** Choose **Prune merged**, read the review, tick what to remove and
     choose **Remove selected**, or **Cancel** to remove nothing.
 12. **Check a release.** **More actions → Create worktree from latest stable** opens

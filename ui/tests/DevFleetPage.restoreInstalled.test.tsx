@@ -67,13 +67,13 @@ describe('DevFleetPage Restore installed build', () => {
     )
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
     const note = await screen.findByTestId('restore-installed-build')
-    expect(note).toHaveTextContent('not the build installed on this machine')
+    expect(note).toHaveTextContent('The dashboard runs a worktree, not the installed build.')
     // Persistent: no dismiss control, unlike the Switch back banner.
     expect(within(note).queryByLabelText('Dismiss')).toBeNull()
 
     fireEvent.click(within(note).getByRole('button', { name: 'Restore installed build' }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/keeps running the worktree until you restart it/)).toBeInTheDocument()
+    expect(within(dialog).getByText('To finish, run kirocrew restart in a terminal outside any worktree folder.')).toBeInTheDocument()
     // Without a managed restart the dialog takes the button's words as its title,
     // so the two cannot disagree.
     expect(within(dialog).getAllByText('Stop using worktree')).toHaveLength(2)
@@ -87,13 +87,13 @@ describe('DevFleetPage Restore installed build', () => {
     expect(JSON.parse(posts[0].body)).toEqual({})
     expect(screen.queryByText('Restarting — reconnecting…')).toBeNull()
     const pending = await screen.findByTestId('restore-installed-pending')
-    expect(pending).toHaveTextContent('This dashboard still runs the worktree. Restart to finish restoring the installed build: kirocrew restart')
+    expect(pending).toHaveTextContent('Still running the worktree. To finish, run kirocrew restart outside any worktree folder.')
     expect(within(pending).getByText('kirocrew restart').tagName).toBe('CODE')
     // The × dismisses the notice itself: nothing takes its place.
     fireEvent.click(within(pending).getByLabelText('Dismiss'))
     expect(screen.queryByTestId('restore-installed-pending')).toBeNull()
     expect(screen.queryByTestId('restore-installed-restart-pending')).toBeNull()
-    expect(screen.queryByText(/Restart to finish restoring/)).toBeNull()
+    expect(screen.queryByText(/Still running the worktree/)).toBeNull()
   })
 
   it('drops the restore instruction once a later Make Live pins the pointer again', async () => {
@@ -131,7 +131,7 @@ describe('DevFleetPage Restore installed build', () => {
     serve(fleetWith({ live_target_pinned: false, restore_restart_pending: true }))
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
     const pending = await screen.findByTestId('restore-installed-pending')
-    expect(pending).toHaveTextContent('Restart to finish restoring the installed build')
+    expect(pending).toHaveTextContent('Still running the worktree')
     expect(pending).toHaveTextContent('kirocrew restart')
     expect(screen.queryByTestId('restore-installed-build')).toBeNull()
   })
@@ -160,7 +160,7 @@ describe('DevFleetPage Restore installed build', () => {
     const note = await screen.findByTestId('restore-installed-build')
     fireEvent.click(within(note).getByRole('button', { name: 'Restore installed build' }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/keeps running the worktree until you restart it/)).toBeInTheDocument()
+    expect(within(dialog).getByText('To finish, run kirocrew restart in a terminal outside any worktree folder.')).toBeInTheDocument()
   })
 
   it('stays available when worktree discovery fails but the gateway is pinned', async () => {
@@ -190,7 +190,7 @@ describe('DevFleetPage Restore installed build', () => {
     const note = await screen.findByTestId('restore-installed-build')
     fireEvent.click(within(note).getByRole('button', { name: 'Restore installed build' }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/already runs the build installed on this machine and nothing restarts/)).toBeInTheDocument()
+    expect(within(dialog).getByText('A Make live was staged but never ran, so nothing restarts.')).toBeInTheDocument()
     await act(async () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Restore installed build' }))
     })
@@ -205,8 +205,7 @@ describe('DevFleetPage Restore installed build', () => {
     const note = await screen.findByTestId('restore-installed-build')
     fireEvent.click(within(note).getByRole('button', { name: 'Restore installed build' }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/restarts the dashboard on the build installed/)).toBeInTheDocument()
-    expect(within(dialog).getByText(/change the Update channel again in Settings → About/)).toBeInTheDocument()
+    expect(within(dialog).getByText('Restarts the dashboard on the installed build. Your worktrees are kept.')).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Restore installed build' })).toBeInTheDocument()
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' })) })
     expect(posts).toHaveLength(0)

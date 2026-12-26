@@ -383,7 +383,7 @@ def _parse_state(payload: dict[str, Any]) -> live.PointerState:
     cancel = payload.get("staged_cancel_available")
     previous = payload.get("previous")
     verified = payload.get("live_verified", True)
-    # Level 104 fields: a gateway before it omits them, which reads as not pinned.
+    # App Kit level 117 fields: a gateway before it omits them, which reads as not pinned.
     pinned = payload.get("pinned", False)
     if not isinstance(pinned, bool):
         raise live.PointerUnavailable("gateway live-target route: 'pinned' is not a bool")

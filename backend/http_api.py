@@ -184,7 +184,9 @@ def _audited(tool_name: str):
     """Audit every Dev Fleet mutation to the security event log, once per request.
 
     The decision is made at the single response boundary of the handler:
-    2xx -> success, 4xx -> denied, 5xx/exception -> failure.  Target
+    2xx -> success, 4xx -> denied, 5xx/exception -> failure.  A removal answered
+    while it still runs -> started, and a second row says how it ended
+    (``worktree_ops._worktree_remove_within``).  Target
     worktree name is read from the JSON body without consuming the stream
     (handlers re-parse independently); values are redacted before logging.
     """
@@ -246,10 +248,13 @@ def _audited(tool_name: str):
                 # Handlers report refused/failed operations as {"ok": false}
                 # with HTTP 200 -- audit them as denied, never success.
                 outcome = "denied"
+            elif payload.get("code") == worktree_ops.STILL_RUNNING:
+                # Not known yet: the removal writes a second row when it ends.
+                outcome = "started"
             else:
                 outcome = "success"
             err = ""
-            if outcome != "success":
+            if outcome not in ("success", "started"):
                 err = runtime._redact(str(payload.get("error", "")))[:200] or f"http_{resp.status}"
             runtime._audit().record(
                 tool_name,

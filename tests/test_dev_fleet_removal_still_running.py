@@ -53,26 +53,37 @@ def removal(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(repository, "_valid_worktree_names", AsyncMock(return_value={"wt"}))
     monkeypatch.setattr(worktree_ops, "_worktree_remove", remove)
     monkeypatch.setattr(worktree_ops, "_REMOVE_ANSWER_SECS", 0.01)
+    state["rows"] = []
+
+    class _Audit:
+        def record(self, operation: str, outcome: str, *, resources: str = "", error: str = "") -> None:
+            state["rows"].append((operation, outcome, resources, error))
+
+    monkeypatch.setattr(runtime, "_audit", lambda: _Audit())
     return state
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer,exit_code,line", [
-    ({"ok": True}, 0, "Removed worktree wt."),
-    ({"ok": False, "error": "worktree has uncommitted changes"}, 1, "Not removed: worktree has uncommitted changes"),
+@pytest.mark.parametrize("answer,exit_code,line,ended", [
+    ({"ok": True}, 0, "Removed worktree wt.", ("success", "wt", "")),
+    ({"ok": False, "error": "worktree has uncommitted changes"}, 1, "Not removed: worktree has uncommitted changes",
+     ("denied", "wt", "worktree has uncommitted changes")),
 ])
 async def test_a_long_removal_answers_still_running_then_how_it_ended(
-    removal: dict[str, Any], answer: dict, exit_code: int, line: str,
+    removal: dict[str, Any], answer: dict, exit_code: int, line: str, ended: tuple[str, str, str],
 ) -> None:
     removal["answer"] = answer
     said = await _remove({"name": "wt", "force": True, "background": True, "discard_untracked_paths": ["a.txt"]})
     assert said["ok"] is True and said["code"] == "still_running", said
     assert (await _run(said["run_id"]))["status"] == "running"
+    # The event log never says success for a removal that may still be refused.
+    assert removal["rows"] == [("dev_fleet_worktree_remove", "started", "wt", "")]
     removal["gate"].set()
     await async_wait_until(lambda: runtime._RUNS[said["run_id"]]["status"] == "done")
     read = await _run(said["run_id"])
     assert (read["exit_code"], read["output"]) == (exit_code, [line])
     assert removal["calls"] == [("wt", True, ["a.txt"])]
+    assert removal["rows"][1:] == [("dev_fleet_worktree_remove", *ended)]
 
 
 @pytest.mark.asyncio
@@ -82,6 +93,7 @@ async def test_a_short_removal_answers_as_before(
     monkeypatch.setattr(worktree_ops, "_REMOVE_ANSWER_SECS", 30.0)
     removal["gate"].set()
     assert await _remove({"name": "wt", "background": True}) == {"ok": True}
+    assert removal["rows"] == [("dev_fleet_worktree_remove", "success", "wt", "")]
 
 
 @pytest.mark.asyncio
@@ -99,6 +111,7 @@ async def test_shutdown_cancels_a_removal_still_running(removal: dict[str, Any],
     assert tasks[0].done() and not worktree_ops._remove_tasks
     await async_wait_until(lambda: runtime._RUNS[said["run_id"]]["status"] == "done")
     assert runtime._RUNS[said["run_id"]]["exit_code"] == 1
+    assert [row[1:] for row in removal["rows"]] == [("started", "wt", ""), ("failure", "wt", "cancelled")]
 
 
 @pytest.mark.asyncio
@@ -107,4 +120,6 @@ async def test_the_agents_remove_names_the_run_of_a_removal_still_running(monkey
     monkeypatch.setattr(fleet_tool, "_backend", backend)
     said = (await fleet_tool._remove("wt", False))["text"]
     assert "still running" in said and "action=run run_id=ab12" in said and "Removed" not in said
+    # A restart of the backend forgets the run.
+    assert "action=worktree worktree=wt: not found means removed" in said
     assert backend.await_args.kwargs["body"] == {"name": "wt", "background": True}

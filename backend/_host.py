@@ -46,8 +46,7 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: The App Kit seam level that publishes every name in :data:`SDK_NAMES`, every
 #: keyword in :data:`SDK_KEYWORD_LEVELS`, every pod CLI form in :data:`CLI_LEVELS`,
 #: every route field in :data:`ROUTE_LEVELS` and every context seam in
-#: :data:`SEAM_LEVELS`. The newest is the live-target restore route and the pointer
-#: read's ``pinned`` and ``restore_restart_pending`` (104); below it are ``checkout_has_venv`` and
+#: :data:`SEAM_LEVELS`. The newest are ``checkout_has_venv`` and
 #: ``checkout_has_dist`` (100), the build checks ``pod up`` makes, read for any
 #: checkout; below them ``spawn_python`` (87), the start of this interpreter on a file
 #: pinned by its sha256, which runs the sync runner; ``ctx.pods`` (79), the gateway's
@@ -70,7 +69,7 @@ SDK = "kiro_crew.apps.backend_sdk"
 #: tier lookups (22), the no-reparse open (21), the fixed-folder git and system tool
 #: lookups (``trusted_git_bin``, ``trusted_system_bin``, 18), the git hook-name scans
 #: and their refusal (17), and the rest of the SDK, the sandbox preparation among it (7).
-REQUIRED_SDK_LEVEL = 104
+REQUIRED_SDK_LEVEL = 100
 
 #: Keywords this app passes that the SDK published after the name they belong to, with
 #: the level of each. The SDK's own ``_KEYWORD_LEVELS`` leaves out ``git`` (every tree
@@ -93,11 +92,7 @@ CLI_LEVELS: dict[str, int] = {
 #: The fields of Kiro Crew's own routes this app reads that an App Kit level added, with
 #: the level of each. A gateway older than that answers without them, so the level is how
 #: this app says it needs them; like the CLI forms, they are stated here.
-ROUTE_LEVELS: dict[str, int] = {
-    "GET /api/gateway/live-target service": 78,
-    "GET /api/gateway/live-target pinned": 104,
-    "POST /api/gateway/live-target/restore": 104,
-}
+ROUTE_LEVELS: dict[str, int] = {"GET /api/gateway/live-target service": 78}
 
 
 #: The backend SDK names this app uses, each the gateway's own spelling.
@@ -255,6 +250,10 @@ OPTIONAL_SEAM_LEVELS: dict[str, int] = {
     # ``ctx.require_owner(..., host_only=True)``: the machine's owner alone, a Shared Crew
     # teammate refused. Below it a host-only route refuses everyone (:func:`require_owner`).
     "require_owner.host_only": 115,
+    # Read by its fields, never gated: ``pinned`` and ``restore_restart_pending`` of the
+    # gateway's live-target read (``pointer_broker``), sent with its restore route. A
+    # gateway below it sends neither, so the page offers no "Restore installed build".
+    "live_target.restore": 117,
 }
 
 _ctx: Any = None

@@ -789,7 +789,7 @@ def _core_up(fill: bool) -> dict[str, Any]:
     whole_note, fill_command, redacted, _ = _core_note_parts()
     boundary, head = _IDS[:2], _IDS[2]
     command = fill_command("/w/x", boundary, head, "origin")
-    note = whole_note([SimpleNamespace(path="a.py", current_size=2_500_000, size_read=True)], command, 900)
+    note = whole_note([SimpleNamespace(path="a.py", current_size=2_500_000, size_read=True, checked=True)], command, 900)
     view: dict[str, Any] = {"mode": "bundle", "pack": "whole", "sent_bytes": 900, "timings": {"build": 1.0},
                             "pack_note": redacted(note)}
     if fill:
