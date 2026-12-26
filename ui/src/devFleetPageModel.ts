@@ -332,8 +332,8 @@ export interface Worktree {
   // Set by the page on a row shown under a remote host: its pod runs there, and
   // when the link Open made to it closes (epoch ms), while one is open.
   remote_host?: string
-  /** The other hosts a pod of this worktree runs on, by name (`, `-joined); unset when none. */
-  runs_elsewhere?: string
+  /** The other hosts with a pod of this worktree, each with what its last status read says; unset when none. */
+  runs_elsewhere?: { host: string; phase: 'running' | 'starting' | 'failed' | 'stopped' | 'reading' | 'unknown' }[]
   remote_link_expires?: number
   /** On a remote host: the phase its pod is in, the commit it was shipped, and whether uncommitted changes stayed behind. */
   remote_phase?: string

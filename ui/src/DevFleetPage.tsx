@@ -49,7 +49,7 @@ import { MovedSourcesStrip, SourcePickerDialog, type SourcePreset } from './DevF
 import { ReasonText, outcomeToast, reasonSummary, remoteFailureReason } from './devFleetReason'
 import { DEV_FLEET_CSS } from './DevFleetPageStyles'
 import {
-  fetchHosts, remoteRow, fetchRemotePod, closeRemoteLink, hostHasPodRoom, hostTakesPods, fetchRemotePodLogs, fetchSignIn, hostsPollMs, remotePodPollMs, type RemotePodState, removeHost as removeHostCall, forgetHost as forgetHostCall, podIsOnHost, LOCAL_HOST_ID, type Host,
+  fetchHosts, remoteRow, fetchRemotePod, closeRemoteLink, hostHasPodRoom, hostTakesPods, fetchRemotePodLogs, fetchSignIn, hostsPollMs, remotePodPollMs, podPhaseWord, type PodPhaseWord, type RemotePodState, removeHost as removeHostCall, forgetHost as forgetHostCall, podIsOnHost, LOCAL_HOST_ID, type Host,
   remoteSendOf, type RemoteSend,
 } from './devFleetHosts'
 import { detachHost } from './devFleetAttach'
@@ -402,6 +402,27 @@ export default function DevFleetPage() {
     remotePodUnread[podName] = !remotePodReads[i]?.data && !!remotePodReads[i]?.error
   })
   remoteInFlightRef.current = Object.values(remotePods).some((s) => !s || s.inFlight)
+  // The pods on every other remote host, read the same way (the same query per pod), so a
+  // row and the rail say what each is doing there, not that it runs.
+  const otherPodKeys = remotePodsOn && hostsState?.available
+    ? hostsState.hosts.filter((h) => h.kind !== 'local' && h.id !== chosenRemote?.id && !h.removing)
+      .flatMap((h) => h.podNames.map((podName) => ({ job: h.jobId || h.id, podName })))
+    : []
+  const otherPodReads = useQueries({
+    queries: otherPodKeys.map(({ job, podName }) => ({
+      queryKey: appQueryKey('host-pod', job, podName),
+      queryFn: () => fetchRemotePod(job, podName),
+      refetchInterval: (query: { state: { data?: RemotePodState } }) => remotePodPollMs(query.state.data, pageVisible),
+      refetchIntervalInBackground: false,
+      retry: false,
+    })),
+  })
+  const podRead: Record<string, { data?: RemotePodState; failed: boolean }> = {}
+  otherPodKeys.forEach(({ job, podName }, i) => {
+    podRead[job + '/' + podName] = { data: otherPodReads[i]?.data, failed: !otherPodReads[i]?.data && !!otherPodReads[i]?.error }
+  })
+  const chosenJob = remoteHostId()
+  if (chosenJob) for (const podName of remotePodNames) podRead[chosenJob + '/' + podName] = { data: remotePods[podName], failed: remotePodUnread[podName] }
   // When a remote launch's phase was first seen, for the provision strip's clock.
   const remoteStartedRef = useRef<Record<string, number>>({})
   const [remoteDismissed, setRemoteDismissed] = useState<Record<string, boolean>>({})
@@ -1394,6 +1415,8 @@ export default function DevFleetPage() {
   const remotes = hostList
     .filter((h) => h.kind !== 'local' && !offRail.includes(h.id))
     .map((h) => (forgetAt[h.id] ? { ...h, forgetAllowedAt: forgetAt[h.id] } : h))
+    // Every status read of its pods failed: the host's "Online" is not known any more.
+    .map((h) => (h.podNames.length && h.podNames.every((n) => podRead[(h.jobId || h.id) + '/' + n]?.failed) ? { ...h, unreachable: true } : h))
   const selectedRemote = selectedHost && selectedHost !== localId ? remotes.find((h) => h.id === selectedHost) ?? null : null
   const hostId = selectedRemote?.id ?? localId
   const localPods = wts.filter((w) => !w.is_main && w.running && podIsOnHost(w, localId, localId)).length
@@ -1416,10 +1439,11 @@ export default function DevFleetPage() {
     : others.filter((w) => w.running && podIsOnHost(w, hostId, localId)).map(unceiled)
   // The other hosts a pod of a worktree runs on, by name: a row says so, whichever host is chosen.
   const localName = hostList.find((h) => h.kind === 'local')?.name ?? ''
-  const elsewhere = (w: Worktree): string | undefined => {
-    const names = remotes.filter((h) => h.id !== hostId && h.podNames.includes(w.name)).map((h) => h.name)
-    if (selectedRemote && w.running && podIsOnHost(w, localId, localId)) names.unshift(localName || i18nT('pages.devFleetPage.this_computer'))
-    return names.length ? names.join(', ') : undefined
+  const elsewhere = (w: Worktree): { host: string; phase: PodPhaseWord }[] | undefined => {
+    const on = remotes.filter((h) => h.id !== hostId && h.podNames.includes(w.name))
+      .map((h) => { const r = podRead[(h.jobId || h.id) + '/' + w.name]; return { host: h.name, phase: podPhaseWord(r?.data, !!r?.failed) } })
+    if (selectedRemote && w.running && podIsOnHost(w, localId, localId)) on.unshift({ host: localName || i18nT('pages.devFleetPage.this_computer'), phase: 'running' })
+    return on.length ? on : undefined
   }
   const branches = (selectedRemote
     // On a host a row is that worktree with no pod THERE: its pod on this computer is

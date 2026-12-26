@@ -1078,6 +1078,26 @@ describe('the row follows the chosen host', () => {
     expect(within(rowOf('feat-b')).queryByTestId('fleet-runs-elsewhere-feat-b')).toBeNull()
   })
 
+  it('on this computer, a row says a failed pod on a host failed, not that it runs', async () => {
+    install(onHost({ status: 'failed', phase: 'failed', in_flight: false, failed: true, error: 'timed_out' }))
+    renderPage()
+    await waitFor(() => expect(within(rowOf('feat-a')).getByTestId('fleet-runs-elsewhere-feat-a')).toHaveTextContent('On build-1: Failed'))
+  })
+
+  it('a host whose pod reads all fail is not shown Online', async () => {
+    install((u, m, b) => {
+      if (u.includes('/fleet')) return res(FLEET)
+      if (u.endsWith(HOSTS_URL) && m === 'GET') return res(hostsBody([host()]))
+      if (u.endsWith(HOST_POD_URL) && (b as { verb?: string })?.verb === 'status') return res({ ok: false, code: 'host_failed', error: 'The host call did not complete.' }, 409)
+      return null
+    })
+    renderPage()
+    await waitFor(() => expect(within(rowOf('feat-a')).getByTestId('fleet-runs-elsewhere-feat-a')).toHaveTextContent('On build-1: State unknown'))
+    const rail = screen.getByTestId('fleet-host-rail')
+    expect(within(rail).queryByText(/^Online/)).toBeNull()
+    expect(within(rail).getByText(/State unknown/)).toBeInTheDocument()
+  })
+
   it('shows what the last send was, present included, whoever started the pod', async () => {
     install(onHost({ status: 'up', phase: 'up', send: { mode: 'present', pack: '', sent_bytes: 0, seconds: 4.1, timings: { check: 0.3 }, pack_note: '' } }))
     await choose()

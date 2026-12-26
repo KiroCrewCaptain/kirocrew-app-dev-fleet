@@ -128,6 +128,15 @@ function stageHint(w: Worktree, stage: Stage, podsAvailable: boolean): string {
 }
 
 /** How a running pod signed in, as a chip: the same on this computer and on a host. */
+/** A pod on another host, as a row here says it: its last status read's word. */
+const ELSEWHERE_PHASE: Record<string, () => string> = {
+  running: () => i18nT('pages.devFleetPage.stage_running'),
+  starting: () => i18nT('pages.devFleetPage.host_starting'),
+  failed: () => i18nT('pages.devFleetPage.failed'),
+  stopped: () => i18nT('pages.devFleetPage.host_stopped'),
+  reading: () => i18nT('pages.devFleetPage.pod_reading'),
+  unknown: () => i18nT('pages.devFleetPage.pod_state_unknown'),
+}
 const SIGN_IN_CHIP: Record<string, () => string> = {
   host: () => i18nT('pages.devFleetPage.pod_sign_in_host'),
   api_key: () => i18nT('pages.devFleetPage.pod_sign_in_api_key'),
@@ -371,7 +380,9 @@ function Row({ w, c }: { w: Worktree; c: DevFleetListCtx }) {
             </Clickable>
             {w.dirty ? <span title={i18nT('pages.devFleetPage.uncommitted_changes')} style={{ color: 'var(--warn)' }}>{'\u2022'}<span className="dfl-sr">{i18nT('pages.devFleetPage.uncommitted_changes')}</span></span> : null}
             <LiveBadges w={w} c={c} />
-            {w.runs_elsewhere ? <span className="dfl-tag" data-testid={`fleet-runs-elsewhere-${w.name}`}>{i18nT('pages.devFleetPage.remote_phase', { host: w.runs_elsewhere, phase: i18nT('pages.devFleetPage.stage_running') })}</span> : null}
+            {w.runs_elsewhere ? <span className="dfl-tag" data-testid={`fleet-runs-elsewhere-${w.name}`}
+              data-tone={w.runs_elsewhere.some((e) => e.phase === 'failed') ? 'warn' : undefined}>
+              {w.runs_elsewhere.map((e) => i18nT('pages.devFleetPage.remote_phase', { host: e.host, phase: ELSEWHERE_PHASE[e.phase]() })).join(' \u00b7 ')}</span> : null}
           </div>
           {/* The branch when it is not the row's name, and a running pod's port and readout. */}
           {branchText(w) || w.running ? (

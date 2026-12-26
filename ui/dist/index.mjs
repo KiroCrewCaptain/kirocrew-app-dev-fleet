@@ -3266,6 +3266,15 @@ function stageHint(w, stage, podsAvailable) {
 	return i18nT("pages.devFleetPage.pr_merged");
 }
 /** How a running pod signed in, as a chip: the same on this computer and on a host. */
+/** A pod on another host, as a row here says it: its last status read's word. */
+var ELSEWHERE_PHASE = {
+	running: () => i18nT("pages.devFleetPage.stage_running"),
+	starting: () => i18nT("pages.devFleetPage.host_starting"),
+	failed: () => i18nT("pages.devFleetPage.failed"),
+	stopped: () => i18nT("pages.devFleetPage.host_stopped"),
+	reading: () => i18nT("pages.devFleetPage.pod_reading"),
+	unknown: () => i18nT("pages.devFleetPage.pod_state_unknown")
+};
 var SIGN_IN_CHIP = {
 	host: () => i18nT("pages.devFleetPage.pod_sign_in_host"),
 	api_key: () => i18nT("pages.devFleetPage.pod_sign_in_api_key"),
@@ -3671,10 +3680,11 @@ function Row({ w, c }) {
 							w.runs_elsewhere ? /* @__PURE__ */ jsx("span", {
 								className: "dfl-tag",
 								"data-testid": `fleet-runs-elsewhere-${w.name}`,
-								children: i18nT("pages.devFleetPage.remote_phase", {
-									host: w.runs_elsewhere,
-									phase: i18nT("pages.devFleetPage.stage_running")
-								})
+								"data-tone": w.runs_elsewhere.some((e) => e.phase === "failed") ? "warn" : void 0,
+								children: w.runs_elsewhere.map((e) => i18nT("pages.devFleetPage.remote_phase", {
+									host: e.host,
+									phase: ELSEWHERE_PHASE[e.phase]()
+								})).join(" · ")
 							}) : null
 						]
 					}),
@@ -5018,6 +5028,13 @@ function hostsPollMs(state, remoteInFlight, visible) {
 	if (!visible || !state?.available) return false;
 	return state.hosts.some(hostInProgress) || remoteInFlight ? HOSTS_LAUNCH_POLL_MS : HOSTS_IDLE_POLL_MS;
 }
+function podPhaseWord(s, readFailed) {
+	if (!s) return readFailed ? "unknown" : "reading";
+	if (s.failed || s.status === "failed") return "failed";
+	if (s.status === "up" && !s.inFlight) return s.stuck ? "unknown" : "running";
+	if (s.inFlight || s.stuck) return "starting";
+	return "stopped";
+}
 /** A remote pod's poll interval, or false to stop. */
 function remotePodPollMs(state, visible) {
 	if (!visible) return false;
@@ -5173,7 +5190,7 @@ function hostPhase(h) {
 		case "pending":
 		case "running": return "starting";
 		case "awaiting_signin": return "needs_sign_in";
-		case "done": return !h.live ? "stopped" : h.signinFailed ? "online_unsigned" : "online";
+		case "done": return !h.live ? "stopped" : h.signinFailed ? "online_unsigned" : h.unreachable ? "unreachable" : "online";
 		case "failed": return "failed";
 		case "cancelled": return "cancelled";
 		default: return "unknown";
@@ -5213,6 +5230,7 @@ var activeStep = (h) => h.steps.find((s) => s.state === "active");
 var TONES = {
 	online: "ok",
 	online_unsigned: "warn",
+	unreachable: "warn",
 	starting: "warn",
 	removing: "muted",
 	removal_failed: "danger",
@@ -5323,6 +5341,7 @@ var TONE_COLOR = {
 var PHASE_LABEL = {
 	online: () => i18nT("pages.devFleetPage.host_online"),
 	online_unsigned: () => i18nT("pages.devFleetPage.host_up_unsigned"),
+	unreachable: () => i18nT("pages.devFleetPage.pod_state_unknown"),
 	removing: () => i18nT("pages.devFleetPage.host_removing_state"),
 	removal_failed: () => i18nT("pages.devFleetPage.host_removal_failed"),
 	nothing_created: () => i18nT("pages.devFleetPage.host_nothing_created"),
@@ -8119,6 +8138,29 @@ function DevFleetPage() {
 		remotePodUnread[podName] = !remotePodReads[i]?.data && !!remotePodReads[i]?.error;
 	});
 	remoteInFlightRef.current = Object.values(remotePods).some((s) => !s || s.inFlight);
+	const otherPodKeys = remotePodsOn && hostsState?.available ? hostsState.hosts.filter((h) => h.kind !== "local" && h.id !== chosenRemote?.id && !h.removing).flatMap((h) => h.podNames.map((podName) => ({
+		job: h.jobId || h.id,
+		podName
+	}))) : [];
+	const otherPodReads = useQueries({ queries: otherPodKeys.map(({ job, podName }) => ({
+		queryKey: appQueryKey("host-pod", job, podName),
+		queryFn: () => fetchRemotePod(job, podName),
+		refetchInterval: (query) => remotePodPollMs(query.state.data, pageVisible),
+		refetchIntervalInBackground: false,
+		retry: false
+	})) });
+	const podRead = {};
+	otherPodKeys.forEach(({ job, podName }, i) => {
+		podRead[job + "/" + podName] = {
+			data: otherPodReads[i]?.data,
+			failed: !otherPodReads[i]?.data && !!otherPodReads[i]?.error
+		};
+	});
+	const chosenJob = remoteHostId();
+	if (chosenJob) for (const podName of remotePodNames) podRead[chosenJob + "/" + podName] = {
+		data: remotePods[podName],
+		failed: remotePodUnread[podName]
+	};
 	const remoteStartedRef = useRef({});
 	const [remoteDismissed, setRemoteDismissed] = useState({});
 	const [openLinks, setOpenLinks] = useState({});
@@ -9258,6 +9300,9 @@ function DevFleetPage() {
 	const remotes = hostList.filter((h) => h.kind !== "local" && !offRail.includes(h.id)).map((h) => forgetAt[h.id] ? {
 		...h,
 		forgetAllowedAt: forgetAt[h.id]
+	} : h).map((h) => h.podNames.length && h.podNames.every((n) => podRead[(h.jobId || h.id) + "/" + n]?.failed) ? {
+		...h,
+		unreachable: true
 	} : h);
 	const selectedRemote = selectedHost && selectedHost !== localId ? remotes.find((h) => h.id === selectedHost) ?? null : null;
 	const hostId = selectedRemote?.id ?? localId;
@@ -9280,9 +9325,18 @@ function DevFleetPage() {
 	})) : others.filter((w) => w.running && podIsOnHost(w, hostId, localId)).map(unceiled);
 	const localName = hostList.find((h) => h.kind === "local")?.name ?? "";
 	const elsewhere = (w) => {
-		const names = remotes.filter((h) => h.id !== hostId && h.podNames.includes(w.name)).map((h) => h.name);
-		if (selectedRemote && w.running && podIsOnHost(w, localId, localId)) names.unshift(localName || i18nT("pages.devFleetPage.this_computer"));
-		return names.length ? names.join(", ") : void 0;
+		const on = remotes.filter((h) => h.id !== hostId && h.podNames.includes(w.name)).map((h) => {
+			const r = podRead[(h.jobId || h.id) + "/" + w.name];
+			return {
+				host: h.name,
+				phase: podPhaseWord(r?.data, !!r?.failed)
+			};
+		});
+		if (selectedRemote && w.running && podIsOnHost(w, localId, localId)) on.unshift({
+			host: localName || i18nT("pages.devFleetPage.this_computer"),
+			phase: "running"
+		});
+		return on.length ? on : void 0;
 	};
 	const branches = (selectedRemote ? others.filter((w) => !remoteNames.has(w.name)).map((w) => ({
 		...w,

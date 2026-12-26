@@ -39,6 +39,7 @@ const TONE_COLOR: Record<HostTone, string> = {
 const PHASE_LABEL: Record<HostPhase, (status: string) => string> = {
   online: () => i18nT('pages.devFleetPage.host_online'),
   online_unsigned: () => i18nT('pages.devFleetPage.host_up_unsigned'),
+  unreachable: () => i18nT('pages.devFleetPage.pod_state_unknown'),
   removing: () => i18nT('pages.devFleetPage.host_removing_state'),
   removal_failed: () => i18nT('pages.devFleetPage.host_removal_failed'),
   nothing_created: () => i18nT('pages.devFleetPage.host_nothing_created'),

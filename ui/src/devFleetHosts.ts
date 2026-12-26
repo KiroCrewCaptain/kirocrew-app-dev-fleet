@@ -95,6 +95,8 @@ export interface Host {
   /** The pods Dev Fleet runs on the host, by worktree name (the `hosts.pod` level). */
   podNames: string[]
   pods: number
+  /** Set by the page: every status read of this host's pods failed, so "Online" is not known. */
+  unreachable?: boolean
   /** `api_key`, `skip`, `device_code`, or `''` when the gateway does not say. */
   signIn: string
   /** Up, but the hand-over of the saved key failed: `error` says why. */
@@ -608,6 +610,17 @@ export function hostsPollMs(state: HostsState | undefined, remoteInFlight: boole
   return state.hosts.some(hostInProgress) || remoteInFlight ? HOSTS_LAUNCH_POLL_MS : HOSTS_IDLE_POLL_MS
 }
 
+/** What a pod on another host is doing, as a row elsewhere says it: from its last status
+ *  read, never assumed running. */
+export type PodPhaseWord = 'running' | 'starting' | 'failed' | 'stopped' | 'reading' | 'unknown'
+export function podPhaseWord(s: RemotePodState | undefined, readFailed: boolean): PodPhaseWord {
+  if (!s) return readFailed ? 'unknown' : 'reading'
+  if (s.failed || s.status === 'failed') return 'failed'
+  if (s.status === 'up' && !s.inFlight) return s.stuck ? 'unknown' : 'running'
+  if (s.inFlight || s.stuck) return 'starting'
+  return 'stopped'
+}
+
 /** A remote pod's poll interval, or false to stop. */
 export function remotePodPollMs(state: RemotePodState | undefined, visible: boolean): number | false {
   if (!visible) return false
@@ -745,7 +758,7 @@ export async function forgetHost(jobId: string): Promise<ForgetResult> {
 }
 
 /** Where a host is in its life, as the rail reads it out. */
-export type HostPhase = 'online' | 'online_unsigned' | 'starting' | 'needs_sign_in' | 'removing' | 'removal_failed' | 'nothing_created' | 'stopped' | 'failed' | 'cancelled' | 'unknown'
+export type HostPhase = 'online' | 'online_unsigned' | 'unreachable' | 'starting' | 'needs_sign_in' | 'removing' | 'removal_failed' | 'nothing_created' | 'stopped' | 'failed' | 'cancelled' | 'unknown'
 
 export function hostPhase(h: Host): HostPhase {
   if (h.kind === 'local') return 'online'
@@ -756,7 +769,7 @@ export function hostPhase(h: Host): HostPhase {
   switch (h.status) {
     case 'pending': case 'running': return 'starting'
     case 'awaiting_signin': return 'needs_sign_in'
-    case 'done': return !h.live ? 'stopped' : h.signinFailed ? 'online_unsigned' : 'online'
+    case 'done': return !h.live ? 'stopped' : h.signinFailed ? 'online_unsigned' : h.unreachable ? 'unreachable' : 'online'
     case 'failed': return 'failed'
     case 'cancelled': return 'cancelled'
     default: return 'unknown'
@@ -798,7 +811,7 @@ export const activeStep = (h: Host): HostStep | undefined => h.steps.find((s) =>
 /** How the rail colours a host's phase. */
 export type HostTone = 'ok' | 'warn' | 'danger' | 'muted'
 const TONES: Record<HostPhase, HostTone> = {
-  online: 'ok', online_unsigned: 'warn', starting: 'warn', removing: 'muted', removal_failed: 'danger', nothing_created: 'muted', needs_sign_in: 'warn', failed: 'danger', stopped: 'muted', cancelled: 'muted', unknown: 'muted',
+  online: 'ok', online_unsigned: 'warn', unreachable: 'warn', starting: 'warn', removing: 'muted', removal_failed: 'danger', nothing_created: 'muted', needs_sign_in: 'warn', failed: 'danger', stopped: 'muted', cancelled: 'muted', unknown: 'muted',
 }
 export const hostTone = (p: HostPhase): HostTone => TONES[p]
 
