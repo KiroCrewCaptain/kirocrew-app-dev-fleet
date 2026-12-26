@@ -1,7 +1,7 @@
 /**
  * One worktree row's parts: its action buttons, the Pull+Build and provision
  * steppers, the running pod's readout, the provision log panel and the
- * expanded detail panel. The facade's `renderRow` lays them out.
+ * expanded detail panel. `DevFleetPageList.tsx` lays them out.
  */
 import {
   useState, useRef, useEffect, type CSSProperties, type ReactNode, type Dispatch, type SetStateAction,
@@ -11,16 +11,17 @@ import { Clickable } from './host/ui'
 import { ErrorNotice } from './host/ui'
 import {
   RefreshCw, Play, Square, ExternalLink, Trash2, LoaderCircle, Check, Video, X, RotateCw, FileText, GitCommit,
-  Rocket,
+  Rocket, Hammer, GitBranch,
 } from 'lucide-react'
 import { i18nT } from './i18n'
 import { fmtBytes, fmtNumber, fmtPercent, fmtUnit } from './host/format'
 import {
   filterStepMarkers, syncFailureTail, lastLine, provPhase, fmtElapsed, memColor, type PodResources,
   type IssueRef, type TicketRef, type Worktree, type UndoTarget, type FleetData, type SyncRun, type ProvRun,
-  type RebaseResult,
+  type RebaseResult, stageOf,
 } from './devFleetPageModel'
 import { MenuBtn, ConfirmBtn } from './DevFleetPageMenus'
+import { splitReason } from './devFleetReason'
 
 // Auto-scrolling <pre> for the FULL provision log (mirrors the sync log panel's
 // styling). Sticks to the bottom while output is still streaming.
@@ -30,7 +31,7 @@ export function ProvLogPre({ lines, streaming }: { lines: string[]; streaming: b
     if (streaming && ref.current) ref.current.scrollTop = ref.current.scrollHeight
   }, [lines, streaming])
   return (
-    <pre ref={ref} style={{ margin: '2px 0 8px 32px', padding: '8px 10px', maxHeight: 180, overflow: 'auto', fontSize: 11, lineHeight: 1.45, background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 8, whiteSpace: 'pre-wrap', wordBreak: 'break-all', minWidth: 640 } as CSSProperties}>{filterStepMarkers(lines).join('\n') || '(no output yet)'}</pre>
+    <pre ref={ref} className="dfl-log">{filterStepMarkers(lines).join('\n') || i18nT('pages.devFleetPage.no_output_yet')}</pre>
   )
 }
 
@@ -154,9 +155,10 @@ export function DetailPanel({ w, d, busy, refreshing, onRemove, onLoadLogs, logs
         </div>
       ) : null}
       {d.disk_mb != null ? <div style={mutedSm}>{i18nT('pages.devFleetPage.disk')} {fmtUnit(d.disk_mb, 'megabyte', { maximumFractionDigits: 0 })}</div> : null}
-      {d.pod_running ? (
-        <div style={mutedSm}>
-          {i18nT('pages.devFleetPage.pod_running_on')}{d.pod_port || '?'}
+      {/* The port only when it is known; never a placeholder for one. */}
+      {d.pod_running && d.pod_port ? (
+        <div style={mutedSm} data-testid={`fleet-pod-port-${w.name}`}>
+          {i18nT('pages.devFleetPage.pod_running_on')}{d.pod_port}
         </div>
       ) : null}
       {/* Full per-pod resource breakdown for a running pod. Each line renders
@@ -208,7 +210,7 @@ export function DetailPanel({ w, d, busy, refreshing, onRemove, onLoadLogs, logs
 export function DevFleetRowActions({
   w, fleet, busy, rebaseResult, syncRun, gatewayMutating, liveStateUnknown, stagedWorktree, liveWorktree,
   dismissRebaseResult, act, launchQa, provision, syncMain, rebaseWorktree, restartGateway, makeLive,
-  podsAvailable,
+  podsAvailable, removeByName, onHost, hostNoPods,
 }: {
   w: Worktree
   fleet: FleetData | undefined
@@ -228,6 +230,11 @@ export function DevFleetRowActions({
   restartGateway: () => Promise<void>
   makeLive: (w: Worktree | UndoTarget, opts?: { undo?: boolean }) => Promise<void>
   podsAvailable: boolean
+  removeByName: (w: Worktree) => Promise<void>
+  /** The remote host chosen in the rail, by name; unset for this computer. */
+  onHost?: string
+  /** Why that host takes no pod: Start pod stays, off, with this as its title. */
+  hostNoPods?: string
 }): ReactNode[] {
   if (w.is_main) {
     const out: ReactNode[] = [
@@ -298,19 +305,36 @@ export function DevFleetRowActions({
     return out
   }
   const out: ReactNode[] = []
-  if (!w.has_dist) {
-    // Active/failed provisioning is rendered as a row-spanning stepper (see
-    // DevFleetProvStepper), so this branch only offers the entry-point button.
-    out.push(<Btn key="prov" onClick={() => provision(w.name)}>{i18nT('pages.devFleetPage.provision')}</Btn>)
-  } else if (w.running) {
-    out.push(<Btn key="open" onClick={() => act(w.name, 'open')}>{iconLabel(<ExternalLink size={13} className="lucide-inline" />, i18nT('pages.devFleetPage.open'))}</Btn>)
+  // One primary button per stage, the rest in the row menu.
+  const stage = stageOf(w)
+  const podBusy = !!(busy[w.name + ':up'] || busy[w.name + ':down'] || busy[w.name + ':restart'])
+  const spin = <LoaderCircle size={13} className="lucide-inline animate-spin" aria-hidden />
+  // On a remote host the host builds the pod: Start pod whatever is built here, and no
+  // local build action (Provision is for this computer only).
+  const startHere = !!onHost && podsAvailable && !w.running && stage !== 'merged'
+  if (startHere) {
+    out.push(<Btn key="up" onClick={() => act(w.name, 'up')} disabled={podBusy || !!hostNoPods} title={hostNoPods || undefined} aria-busy={podBusy} data-testid={hostNoPods ? `fleet-start-no-pods-${w.name}` : undefined}>{iconLabel(podBusy ? spin : <Play size={13} className="lucide-inline" aria-hidden />, i18nT('pages.devFleetPage.start_pod'))}</Btn>)
+  } else if (onHost && stage === 'not_built') {
+    // A host that takes no pod now: its note says why; nothing is built here for it.
+  } else if (stage === 'running') {
+    out.push(<Btn key="open" primary onClick={() => act(w.name, 'open')} disabled={podBusy} aria-busy={podBusy}>{iconLabel(podBusy ? spin : <ExternalLink size={13} className="lucide-inline" aria-hidden />, i18nT('pages.devFleetPage.open'))}</Btn>)
+  } else if (stage === 'ready' && podsAvailable) {
+    out.push(<Btn key="up" onClick={() => act(w.name, 'up')} disabled={podBusy} aria-busy={podBusy}>{iconLabel(podBusy ? spin : <Play size={13} className="lucide-inline" aria-hidden />, i18nT('pages.devFleetPage.start_pod'))}</Btn>)
+  } else if (stage === 'not_built') {
+    // Active/failed provisioning replaces the row's facts with a stepper
+    // (DevFleetProvStepper), so this branch only offers the entry point.
+    out.push(<Btn key="prov" onClick={() => provision(w.name)}>{iconLabel(<Hammer size={13} className="lucide-inline" aria-hidden />, i18nT('pages.devFleetPage.provision'))}</Btn>)
+  } else if (stage === 'merged') {
+    out.push(<Btn key="remove" danger onClick={() => removeByName(w)} disabled={!!busy[w.name + ':remove']}>{iconLabel(<Trash2 size={13} className="lucide-inline" aria-hidden />, i18nT('pages.devFleetPage.remove'))}</Btn>)
   }
-  const podBusy = busy[w.name + ':up'] || busy[w.name + ':down'] || busy[w.name + ':restart']
-  if (podBusy) out.push(<span key="podbusy" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--muted)' } as CSSProperties}><LoaderCircle size={12} className="lucide-inline animate-spin" /> {i18nT('pages.devFleetPage.pod')}{"\u2026"}</span>)
+  // A pod starting from the menu of a row whose primary is not a pod action.
+  if (podBusy && !startHere && stage !== 'running' && stage !== 'ready') {
+    out.push(<span key="podbusy" role="status" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--muted)' } as CSSProperties}>{spin}{i18nT('pages.devFleetPage.starting')}</span>)
+  }
   out.push(<MenuBtn key="menu" items={[
-    podsAvailable && w.has_dist && !w.running ? { label: i18nT('pages.devFleetPage.spin_up_pod'), icon: <Play size={13} className="lucide-inline" />, onClick: () => act(w.name, 'up') } : null,
+    !onHost && podsAvailable && w.has_dist && !w.running && stage !== 'ready' ? { label: i18nT('pages.devFleetPage.start_pod'), icon: <Play size={13} className="lucide-inline" />, onClick: () => act(w.name, 'up') } : null,
     podsAvailable && w.running ? { label: i18nT('pages.devFleetPage.restart_pod'), icon: <RefreshCw size={13} className="lucide-inline" />, onClick: () => act(w.name, 'restart') } : null,
-    { label: i18nT('pages.devFleetPage.rebase_onto_main'), icon: <RefreshCw size={13} className="lucide-inline" />, onClick: () => rebaseWorktree(w.name), disabled: !!busy[w.name + ':rebase'] },
+    { label: i18nT('pages.devFleetPage.rebase_onto_main'), icon: <GitBranch size={13} className="lucide-inline" />, onClick: () => rebaseWorktree(w.name), disabled: !!busy[w.name + ':rebase'] },
     // Staging a cutover writes only the live-target pointer, so it needs no
     // pod support and no drivable service — gating it on podsAvailable would
     // hide it on exactly the hosts it exists to serve.
@@ -327,14 +351,14 @@ export function DevFleetRowActions({
     // the LIVE worktree — the item just lives where the problem is visible.
     !w.is_live && stagedWorktree?.name === w.name && liveWorktree ? { label: i18nT('pages.devFleetPage.cancel_staged_cutover'), icon: <X size={13} className="lucide-inline" />, onClick: () => makeLive(liveWorktree), disabled: gatewayMutating, title: i18nT('pages.devFleetPage.keeps_the_live_checkout_the_live_target_and_disc', { staged: stagedWorktree.name }) } : null,
     // QA + video drives the pod-e2e suite, which brings a pod up.
-    podsAvailable ? { label: i18nT('pages.devFleetPage.qa_video'), icon: <Video size={13} className="lucide-inline" />, onClick: () => launchQa(w.name) } : null,
+    !onHost && podsAvailable ? { label: i18nT('pages.devFleetPage.qa_video'), icon: <Video size={13} className="lucide-inline" />, onClick: () => launchQa(w.name) } : null,
     podsAvailable && w.running ? { label: i18nT('pages.devFleetPage.stop_pod'), icon: <Square size={13} className="lucide-inline" />, onClick: () => act(w.name, 'down'), danger: true } : null,
+    stage !== 'merged' ? { label: i18nT('pages.devFleetPage.remove'), icon: <Trash2 size={13} className="lucide-inline" />, onClick: () => removeByName(w), disabled: !!busy[w.name + ':remove'], danger: true } : null,
   ]} />)
   const rr = rebaseResult[w.name]
   // Success keeps its click-to-dismiss chip here. An error or a conflict is
-  // rendered by `renderRebaseFailure` in its own row-spanning block below the
-  // action row: the notice carries two controls (hand-off + dismiss), which
-  // would push this group past max-two-buttons-per-row.
+  // rendered in its own block below the row: the notice carries two controls
+  // (hand-off + dismiss), which would crowd this group.
   if (rr?.kind === 'ok') {
     out.push(<Clickable key="rr" aria-label={i18nT('pages.devFleetPage.dismiss')} onClick={() => dismissRebaseResult(w.name)} style={{ fontSize: 11, color: 'var(--ok)', cursor: 'pointer', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', background: 'none', border: 'none', padding: 0 } as CSSProperties}>{rr.text}</Clickable>)
   }
@@ -355,7 +379,7 @@ export function DevFleetSyncStepper({
   const mono: CSSProperties = { fontFamily: 'ui-monospace, monospace', fontVariantNumeric: 'tabular-nums', fontSize: 11, color: 'var(--muted)' }
   if (syncRun.status === 'running') {
     return (
-      <div style={{ gridColumn: '4 / -1', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 } as CSSProperties}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 } as CSSProperties}>
         {/* Indeterminate by design: role=progressbar with no aria-valuenow is
             the ARIA form for "in progress, amount unknown". */}
         <LoaderCircle role="progressbar" aria-label={i18nT('pages.devFleetPage.sync_progress')} className="lucide-inline animate-spin" style={{ color: 'var(--accent)', flexShrink: 0 } as CSSProperties} />
@@ -370,7 +394,7 @@ export function DevFleetSyncStepper({
   }
   if (syncRun.status === 'done') {
     return (
-      <div style={{ gridColumn: '4 / -1', display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } as CSSProperties}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } as CSSProperties}>
         <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ok)', display: 'inline-flex', alignItems: 'center', gap: 4 }}><Check size={12} className="lucide-inline" /> {i18nT('pages.devFleetPage.synced')}</span>
         <span style={{ fontSize: 11, color: 'var(--muted)' }}>{i18nT('pages.devFleetPage.restart_gateway_to_apply_the_new_build')}</span>
         <span style={{ flex: 1 }} />
@@ -381,7 +405,7 @@ export function DevFleetSyncStepper({
   }
   // error
   return (
-    <div style={{ gridColumn: '4 / -1', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, minWidth: 0 } as CSSProperties}>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, minWidth: 0 } as CSSProperties}>
       {/* A gateway-composed diagnosis (lastIsCause) is the one line the user
           has to act on, so it is the notice's message and wraps in full. When
           the backend gave no diagnosis the message is the failing step's
@@ -430,6 +454,9 @@ export function DevFleetProvStepper({
     <Clickable aria-label={i18nT('pages.devFleetPage.toggle_provision_log')} aria-expanded={open} onClick={() => toggleProvLog(w.name)} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: 11, padding: 2 } as CSSProperties}>{open ? i18nT('pages.devFleetPage.log') : i18nT('pages.devFleetPage.log_2')}</Clickable>
   )
   if (pr.failed) {
+    // The failing step's tail as one sentence; the rest of it in Details, the whole log
+    // one click away. Logger records a CLI wrote on the way are dropped from both.
+    const reason = pr.reason ?? splitReason(syncFailureTail(pr.lines))
     // Failed action, inputs all on disk (the worktree) — hand-off on. The
     // failing step's stderr tail is the message (or, from a gateway whose
     // provision emits no `::steperr::` markers, the raw log tail — see
@@ -440,10 +467,10 @@ export function DevFleetProvStepper({
     // `whitespace-pre-wrap` on the message only: a stderr tail is several
     // lines, and collapsing them would run pip's headline into its remedy.
     return (
-      <div style={{ gridColumn: '4 / -1', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, minWidth: 0 } as CSSProperties}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, minWidth: 0 } as CSSProperties}>
         <ErrorNotice
-          title={pr.exit != null ? i18nT('pages.devFleetPage.provision_failed_exit_code', { code: pr.exit }) : i18nT('pages.devFleetPage.provision_failed')}
-          message={syncFailureTail(pr.lines) || i18nT('pages.devFleetPage.provision_failed')}
+          title={pr.title ?? (pr.exit != null ? i18nT('pages.devFleetPage.provision_failed_exit_code', { code: pr.exit }) : i18nT('pages.devFleetPage.provision_failed'))}
+          message={reason.summary || i18nT('pages.devFleetPage.provision_failed')}
           messageClassName="whitespace-pre-wrap"
           variant="inline"
           askAgent
@@ -451,13 +478,19 @@ export function DevFleetProvStepper({
           className="basis-full min-w-0 flex-wrap"
           testId={`provision-error-${w.name}`}
         />
+        {reason.details ? (
+          <details className="dfl-details basis-full" data-testid={`provision-error-details-${w.name}`}>
+            <summary>{i18nT('pages.devFleetPage.reason_details')}</summary>
+            <pre className="dfl-details-pre">{reason.details}</pre>
+          </details>
+        ) : null}
         {logToggle}
       </div>
     )
   }
   if (pr.done) {
     return (
-      <div style={{ gridColumn: '4 / -1', display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } as CSSProperties}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } as CSSProperties}>
         <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ok)', display: 'inline-flex', alignItems: 'center', gap: 4 }}><Check size={12} className="lucide-inline" /> {i18nT('pages.devFleetPage.provisioned')}</span>
       </div>
     )
@@ -466,11 +499,13 @@ export function DevFleetProvStepper({
   const phase = provPhase(pr.lines)
   const last = lastLine(pr.lines)
   return (
-    <div style={{ gridColumn: '4 / -1', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 } as CSSProperties}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 } as CSSProperties}>
       <LoaderCircle size={12} className="lucide-inline animate-spin" style={{ color: 'var(--accent)', flexShrink: 0 } as CSSProperties} />
-      <span style={{ fontSize: 11, fontWeight: 600, flexShrink: 0 }}>{i18nT('pages.devFleetPage.provisioning')}</span>
-      {phase ? <span style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--accent)', background: 'var(--accent-subtle, rgba(99,102,241,0.14))', borderRadius: 5, padding: '1px 6px', flexShrink: 0 } as CSSProperties}>{phase}</span> : null}
-      <span style={{ ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 } as CSSProperties} title={last}>{last || i18nT('pages.devFleetPage.starting')}</span>
+      {/* One state with its step and its timer; the build's own lines are in the log, and
+          the newest is the state's title, not a second line at rest. */}
+      <span style={{ fontSize: 11, fontWeight: 600, flexShrink: 0 }} title={last || undefined} data-testid={`provision-state-${w.name}`}>{i18nT('pages.devFleetPage.provisioning')}</span>
+      {phase ? <span style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--accent)', background: 'var(--accent-subtle)', borderRadius: 5, padding: '1px 6px', flexShrink: 0 } as CSSProperties}>{phase}</span> : null}
+      <span style={{ flex: 1 }} />
       <span style={mono}>{fmtElapsed(Date.now() - pr.startedAt)}</span>
       {logToggle}
     </div>

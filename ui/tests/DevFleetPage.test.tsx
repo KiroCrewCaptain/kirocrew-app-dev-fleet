@@ -1,6 +1,6 @@
 /**
  * Smoke test for DevFleetPage — renders with react-query + mocked fetch,
- * verifies loading state, fleet table, and empty state.
+ * verifies loading state, the fleet rows, and empty state.
  *
  * The pods-unavailable, serving-install and inferred-checkout notices, Make live on
  * the main row, the PR badge and drill-in, and the row-actions menu and Pull+Build
@@ -34,7 +34,7 @@ describe('DevFleetPage', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders fleet table when API returns worktrees', async () => {
+  it('renders the fleet rows when API returns worktrees', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((url) => {
       const u = typeof url === 'string' ? url : (url as Request).url
       if (u.includes('/fleet')) return Promise.resolve(new Response(JSON.stringify(FLEET), { status: 200 }))
@@ -156,7 +156,7 @@ describe('DevFleetPage', () => {
       { timeout: 3000 },
     )
     expect(screen.getByTestId('fleet-backend-restart-exhausted')).toBeInTheDocument()
-    expect(screen.getByText(/disable and re-enable Dev Fleet/i)).toBeInTheDocument()
+    expect(screen.getByText(/Turn Dev Fleet off and on/i)).toBeInTheDocument()
     // The generic banner is replaced, not shown alongside.
     expect(screen.queryByText('Backend unavailable')).toBeNull()
   })
@@ -202,7 +202,7 @@ describe('DevFleetPage', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('needsProv count excludes main worktree', async () => {
+  it('the Not built count excludes the main worktree', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((url) => {
       const u = typeof url === 'string' ? url : (url as Request).url
       // Main has has_dist:false but should NOT be counted as needs-provision
@@ -217,14 +217,10 @@ describe('DevFleetPage', () => {
       return Promise.resolve(new Response('{}', { status: 200 }))
     })
     renderPage()
-    // Wait for data to load (wt-a appears in the table)
+    // Wait for data to load (wt-a appears in the rows)
     await waitFor(() => expect(screen.getByText('wt-a')).toBeInTheDocument())
-    // The "Needs provision" stat card should show 1 (only wt-a), not 2
-    expect(screen.getByText('Needs provision')).toBeInTheDocument()
-    // StatCard renders the value — find all stat values matching '1'
-    const statCards = screen.getAllByText('1')
-    // At least one of them is the needs provision count
-    expect(statCards.length).toBeGreaterThan(0)
+    // The summary's Not built count is 1 (only wt-a), not 2.
+    expect(screen.getByTestId('fleet-count-not_built')).toHaveTextContent(/^Not built 1$/)
   })
 
   it('provision polling treats timeout status as terminal with error notification', async () => {
@@ -582,7 +578,7 @@ describe('DevFleetPage', () => {
     renderPage()
     const notice = await waitFor(() => screen.getByTestId('fleet-live-state-unknown'))
     expect(notice.textContent).toMatch(/live state unavailable/i)
-    expect(notice.textContent).toMatch(/unknown, not empty/i)
+    expect(notice.textContent).toMatch(/live checkout unknown/i)
     expect(screen.getByText('feature-x')).toBeInTheDocument()
     // The notice precedes the first row in document order.
     const row = screen.getByText('feature-x')
@@ -624,12 +620,10 @@ describe('DevFleetPage', () => {
     // fixed-width grid column, so long text overflows into adjacent columns
     // (regression: full instruction was rendered inline and overlapped UPDATED).
     expect(chip.textContent).toBe('build pending')
-    // Full instruction lives in the tooltip. The em-dash must be the actual
-    // character, not a literal escape sequence (regression: \u2014 written in
-    // bare JSX text renders literally).
+    // The instruction lives in the tooltip. It must never carry a literal escape
+    // sequence (regression: \u2014 written in bare JSX text renders literally).
     const title = chip.closest('[title]')?.getAttribute('title') ?? ''
-    expect(title).toContain('restart gateway to apply')
-    expect(title).toContain('\u2014')
+    expect(title).toBe('Restart the gateway to apply')
     expect(title).not.toContain('\\u2014')
   })
 
@@ -664,14 +658,15 @@ describe('DevFleetPage', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByText('Discovery Error')).not.toBeInTheDocument()
     expect(screen.getByText('No Kiro Crew checkout found')).toBeInTheDocument()
-    expect(screen.getByText(/KIROCREW_DEVFLEET_REPO=/)).toBeInTheDocument()
+    // One step: the owner chooses the checkout right here.
+    expect(screen.getByTestId('devfleet-setup-choose')).toHaveTextContent('Choose the checkout')
     // Controls that act on a fleet which does not exist yet are suppressed:
     // rendering them invites a click whose only answer is a failure toast.
     expect(screen.queryByText('Prune merged')).not.toBeInTheDocument()
     expect(screen.queryByPlaceholderText('Filter worktrees…')).not.toBeInTheDocument()
-    // Counts are dashed, not zeroed: "WORKTREES 0" asserts something about a
-    // fleet that was never located, which is the false certainty this fix removes.
-    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3)
+    // No counts at all: "0 running" asserts something about a fleet that was
+    // never located, which is the false certainty this fix removes.
+    expect(screen.queryByTestId('fleet-summary')).not.toBeInTheDocument()
   })
 
   it('shows discovery error prominently when fleet returns error field', async () => {
@@ -686,10 +681,11 @@ describe('DevFleetPage', () => {
     expect(screen.getByText('Discovery Error')).toBeInTheDocument()
     expect(screen.getByText('sandbox disabled: no git binary found')).toBeInTheDocument()
     // The fleet is equally unknown here, so the same chrome is equally wrong:
-    // "WORKTREES 0" would assert a count nobody measured, and Prune merged has
+    // "0 running" would assert a count nobody measured, and Prune merged has
     // nothing to act on (it answers 409 repo_unreadable).
     expect(screen.queryByText('Prune merged')).not.toBeInTheDocument()
-    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3)
+    expect(screen.queryByTestId('fleet-summary')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('fleet-host-rail')).not.toBeInTheDocument()
   })
 
 
@@ -836,7 +832,7 @@ describe('DevFleetPage', () => {
     // Kiro Crew accepts any operator-owned worktree root, so the confirm names the
     // full path it will run, not only the row.
     expect(screen.getByTestId('make-live-target-path')).toHaveTextContent(
-      'The gateway will run /wt/feature-x next.',
+      'Next start runs /wt/feature-x.',
     )
   })
 
@@ -1167,8 +1163,8 @@ describe('pruneVerdictLabel', () => {
     expect(pruneVerdictLabel('merged')).toBe('PR merged')
     expect(pruneVerdictLabel('empty')).toMatch(/no commits/i)
     expect(pruneVerdictLabel('merged_dirty')).toMatch(/uncommitted/i)
-    expect(pruneVerdictLabel('merged_new_commits')).toMatch(/after merge/i)
-    expect(pruneVerdictLabel('merged_unverified')).toMatch(/verification/i)
+    expect(pruneVerdictLabel('merged_new_commits')).toMatch(/merged, then new commits/i)
+    expect(pruneVerdictLabel('merged_unverified')).toMatch(/unverified/i)
     expect(pruneVerdictLabel('active')).toBe('PR open or unmerged commits')
     expect(pruneVerdictLabel('fresh')).toMatch(/recently/i)
     expect(pruneVerdictLabel('dirty_check_failed')).toMatch(/git status/i)
@@ -1431,8 +1427,8 @@ describe('DevFleetPage restart handshake', () => {
 
   it('does not promise an automatic restart when the gateway cannot be driven', async () => {
     // The dialog is the moment of commitment: on a host where Dev Fleet cannot
-    // bounce the service, saying "the gateway restarts and this page reconnects
-    // automatically" is a promise the staged path does not keep.
+    // bounce the service, saying "Restarts the gateway on this worktree" is a
+    // promise the staged path does not keep; it names the manual command instead.
     const FLEET = {
       gateway_service_active: false,
       manual_restart: 'kirocrew restart',
@@ -1451,8 +1447,8 @@ describe('DevFleetPage restart handshake', () => {
 
     fireEvent.click(screen.getByText('Make live').closest('button') as HTMLButtonElement)
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/will NOT reconnect on its own/i)).toBeInTheDocument()
-    expect(within(dialog).queryByText(/reconnects automatically/i)).toBeNull()
+    expect(within(dialog).getByText(/Live after you run `kirocrew restart`/)).toBeInTheDocument()
+    expect(within(dialog).queryByText(/Restarts the gateway on this worktree/i)).toBeNull()
   }, 15000)
 
   it('treats a reachable 404 on the health route as recovery instead of waiting out the timeout', async () => {

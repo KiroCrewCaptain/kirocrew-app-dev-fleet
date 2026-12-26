@@ -48,7 +48,7 @@ describe('DevFleetPage live badge', () => {
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
     await waitFor(() => screen.getByText('live?'))
     const reason = screen.getByTestId('fleet-live-unverified-reason')
-    expect(reason.textContent).toMatch(/can't confirm this checkout is running/)
+    expect(reason.textContent).toMatch(/^Packaged install: not confirmed$/)
     expect(screen.queryByText('live')).toBeNull()
   })
 
@@ -56,7 +56,7 @@ describe('DevFleetPage live badge', () => {
     serve(fleetWith(verified))
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
     const badge = await waitFor(() => screen.getByText('live'))
-    expect(badge.getAttribute('title')).toMatch(/runs from this checkout/)
+    expect(badge.getAttribute('title')).toMatch(/^The live gateway runs from here$/)
     expect(screen.queryByText('live?')).toBeNull()
     expect(screen.queryByTestId('fleet-live-unverified-reason')).toBeNull()
   })

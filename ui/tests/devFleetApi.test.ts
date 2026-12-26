@@ -11,6 +11,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import * as api from '../src/devFleetApi'
 import { DevFleetApiError as ApiError } from '../src/devFleetApi'
+import { gatewayBase } from '../src/appName'
 
 afterEach(() => { vi.restoreAllMocks() })
 
@@ -45,11 +46,11 @@ describe('devFleetApi error shape', () => {
     expect(err.message).toBe('upstream refused the connection')
   })
 
-  it('says an edge HTML 502 page is temporary rather than showing its markup', async () => {
+  it('says the server is unavailable on an edge HTML 502 page rather than showing its markup', async () => {
     mockResponse('<html>502 Bad Gateway</html>', 502)
     const err = await failureOf(api.get('/fleet'))
     expect(err.status).toBe(502)
-    expect(err.message).toBe('The server is temporarily unavailable (HTTP 502)')
+    expect(err.message).toBe('Server unavailable (HTTP 502)')
     // The page itself stays readable for diagnostics.
     expect(err.body).toContain('502 Bad Gateway')
   })
@@ -80,7 +81,7 @@ describe('devFleetApi namespaces', () => {
     await api.postGateway('/create-release-worktree', {})
     const urls = spy.mock.calls.map((c) => (typeof c[0] === 'string' ? c[0] : (c[0] as Request).url))
     expect(urls).toEqual(['/api/apps/dev-fleet/pod-token', '/api/apps/dev-fleet/create-release-worktree'])
-    expect(api.GATEWAY_BASE).toBe('/api/apps/dev-fleet')
+    expect(gatewayBase()).toBe('/api/apps/dev-fleet')
   })
 
   // Make live and Restart are Kiro Crew's own routes, which name no app: the

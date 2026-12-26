@@ -1,47 +1,58 @@
 /**
  * Dev Fleet — worktree management page ported to the Kiro Crew SPA.
- * Manages git worktrees, pod instances, syncing, pruning, and rebasing.
+ * Manages git worktrees, pod instances, hosts, syncing, pruning, and rebasing.
+ *
+ * The layout: a hosts rail on the left (this computer, other hosts, Add host,
+ * Pod sign-in); on the right the toolbar, the main checkout strip, "Pods on
+ * <host>" and "Branches".
  *
  * This file is the page's import path. It keeps the page's state, effects and
- * actions (their poll loops and toasts hold strings that are not translated,
- * and the page assigns the notification bus's module state), that bus, the
- * log-window merge and the relative-time label. The owners beside it take new
- * work for their part: devFleetPageModel.ts (types and React-free logic),
- * DevFleetPageMenus.tsx (row menus and confirms), DevFleetPageRow.tsx (a row's
- * parts), DevFleetPagePrune.tsx (the prune dialogs) and DevFleetPageNotices.tsx
- * (the notices above the table).
+ * actions (their poll loops and toasts, and the page assigns the notification
+ * bus's module state), that bus, the log-window merge and the relative-time
+ * label. The owners beside it take new work for their part:
+ * devFleetPageModel.ts (types and React-free logic), DevFleetPageMenus.tsx (row
+ * menus and confirms), DevFleetPageRow.tsx (a row's parts), DevFleetPageList.tsx
+ * (the toolbar, the main strip and the row lists), DevFleetPageHosts.tsx (the
+ * hosts rail), DevFleetPageHostDialogs.tsx (Add host and Pod sign-in),
+ * DevFleetPagePrune.tsx (the prune dialogs), DevFleetPageNotices.tsx (the
+ * notices above the layout) and DevFleetPageStyles.ts (the layout's CSS). The
+ * hosts and sign-in routes are reached only through devFleetHosts.ts.
  */
 import { useState, useRef, useCallback, useEffect, type CSSProperties, type ReactNode } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  Card, CardTitle, Btn, EmptyState, ContentSkeleton, PageHeader, SearchInput, Badge,
-} from './host/ui'
-import { SimpleSelect } from './host/ui'
-import { InfoTip } from './host/ui'
-import { Modal } from './host/ui'
-import { Clickable } from './host/ui'
-import { ErrorNotice } from './host/ui'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Btn, EmptyState, ContentSkeleton, PageHeader, Modal, ErrorNotice } from './host/ui'
 import { useChatLauncher, useNotify } from '@kirocrew/app-sdk'
-import { Server, RefreshCw, ChevronRight, Trash2, LoaderCircle, Tag, Ellipsis } from 'lucide-react'
+import { Server, LoaderCircle } from 'lucide-react'
 import * as api from './devFleetApi'
 import { DevFleetApiError } from './devFleetApi'
+import { appQueryKey } from './appName'
+import { ELSEWHERE_CODES, codeSentence } from './devFleetCodes'
 import { restartExhaustedNotice } from './host/backendStatus'
 import { registerModuleStateReset } from './host/moduleStateReset'
 
 import { i18nT } from './i18n'
 import { compareText, fmtNumber, fmtRelative, fmtUnit } from './host/format'
 import {
-  readDismissedUndoKey, persistDismissedUndoKey, POLL_MS, sleep, filterStepMarkers, syncFailureTail,
-  _activeSyncPolls, awaitGatewayBackGlobal, type Worktree, type UndoTarget, type FleetData, type SyncRun,
-  type ProvRun, type RebaseResult, type PruneDialog, type PruneProgress,
+  countStages,
+  readDismissedUndoKey, persistDismissedUndoKey, POLL_MS, sleep, syncFailureTail,
+  _activeSyncPolls, awaitGatewayBackGlobal, sortRows, type Worktree, type UndoTarget,
+  type FleetData, type SyncRun, type ProvRun, type RebaseResult, type PruneDialog, type PruneProgress,
+  type SortKey, limitsNotEnforced,
 } from './devFleetPageModel'
-import {
-  ProvLogPre, iconLabel, PodReadout, DetailPanel, DevFleetRowActions, DevFleetSyncStepper,
-  DevFleetProvStepper,
-} from './DevFleetPageRow'
 import { DevFleetPruneReview, DevFleetPruneProgress } from './DevFleetPagePrune'
-import { DevFleetPageNotices } from './DevFleetPageNotices'
-import { MenuBtn } from './DevFleetPageMenus'
+import { DevFleetPageNotices, DevFleetStandingNotes, standingNoteCount, type StandingNotes } from './DevFleetPageNotices'
+import { DevFleetMainStrip, DevFleetRowLists, DevFleetToolbar, type DevFleetListCtx } from './DevFleetPageList'
+import { DevFleetHostRail, mayRemainText, type Forgotten } from './DevFleetPageHosts'
+import { AddHostDialog, CheckoutDialog, PodSignInDialog } from './DevFleetPageHostDialogs'
+import { fetchFetchBases, setFetchBases } from './devFleetCheckout'
+import { MovedSourcesStrip, SourcePickerDialog, type SourcePreset } from './DevFleetPageSources'
+import { ReasonText, outcomeToast, reasonSummary, remoteFailureReason } from './devFleetReason'
+import { DEV_FLEET_CSS } from './DevFleetPageStyles'
+import {
+  fetchHosts, remoteRow, fetchRemotePod, closeRemoteLink, hostHasPodRoom, hostTakesPods, fetchRemotePodLogs, fetchSignIn, hostsPollMs, remotePodPollMs, type RemotePodState, removeHost as removeHostCall, forgetHost as forgetHostCall, podIsOnHost, LOCAL_HOST_ID, type Host,
+  remoteSendOf, type RemoteSend,
+} from './devFleetHosts'
+import { detachHost } from './devFleetAttach'
 export { gatewayRecovered, pruneVerdictLabel, PRUNE_STATUS_META } from './devFleetPageModel'
 /* ─── Notification helper ─── */
 // The host's notifier (`useNotify`), bound by the page on every render. The
@@ -101,6 +112,8 @@ function notify(msg: string, opts?: { type?: 'success' | 'error' | 'info' }) {
 // overlap and surfaced with a visible LOG_GAP_MARKER line (documented in
 // dev-fleet.md as an honest limitation).
 export const LOG_GAP_MARKER = '[\u2026 lines missed \u2026]'
+/** How long the row shows the page's own pod action's answer while the fleet disagrees. */
+const ACT_HOLD_MS = 60_000
 
 export function mergeLogWindow(buffer: string[], window: string[]): string[] {
   if (!window.length) return buffer
@@ -131,6 +144,22 @@ function relTime(epoch: number | null | undefined): string {
 }
 
 /* ═══════════ Main component ═══════════ */
+/**
+ * Whether the page's tab is visible. The host list and remote pod reads stop
+ * while it is hidden: each is Security Event Log rows in Kiro Crew, and a
+ * remote read is a Run Command on the host.
+ */
+function usePageVisible(): boolean {
+  const read = () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
+  const [visible, setVisible] = useState(read)
+  useEffect(() => {
+    const on = () => setVisible(read())
+    document.addEventListener('visibilitychange', on)
+    return () => document.removeEventListener('visibilitychange', on)
+  }, [])
+  return visible
+}
+
 function ToastHost() {
   const [toasts, setToasts] = useState<Toast[]>([])
   useEffect(() => {
@@ -145,7 +174,7 @@ function ToastHost() {
   return (
     <div role="status" aria-live="polite" className="fixed top-safe-offset-3.5" style={{ left: '50%', transform: 'translateX(-50%)', zIndex: 9997, display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center', pointerEvents: 'none' } as CSSProperties}>
       {toasts.map((t) => (
-        <div key={t.id} style={{ background: 'var(--card)', color: 'var(--card-fg)', border: '1px solid ' + (t.type === 'error' ? 'var(--danger)' : t.type === 'success' ? 'var(--ok)' : 'var(--border)'), borderRadius: 8, padding: '7px 14px', fontSize: 12.5, boxShadow: '0 4px 14px rgba(0,0,0,0.25)', maxWidth: 520 } as CSSProperties}>
+        <div key={t.id} style={{ background: 'var(--card)', color: 'var(--text)', border: '1px solid ' + (t.type === 'error' ? 'var(--danger)' : t.type === 'success' ? 'var(--ok)' : 'var(--border)'), borderRadius: 8, padding: '7px 14px', fontSize: 12.5, boxShadow: '0 4px 14px rgba(0,0,0,0.25)', maxWidth: 'min(520px, calc(100vw - 24px))' } as CSSProperties}>
           {t.msg}
         </div>
       ))}
@@ -160,18 +189,65 @@ export default function DevFleetPage() {
 
   /* ─── react-query: fleet data ─── */
   const { data: fleet, isLoading: loading, error: fleetError } = useQuery<FleetData>({
-    queryKey: ['dev-fleet', 'fleet'],
+    queryKey: appQueryKey('fleet'),
     queryFn: () => api.get<FleetData>('/fleet'),
     refetchInterval: POLL_MS,
     refetchOnMount: 'always',
   })
 
+  // Every action carries the checkout shown here; a refusal naming another one is
+  // shown once, with both checkouts in its Details (`devFleetApi.setShownCheckout`).
+  useEffect(() => { api.setShownCheckout(fleet?.main_repo) }, [fleet?.main_repo])
+  const [checkoutConflict, setCheckoutConflict] = useState<api.CheckoutConflict | null>(null)
+  useEffect(() => {
+    api.setCheckoutConflictListener(setCheckoutConflict)
+    return () => api.setCheckoutConflictListener(null)
+  }, [])
+
   /* ─── react-query: disk data ─── */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data: disk, isError: diskFailed, error: diskError } = useQuery<any>({
-    queryKey: ['dev-fleet', 'disk'],
+    queryKey: appQueryKey('disk'),
     queryFn: () => api.get('/disk'),
     refetchInterval: 30000,
+  })
+
+  // Hosts and pod sign-in are read only once the fleet itself was read: the
+  // rail sits beside the rows, and a setup or error state shows neither. A
+  // gateway without these routes answers "not available" (devFleetHosts.ts),
+  // and the hosts list stops polling. Each read is a few Security Event Log
+  // rows in Kiro Crew, so the list is read every 5 s only while a launch or a
+  // remote provision runs, every 60 s otherwise, and never from a hidden tab
+  // (`hostsPollMs`).
+  const fleetReadable = !!fleet && !fleetError && !fleet.error && !fleet.needs_setup
+  const pageVisible = usePageVisible()
+  const remoteInFlightRef = useRef(false)
+  const { data: hostsState, error: hostsQueryError } = useQuery({
+    queryKey: appQueryKey('hosts'),
+    queryFn: fetchHosts,
+    enabled: fleetReadable,
+    refetchInterval: (query) => hostsPollMs(query.state.data, remoteInFlightRef.current, pageVisible),
+    refetchIntervalInBackground: false,
+    retry: 1,
+  })
+  // Whether remote starts from this checkout fetch the old versions a partial clone
+  // lacks first: the owner's own answer, read where remote pods can run at all.
+  const { data: fetchBases } = useQuery({
+    queryKey: appQueryKey('fetch-bases', fleet?.main_repo ?? ''),
+    queryFn: fetchFetchBases,
+    enabled: fleetReadable && !!hostsState?.available && hostsState.capabilities.remotePods,
+    retry: 0,
+  })
+  const setFetchBasesOn = (on: boolean) => {
+    void setFetchBases(on)
+      .then(() => queryClient.invalidateQueries({ queryKey: appQueryKey('fetch-bases') }))
+      .catch((e: unknown) => notify((e as Error)?.message || String(e), { type: 'error' }))
+  }
+  const { data: signInState, error: signInQueryError } = useQuery({
+    queryKey: appQueryKey('sign-in'),
+    queryFn: fetchSignIn,
+    enabled: fleetReadable,
+    retry: 1,
   })
 
   // When the fleet backend is unreachable, the gateway may already know WHY: its
@@ -181,7 +257,7 @@ export default function DevFleetPage() {
   // and the toggle-to-retry action instead of the generic "unavailable".
   const fleetBackendDown = !!fleetError
   const { data: devFleetAppStatus, error: appStatusError } = useQuery({
-    queryKey: ['dev-fleet', 'app-backend-status'],
+    queryKey: appQueryKey('app-backend-status'),
     queryFn: async () => {
       return (await api.backendStatus()) as Parameters<typeof restartExhaustedNotice>[1]
     },
@@ -222,23 +298,39 @@ export default function DevFleetPage() {
   const refetchFleetFresh = useCallback(async () => {
     try {
       const data = await api.get<FleetData>('/fleet?fresh=1')
-      if (data) queryClient.setQueryData(['dev-fleet', 'fleet'], data)
-      else queryClient.invalidateQueries({ queryKey: ['dev-fleet', 'fleet'] })
+      if (data) queryClient.setQueryData(appQueryKey('fleet'), data)
+      else queryClient.invalidateQueries({ queryKey: appQueryKey('fleet') })
     } catch {
-      queryClient.invalidateQueries({ queryKey: ['dev-fleet', 'fleet'] })
+      queryClient.invalidateQueries({ queryKey: appQueryKey('fleet') })
     }
   }, [queryClient])
   const invalidateFleet = useCallback(() => { void refetchFleetFresh() }, [refetchFleetFresh])
   const invalidateAll = useCallback(() => {
     void refetchFleetFresh()
-    queryClient.invalidateQueries({ queryKey: ['dev-fleet', 'disk'] })
+    queryClient.invalidateQueries({ queryKey: appQueryKey('disk') })
   }, [refetchFleetFresh, queryClient])
 
   const [busy, setBusy] = useState<Record<string, boolean>>({})
-  // The release-worktree action carries its own in-flight flag rather than a
-  // `busy['__release']` entry: the string key would be new untranslated-string debt
-  // the i18n gate refuses on a touched line, and a dedicated boolean is cleaner anyway.
-  const [releasing, setReleasing] = useState(false)
+  // "New pod from a source": open with what to preselect, or null. "Create worktree
+  // from latest stable" is this picker on `stable`, stopped after the worktree.
+  const [picker, setPicker] = useState<SourcePreset | null>(null)
+  // The answer of the page's own Start, Stop or Restart on this computer, shown on the
+  // row until a fleet read agrees with it or ACT_HOLD_MS pass: a read just after a start
+  // can still list the pod as down.
+  const [acted, setActed] = useState<Record<string, { running: boolean; port?: number; at: number }>>({})
+  useEffect(() => {
+    // Each fleet read drops the answers it agrees with, and those held long enough.
+    setActed((a) => {
+      const keep: typeof a = {}
+      for (const [name, v] of Object.entries(a)) {
+        const w = fleet?.worktrees?.find((x) => x.name === name)
+        if (w && !!w.running !== v.running && Date.now() - v.at <= ACT_HOLD_MS) keep[name] = v
+      }
+      return Object.keys(keep).length === Object.keys(a).length ? a : keep
+    })
+  }, [fleet])
+  // Read the moved sources again after each chain and each fleet refresh the page asks for.
+  const [movedReads, setMovedReads] = useState(0)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [detail, setDetail] = useState<Record<string, any>>({})
@@ -260,8 +352,78 @@ export default function DevFleetPage() {
   const [podLogsLoading, setPodLogsLoading] = useState<Record<string, boolean>>({})
   const rebaseTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   const [q, setQ] = useState('')
-  const [sortBy, setSortBy] = useState('status')
+  const [sortBy, setSortBy] = useState<SortKey>('status')
   const [showLegacy, setShowLegacy] = useState(false)
+  // The host whose pods the right side lists, and the two rail dialogs.
+  const [selectedHost, setSelectedHost] = useState<string | null>(null)
+  // Hosts this page launched, by id: when the launch ends, the rail selects the host so
+  // the result (its state, then its pods) is on screen without a click.
+  const [launchedHere, setLaunchedHere] = useState<string[]>([])
+  // Hosts kept off the rail: one whose preflight Add host still waits for or refused,
+  // and one that made nothing and was removed (it goes at once, with no Removing).
+  const [offRail, setOffRail] = useState<string[]>([])
+  // When Kiro Crew said a forget becomes possible, by host, where it said so.
+  const [forgetAt, setForgetAt] = useState<Record<string, number>>({})
+  const [forgotten, setForgotten] = useState<Forgotten | null>(null)
+  // What each remote start answered, by `<job_id>/<name>`: the commit it shipped and
+  // whether uncommitted changes stayed behind.
+  const [remoteShipped, setRemoteShipped] = useState<Record<string, { commit: string; dirty: boolean; send?: RemoteSend; at?: number }>>({})
+  useEffect(() => {
+    if (!launchedHere.length || !hostsState?.available) return
+    const ended = hostsState.hosts.find((h) => launchedHere.includes(h.id) && (hostTakesPods(h) || ['done', 'failed', 'cancelled'].includes(h.status)))
+    if (!ended) return
+    setSelectedHost(ended.id)
+    setLaunchedHere((l) => l.filter((id) => id !== ended.id))
+  }, [hostsState, launchedHere])
+  /** The remote host chosen in the rail, or null for this computer. */
+  const chosenRemote: Host | null = selectedHost && hostsState?.available
+    ? hostsState.hosts.find((h) => h.id === selectedHost && h.kind !== 'local') ?? null
+    : null
+  const remoteHostId = (): string | null => (chosenRemote ? chosenRemote.jobId || chosenRemote.id : null)
+  const remotePodsOn = !!(hostsState?.available && hostsState.capabilities.remotePods)
+  const maxPodsPerHost = remotePodsOn && hostsState?.available ? hostsState.limits?.maxPodsPerHost ?? 0 : 0
+  // Each pod Dev Fleet runs on the chosen remote host: its state, read every 5 s
+  // while it is on its way up and every 60 s once it is up or failed, only
+  // while the tab is visible (`remotePodPollMs`).
+  const remotePodNames = chosenRemote && remotePodsOn ? chosenRemote.podNames : []
+  const remotePodReads = useQueries({
+    queries: remotePodNames.map((podName) => ({
+      queryKey: appQueryKey('host-pod', remoteHostId(), podName),
+      queryFn: () => fetchRemotePod(remoteHostId() as string, podName),
+      refetchInterval: (query: { state: { data?: RemotePodState } }) => remotePodPollMs(query.state.data, pageVisible),
+      refetchIntervalInBackground: false,
+      retry: false,
+    })),
+  })
+  const remotePods: Record<string, RemotePodState | undefined> = {}
+  const remotePodUnread: Record<string, boolean> = {}
+  remotePodNames.forEach((podName, i) => {
+    remotePods[podName] = remotePodReads[i]?.data
+    remotePodUnread[podName] = !remotePodReads[i]?.data && !!remotePodReads[i]?.error
+  })
+  remoteInFlightRef.current = Object.values(remotePods).some((s) => !s || s.inFlight)
+  // When a remote launch's phase was first seen, for the provision strip's clock.
+  const remoteStartedRef = useRef<Record<string, number>>({})
+  const [remoteDismissed, setRemoteDismissed] = useState<Record<string, boolean>>({})
+  // The links Open made to remote pods, by `<job_id>/<name>`: when each closes (epoch ms).
+  const [openLinks, setOpenLinks] = useState<Record<string, number>>({})
+  const linkKey = (jobId: string, name: string) => jobId + '/' + name
+  const forgetLink = (jobId: string, name: string) => setOpenLinks((l) => { const n = { ...l }; delete n[linkKey(jobId, name)]; return n })
+  async function closeLink(name: string) {
+    const host = remoteHostId()
+    if (!host) return
+    try {
+      await closeRemoteLink(host, name)
+      forgetLink(host, name)
+      notify(i18nT('pages.devFleetPage.link_closed', { name }), { type: 'success' })
+    } catch (e: unknown) { notify((e as Error)?.message || String(e), { type: 'error' }) }
+  }
+  const [addHostOpen, setAddHostOpen] = useState(false)
+  const [checkoutOpen, setCheckoutOpen] = useState(false)
+  const [signInOpen, setSignInOpen] = useState(false)
+  // The standing-notes panel: `null` until the user toggles it, which means
+  // "open while the serving-install warning is present".
+  const [notesOpenPref, setNotesOpenPref] = useState<boolean | null>(null)
   const [syncRun, setSyncRun] = useState<SyncRun | null>(null)
   const [syncLogOpen, setSyncLogOpen] = useState(false)
   const syncAttachedRef = useRef(false)
@@ -505,7 +667,7 @@ export default function DevFleetPage() {
         if (gone) {
           setSyncRun({ rid, status: 'error', lines: [], startedAt, last: i18nT('pages.devFleetPage.gateway_restarted_mid_sync_run_lost_check_git_st') })
           setFlag('__syncmain', false)
-          notify(i18nT('pages.devFleetPage.sync_run_lost_gateway_restarted_mid_sync_re_run'), { type: 'error' })
+          notify(i18nT('pages.devFleetPage.gateway_restarted_mid_sync_run_lost_check_git_st'), { type: 'error' })
           return
         }
         continue
@@ -565,7 +727,7 @@ export default function DevFleetPage() {
       }
       setSyncRun({ rid, status: 'running', lines: out, startedAt: t0, last, lastIsCause: Boolean(run.cause), stepLabel: run.step_label })
     }
-    setSyncRun((s) => (s && s.rid === rid ? { ...s, status: 'error', last: 'timed out after 30 min' } : s))
+    setSyncRun((s) => (s && s.rid === rid ? { ...s, status: 'error', last: i18nT('pages.devFleetPage.sync_timed_out') } : s))
     setFlag('__syncmain', false)
   }
 
@@ -577,6 +739,12 @@ export default function DevFleetPage() {
       catch (e: unknown) { setDetail((d) => ({ ...d, [name]: { error: (e as Error)?.message || String(e) } })) }
       finally { setDetailLoading((d) => ({ ...d, [name]: false })) }
     }
+  }
+
+  /** Read the host list and the remote pods' state again. */
+  function invalidateRemote() {
+    queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
+    queryClient.invalidateQueries({ queryKey: appQueryKey('host-pod') })
   }
 
   async function act(name: string, kind: string) {
@@ -592,16 +760,64 @@ export default function DevFleetPage() {
         // Minted by the GATEWAY: the pod refuses a mint from the sandboxed
         // backend (member_owner_token_refused). An auth refusal there is a
         // non-2xx that throws, so close the blank tab before reporting it.
-        let r: { ok?: boolean; url?: string; error?: string } | undefined
-        try { r = await api.postGateway<{ ok?: boolean; url?: string; error?: string }>('/pod-token', { name }) }
+        // On a remote host the gateway opens a local forward to the pod
+        // (`ctx.hosts.pod_open`); the link closes after 2 hours or when the pod stops.
+        const host = remoteHostId()
+        let r: { ok?: boolean; url?: string; error?: string; forward?: boolean } | undefined
+        try { r = await api.postGateway<{ ok?: boolean; url?: string; error?: string; forward?: boolean }>('/pod-token', host ? { name, host } : { name }) }
         catch (e: unknown) { w?.close(); throw e }
-        if (r?.ok && r.url) { if (w) w.location.href = r.url; else window.open(r.url, '_blank', 'noopener') }
-        else { w?.close(); notify(r?.error || i18nT('pages.devFleetPage.token_mint_failed'), { type: 'error' }) }
+        if (r?.ok && r.url) {
+          if (w) w.location.href = r.url; else window.open(r.url, '_blank', 'noopener')
+          if (r.forward && host) {
+            const expires = typeof (r as { expires_at?: unknown }).expires_at === 'number' && (r as { expires_at: number }).expires_at > 0
+              ? (r as { expires_at: number }).expires_at * 1000 : Date.now() + 2 * 3600_000
+            setOpenLinks((l) => ({ ...l, [linkKey(host, name)]: expires }))
+            notify(i18nT('pages.devFleetPage.pod_open_forward', { name, host: chosenRemote?.name ?? host }), { type: 'info' })
+          }
+        }
+        else { w?.close(); notify(reasonSummary(r?.error) || i18nT('pages.devFleetPage.token_mint_failed'), { type: 'error' }) }
       }
-      else if (kind === 'up') { notify(i18nT('pages.devFleetPage.starting_pod_for_name_can_take_1_min', { name }), { type: 'info' }); const r = await api.postGateway<{ ok?: boolean; error?: string }>('/pod-up', { name }); notify(r?.ok ? i18nT('pages.devFleetPage.pod_up_name', { name }) : (r?.error || i18nT('pages.devFleetPage.pod_start_failed')), { type: r?.ok ? 'success' : 'error' }); invalidateFleet() }
-      else if (kind === 'down') { const r = await api.postGateway<{ ok?: boolean; error?: string }>('/pod-down', { name }); notify(r?.ok ? i18nT('pages.devFleetPage.stopped_name', { name }) : (r?.error || i18nT('pages.devFleetPage.failed')), { type: r?.ok ? 'success' : 'error' }); invalidateFleet() }
-      else if (kind === 'restart') { const r = await api.postGateway<{ ok?: boolean; error?: string }>('/pod-restart', { name }); notify(r?.ok ? i18nT('pages.devFleetPage.restarted_name', { name }) : (r?.error || i18nT('pages.devFleetPage.failed')), { type: r?.ok ? 'success' : 'error' }); invalidateFleet() }
-    } catch (e: unknown) { notify((e as Error)?.message || String(e), { type: 'error' }) }
+      else if (kind === 'up') {
+        notify(i18nT('pages.devFleetPage.starting_pod_for_name_can_take_1_min', { name }), { type: 'info' })
+        // The host chosen in the rail goes with the start; the gateway decides
+        // whether a pod may run there (one place: hosts_seam.pod_host_refusal).
+        const host = remoteHostId()
+        if (host && chosenRemote && !hostHasPodRoom(chosenRemote, maxPodsPerHost, name)) {
+          // Refused here, before the call, with the words the tool uses.
+          notify(i18nT('pages.devFleetPage.host_pod_limit', { n: fmtNumber(chosenRemote.podNames.length), max: fmtNumber(maxPodsPerHost) }), { type: 'error' })
+        } else if (host) {
+          // A remote start ships the worktree's HEAD and returns at once; the
+          // host builds it, and the row shows the phase until it is up.
+          const r = await api.postGateway<{ ok?: boolean; error?: string; commit?: string; dirty?: boolean; mode?: string; pack_note?: string; outcome?: string }>('/pod-up', { name, host })
+          if (r?.ok && r.outcome === 'already_running') {
+            // An ordinary outcome: it runs that commit; nothing was sent or restarted.
+            setRemoteShipped((m) => ({ ...m, [linkKey(host, name)]: { commit: String(r.commit || ''), dirty: r.dirty === true, send: remoteSendOf(r), at: Date.now() } }))
+            notify(i18nT('pages.devFleetPage.already_running'), { type: 'info' })
+          } else if (r?.ok) {
+            remoteStartedRef.current[name] = Date.now()
+            setRemoteShipped((m) => ({ ...m, [linkKey(host, name)]: { commit: String(r.commit || ''), dirty: r.dirty === true, send: remoteSendOf(r), at: Date.now() } }))
+            if (chosenRemote && selectedHost !== chosenRemote.id) setSelectedHost(chosenRemote.id)
+            setRemoteDismissed((d) => ({ ...d, [name]: false }))
+            notify(i18nT('pages.devFleetPage.pod_starting_on_host', { name, host: chosenRemote?.name ?? host, commit: (r.commit || '').slice(0, 7) }), { type: 'success' })
+            if (r.dirty) notify(i18nT('pages.devFleetPage.pod_dirty_not_shipped', { name }), { type: 'info' })
+          } else notify(reasonSummary(r?.error) || i18nT('pages.devFleetPage.pod_start_failed'), { type: 'error' })
+          invalidateRemote()
+        } else {
+          const r = await api.postGateway<{ ok?: boolean; error?: string; code?: string; port?: unknown }>('/pod-up', { name })
+          const t = outcomeToast(r, i18nT('pages.devFleetPage.pod_up_name', { name }), i18nT('pages.devFleetPage.pod_start_failed')); notify(t.text, { type: t.type })
+          if (r?.ok) setActed((a) => ({ ...a, [name]: { running: true, port: typeof r.port === 'number' ? r.port : undefined, at: Date.now() } }))
+          invalidateFleet()
+        }
+      }
+      else if (kind === 'down') { const host = remoteHostId(); const r = await api.postGateway<{ ok?: boolean; error?: string; code?: string }>('/pod-down', host ? { name, host } : { name }); const t = outcomeToast(r, i18nT('pages.devFleetPage.stopped_name', { name }), i18nT('pages.devFleetPage.failed')); notify(t.text, { type: t.type }); if (host) { if (r?.ok) forgetLink(host, name); invalidateRemote() } else { if (r?.ok) setActed((a) => ({ ...a, [name]: { running: false, at: Date.now() } })); invalidateFleet() } }
+      else if (kind === 'restart') { const host = remoteHostId(); const r = await api.postGateway<{ ok?: boolean; error?: string; code?: string }>('/pod-restart', host ? { name, host } : { name }); const t = outcomeToast(r, i18nT('pages.devFleetPage.restarted_name', { name }), i18nT('pages.devFleetPage.failed')); notify(t.text, { type: t.type }); if (host) invalidateRemote(); else { if (r?.ok) setActed((a) => ({ ...a, [name]: { running: true, at: Date.now() } })); invalidateFleet() } }
+    } catch (e: unknown) {
+      // A 409 whose code is an ordinary outcome (another process holds the checkout, the
+      // host lost the commits and Kiro Crew sent again) reads as info, not a failure.
+      let code = ''
+      if (e instanceof DevFleetApiError) { try { code = String((JSON.parse(e.body) as { code?: unknown })?.code ?? '') } catch { /* not JSON */ } }
+      notify((e as Error)?.message || String(e), { type: ELSEWHERE_CODES.has(code) ? 'info' : 'error' })
+    }
     finally { setFlag(flag, false) }
   }
 
@@ -633,6 +849,13 @@ export default function DevFleetPage() {
       if (!run) continue
       acc = mergeLogWindow(acc, run.output || [])
       const lines = acc
+      if (run.status === 'done' && run.code === 'provision_elsewhere') {
+        // Another app, chat or terminal is building this worktree now: not a failure.
+        notify(codeSentence(run.code) || i18nT('pages.devFleetPage.provision_failed'), { type: 'info' })
+        setProv((p) => { const n = { ...p }; delete n[name]; return n })
+        invalidateFleet()
+        return
+      }
       if (run.status === 'done') {
         const ok = run.exit_code === 0
         notify(ok ? i18nT('pages.devFleetPage.provisioned') : i18nT('pages.devFleetPage.provision_failed_exit_code', { code: run.exit_code }), { type: ok ? 'success' : 'error' })
@@ -657,7 +880,7 @@ export default function DevFleetPage() {
       }
       if (run.status !== 'running') {
         notify(run.status === 'timeout' ? i18nT('pages.devFleetPage.provision_timed_out') : i18nT('pages.devFleetPage.provision_failed_status', { status: run.status }), { type: 'error' })
-        setProv((p) => ({ ...p, [name]: { rid, status: 'failed', failed: true, lines: lines.length ? lines : ['Provision ' + run.status], startedAt, exit: run.exit_code ?? null } }))
+        setProv((p) => ({ ...p, [name]: { rid, status: 'failed', failed: true, lines: lines.length ? lines : [i18nT('pages.devFleetPage.provision_failed_status', { status: run.status })], startedAt, exit: run.exit_code ?? null } }))
         setProvLogOpen((o) => ({ ...o, [name]: true }))
         invalidateFleet()
         return
@@ -667,7 +890,7 @@ export default function DevFleetPage() {
     // Poll budget exhausted (e.g. run id lost across a gateway restart): keep
     // the failed marker + accumulated log so the user has something to act on.
     notify(i18nT('pages.devFleetPage.provision_polling_timed_out_check_pod_logs'), { type: 'error' })
-    setProv((p) => ({ ...p, [name]: { rid, status: 'failed', failed: true, lines: acc.length ? acc : ['Provision polling timed out \u2014 check pod logs'], startedAt, exit: null } }))
+    setProv((p) => ({ ...p, [name]: { rid, status: 'failed', failed: true, lines: acc.length ? acc : [i18nT('pages.devFleetPage.provision_polling_timed_out_check_pod_logs')], startedAt, exit: null } }))
     setProvLogOpen((o) => ({ ...o, [name]: true }))
     invalidateFleet()
   }
@@ -700,7 +923,7 @@ export default function DevFleetPage() {
       // is a genuine failure.
       if (!r?.run_id) {
         notify(i18nT('pages.devFleetPage.provision_failed_to_start'), { type: 'error' })
-        setProv((p) => ({ ...p, [name]: { status: 'failed', failed: true, lines: ['Provision failed to start'], startedAt, exit: null } }))
+        setProv((p) => ({ ...p, [name]: { status: 'failed', failed: true, lines: [i18nT('pages.devFleetPage.provision_failed_to_start')], startedAt, exit: null } }))
         setProvLogOpen((o) => ({ ...o, [name]: true }))
         return
       }
@@ -751,7 +974,13 @@ export default function DevFleetPage() {
     const ok = await askConfirm(i18nT('pages.devFleetPage.remove_name', { name }), desc, { confirmLabel: shipped || empty ? i18nT('pages.devFleetPage.remove') : i18nT('pages.devFleetPage.delete_anyway'), danger: true })
     if (!ok) return
     setFlag(name + ':remove', true)
-    try { const r = await api.post<{ ok?: boolean; error?: string }>('/worktree/remove', { name, force: !shipped && !empty, discard_untracked_paths: untrackedOnly ? paths : undefined }); if (r?.ok) { notify(i18nT('pages.devFleetPage.removed_name', { name }), { type: 'success' }); invalidateAll() } else notify(r?.error || i18nT('pages.devFleetPage.failed'), { type: 'error' }) }
+    try {
+      const r = await api.post<{ ok?: boolean; error?: string; code?: string }>('/worktree/remove', { name, force: !shipped && !empty, discard_untracked_paths: untrackedOnly ? paths : undefined })
+      const t = outcomeToast(r, i18nT('pages.devFleetPage.removed_name', { name }), i18nT('pages.devFleetPage.failed'))
+      // A refusal the page has no words for keeps the backend's whole sentence.
+      notify(t.type === 'error' && !r?.code ? (r?.error || t.text) : t.text, { type: t.type })
+      if (r?.ok) invalidateAll()
+    }
     catch (e: unknown) { notify((e as Error)?.message || String(e), { type: 'error' }) }
     finally { setFlag(name + ':remove', false) }
   }
@@ -761,14 +990,16 @@ export default function DevFleetPage() {
   // already in flight, so it arrives as a thrown error and never as a returned
   // body — which is what left the `!ok && run_id` branch below unreachable.
   // Every other status is a real failure carrying its message.
-  function syncPostFailure(e: unknown): { ok: false; run_id?: string; error: string } {
+  function syncPostFailure(e: unknown): { ok: false; run_id?: string; code?: string; error: string } {
     let rid: unknown
+    let code: unknown
     if (e instanceof DevFleetApiError && e.status === 409) {
-      try { rid = (JSON.parse(e.body) as { run_id?: unknown })?.run_id } catch { /* not JSON */ }
+      try { ({ run_id: rid, code } = JSON.parse(e.body) as { run_id?: unknown; code?: unknown }) } catch { /* not JSON */ }
     }
     return {
       ok: false,
       run_id: typeof rid === 'string' && rid ? rid : undefined,
+      code: typeof code === 'string' && code ? code : undefined,
       error: (e as Error)?.message || String(e),
     }
   }
@@ -776,7 +1007,7 @@ export default function DevFleetPage() {
   async function syncMain() {
     setFlag('__syncmain', true)
     try {
-      const r = await api.post<{ ok?: boolean; run_id?: string; error?: string }>('/sync', {}).catch(syncPostFailure)
+      const r = await api.post<{ ok?: boolean; run_id?: string; code?: string; error?: string }>('/sync', {}).catch(syncPostFailure)
       if (!r?.ok && r?.run_id) {
         // Sync already running — reattach to the in-flight run instead of erroring.
         // A second press is a user who cannot see the run, so an error toast would
@@ -787,7 +1018,13 @@ export default function DevFleetPage() {
         pollSyncRun(r.run_id, Date.now())
         return
       }
-      if (!r?.ok || !r.run_id) { notify(r?.error || i18nT('pages.devFleetPage.pull_build_failed_to_start'), { type: 'error' }); setFlag('__syncmain', false); return }
+      if (!r?.ok || !r.run_id) {
+        // Another process's Pull+Build is an ordinary outcome; a refusal says why.
+        const ordinary = !!r?.code && ELSEWHERE_CODES.has(r.code)
+        notify((ordinary ? reasonSummary(r?.error) : r?.error) || i18nT('pages.devFleetPage.pull_build_failed_to_start'), { type: ordinary ? 'info' : 'error' })
+        setFlag('__syncmain', false)
+        return
+      }
       setSyncRun({ rid: r.run_id, status: 'running', lines: [], startedAt: Date.now() })
       pollSyncRun(r.run_id, Date.now())
     } catch (e: unknown) { notify((e as Error)?.message || String(e), { type: 'error' }); setFlag('__syncmain', false) }
@@ -800,7 +1037,7 @@ export default function DevFleetPage() {
       const r = await api.post<{ ok?: boolean; head?: string; ahead?: number; behind?: number; conflict?: boolean; error?: string }>('/rebase', { name })
       if (r?.ok) { const txt = i18nT('pages.devFleetPage.rebased_head', { head: (r.head || '?').slice(0, 7) }); showRebaseResult(name, { kind: 'ok', text: txt }); notify(txt, { type: 'success' }) }
       else if (r?.conflict) { showRebaseResult(name, { kind: 'conflict', text: i18nT('pages.devFleetPage.conflicts_aborted') }); notify(i18nT('pages.devFleetPage.rebase_conflicts'), { type: 'error' }) }
-      else { showRebaseResult(name, { kind: 'error', text: r?.error || 'failed' }); notify(r?.error || i18nT('pages.devFleetPage.rebase_failed'), { type: 'error' }) }
+      else { showRebaseResult(name, { kind: 'error', text: r?.error || i18nT('pages.devFleetPage.rebase_failed') }); notify(r?.error || i18nT('pages.devFleetPage.rebase_failed'), { type: 'error' }) }
       invalidateFleet()
     } catch (e: unknown) { notify((e as Error)?.message || String(e), { type: 'error' }) }
     finally { setFlag(name + ':rebase', false) }
@@ -819,26 +1056,6 @@ export default function DevFleetPage() {
       setPruneDialog({ candidates: cands, kept, scanned: r.scanned || 0 })
     } catch (e: unknown) { notify((e as Error)?.message || String(e), { type: 'error' }) }
     finally { setFlag('__prune', false) }
-  }
-
-  // Create `release-channel-stable` detached at the newest stable release the remote
-  // advertises. Gateway-served (the checkout runs at a strict tier with credentials
-  // bind-masked wherever an OS sandbox backend runs it), so it goes through
-  // `postGateway`. A refusal the route returns as a 4xx/503 carries its
-  // `{ ok, code, error }` body; it is unwrapped here the way the sync single-flight 409
-  // is, so the server's worded reason reaches the toast.
-  async function createReleaseWorktree() {
-    setReleasing(true)
-    try {
-      const r = await api.postGateway<{ ok?: boolean; error?: string; name?: string; version?: string }>('/create-release-worktree', {})
-      if (r?.ok) { notify(i18nT('pages.devFleetPage.release_worktree_created', { name: r.name, version: r.version }), { type: 'success' }); invalidateAll() }
-      else notify(r?.error || i18nT('pages.devFleetPage.release_worktree_failed'), { type: 'error' })
-    } catch (e: unknown) {
-      let msg = (e as Error)?.message || String(e)
-      if (e instanceof DevFleetApiError) { try { msg = (JSON.parse(e.body) as { error?: string })?.error || msg } catch { /* body not JSON */ } }
-      notify(msg, { type: 'error' })
-    }
-    finally { setReleasing(false) }
   }
 
   async function pruneExecute(rawNames: string[], rawForceNames: string[] = [], discardPaths: Record<string, string[]> = {}) {
@@ -895,7 +1112,7 @@ export default function DevFleetPage() {
           // worktree vanished between preview and execute) must terminate as
           // an explained failure, not sit "Pending" in a finished checklist.
           for (const n of allNames) {
-            if (!raw[n]) items[n] = { status: 'failed', error: 'not processed (unknown or no longer a worktree)' }
+            if (!raw[n]) items[n] = { status: 'failed', error: i18nT('pages.devFleetPage.prune_not_processed') }
           }
         }
         setPruneProgress({ names: allNames, items, done: st.done || 0, total: allNames.length, running })
@@ -1027,7 +1244,7 @@ export default function DevFleetPage() {
     setFlag(w.name + ':makelive', true)
     try {
       const r = await api.postHost<{
-        ok?: boolean; error?: string; start_id?: string | null
+        ok?: boolean; error?: string; code?: string; start_id?: string | null
         staged_only?: boolean; cancelled?: boolean; notice?: string
       }>(api.CUTOVER_PATH, cancellingStage && stagedWorktree?.path
         // Bind the cancel to the stage the operator confirmed: the backend
@@ -1037,6 +1254,14 @@ export default function DevFleetPage() {
         : undoing
           ? { path: w.path, undo: true }
           : { path: w.path })
+      if (!r?.ok && r?.code && ELSEWHERE_CODES.has(r.code)) {
+        // The live target belongs to the computer: another tab, app or terminal moved
+        // it (or is moving it) since the page read it. An ordinary outcome, read fresh.
+        notify(codeSentence(r.code) || reasonSummary(r.error), { type: 'info' })
+        setFlag(w.name + ':makelive', false)
+        invalidateFleet()
+        return
+      }
       if (!r?.ok) {
         // Same treatment as a failed restart: this branch surfaces
         // restart_detached's message, which names a remedy the operator has to
@@ -1087,17 +1312,27 @@ export default function DevFleetPage() {
   async function loadPodLogs(name: string) {
     setPodLogsLoading((l) => ({ ...l, [name]: true }))
     try {
+      const host = remoteHostId()
+      if (host) {
+        const text = await fetchRemotePodLogs(host, name)
+        setPodLogs((l) => ({ ...l, [name]: text || i18nT('pages.devFleetPage.logs_empty') }))
+        return
+      }
       const r = await api.get<{ ok?: boolean; logs?: string; error?: string }>('/pod/logs?name=' + encodeURIComponent(name) + '&n=100')
-      if (r?.ok) setPodLogs((l) => ({ ...l, [name]: r.logs || '(empty)' }))
+      if (r?.ok) setPodLogs((l) => ({ ...l, [name]: r.logs || i18nT('pages.devFleetPage.logs_empty') }))
       else notify(r?.error || i18nT('pages.devFleetPage.failed_to_load_logs'), { type: 'error' })
     } catch (e: unknown) { notify((e as Error)?.message || String(e), { type: 'error' }) }
     finally { setPodLogsLoading((l) => ({ ...l, [name]: false })) }
   }
 
   /* ─── Render ─── */
-  const wts = fleet?.worktrees || []
-  const running = wts.filter((w) => w.running).length
-  const needsProv = wts.filter((w) => !w.is_main && !w.has_dist).length
+  const now = Date.now()
+  const wts = (fleet?.worktrees || []).map((w) => {
+    const a = acted[w.name]
+    if (!a || w.is_main || now - a.at > ACT_HOLD_MS || !!w.running === a.running) return w
+    // `pod up` answers once the pod passes its health check, so a start reads healthy.
+    return a.running ? { ...w, running: true, health: w.health || 200, port: w.port ?? a.port } : { ...w, running: false }
+  })
   const undoTarget = fleet?.undo_target?.path ? fleet.undo_target : null
   const undoCurrent = undoTarget ? wts.find((w) => w.is_live && w.path) || null : null
   const undoKey = undoCurrent && undoTarget
@@ -1148,191 +1383,193 @@ export default function DevFleetPage() {
   const noFleet = needsSetup || isDiscoveryError || !!fleetError
   const ql = q.trim().toLowerCase()
   const matchesRow = (w: Worktree) => !ql || (w.name + ' ' + (w.branch || '')).toLowerCase().includes(ql)
-  const statusRank = (w: Worktree) => (w.is_main ? 0 : w.running ? 1 : (!w.has_dist ? 3 : 2))
-  // Secondary key for the status sort: the PR pill is the other "status" on a
-  // row, so rows with equal pod status order by review state — active work
-  // (open, then draft) floats up and finished work (closed, then merged)
-  // sinks to the bottom of its group, next in spirit to the Prune-merged
-  // button. Without this, a fleet that is mostly not-built degenerates into
-  // a plain alphabetical list with open/merged pills interleaved at random.
-  // Check order mirrors reviewState() below so the sort always agrees with
-  // the rendered pill.
-  const prRank = (w: Worktree) => {
-    if (!w.pr) return 2
-    const s = String(w.pr.state || '').toUpperCase()
-    if (s === 'MERGED') return 4
-    if (s === 'DRAFT' || w.pr.isDraft) return 1
-    if (s === 'OPEN') return 0
-    if (s === 'CLOSED') return 3
-    return 2 // unknown state — rank with the PR-less rows
-  }
-  const mainRows = wts.filter((w) => w.is_main)
+  const mainRow = wts.find((w) => w.is_main)
   const legacyAll = wts.filter((w) => !w.is_main && w.legacy)
-  const others = wts.filter((w) => !w.is_main && matchesRow(w) && (showLegacy || !w.legacy))
-  others.sort((a, b) => sortBy === 'name'
-    ? compareText(a.name, b.name)
-    : sortBy === 'recent'
-      ? ((b.last_updated_at || 0) - (a.last_updated_at || 0)) || compareText(a.name, b.name)
-      : sortBy === 'behind'
-        ? ((b.behind || 0) - (a.behind || 0)) || compareText(a.name, b.name)
-        : (statusRank(a) - statusRank(b)) || (prRank(a) - prRank(b)) || compareText(a.name, b.name))
-  const visible = [...mainRows, ...others]
+  const others = sortRows(wts.filter((w) => !w.is_main && matchesRow(w) && (showLegacy || !w.legacy)), sortBy, compareText)
 
-  const reviewState = (w: Worktree) => {
-    if (!w.pr) return null
-    const s = String(w.pr?.state || '').toUpperCase()
-    if (s === 'MERGED') return { word: 'merged', variant: 'aim' as const }
-    if (s === 'DRAFT' || w.pr?.isDraft) return { word: 'draft', variant: 'warn' as const }
-    if (s === 'OPEN') return { word: 'open', variant: 'ok' as const }
-    if (s === 'CLOSED') return { word: 'closed', variant: 'err' as const }
-    return { word: '\u2026', variant: 'warn' as const }
+  // Hosts: this computer is always first. The backend's own entry for it (kind
+  // `local`) only lends its id; its pods are counted from the fleet.
+  const hostList: Host[] = hostsState?.available ? hostsState.hosts : []
+  const localId = hostList.find((h) => h.kind === 'local')?.id ?? LOCAL_HOST_ID
+  const remotes = hostList
+    .filter((h) => h.kind !== 'local' && !offRail.includes(h.id))
+    .map((h) => (forgetAt[h.id] ? { ...h, forgetAllowedAt: forgetAt[h.id] } : h))
+  const selectedRemote = selectedHost && selectedHost !== localId ? remotes.find((h) => h.id === selectedHost) ?? null : null
+  const hostId = selectedRemote?.id ?? localId
+  const localPods = wts.filter((w) => !w.is_main && w.running && podIsOnHost(w, localId, localId)).length
+  const remoteNames = new Set(remotePodNames)
+  // The counters are the place in view: on a host, a worktree runs when its pod runs THERE,
+  // and one with no pod there is ready (the host builds it), as each row's stage reads.
+  const stageCounts = countStages(wts.filter((w) => !w.is_main && (showLegacy || !w.legacy)), selectedRemote ? remoteNames : null)
+  // On a host whose pods are detached processes (no systemd) nothing enforces a pod's
+  // ceiling, so none is shown as if it held; the pods section says so once.
+  const notEnforced = limitsNotEnforced(fleet?.pod_backend)
+  // Pods can run here but this refresh could not list them (a relay the owner has not
+  // approved yet, a CLI that gave no answer): say so, and count them as unknown, not 0.
+  const podsUnreadable = podsAvailable ? (fleet?.pods_unreadable || null) : null
+  const unceiled = (w: Worktree): Worktree => (notEnforced && w.pod_resources ? { ...w, pod_resources: { ...w.pod_resources, mem_max: null } } : w)
+  // How long Kiro Crew keeps a pod's status read on the host's lane, where its row says: the
+  // longest a first read can wait there.
+  const readKeep = selectedRemote && hostsState?.available ? hostsState.providers.find((p) => p.id === selectedRemote.providerId)?.statusCacheSecs ?? 0 : 0
+  const pods = selectedRemote
+    ? others.filter((w) => remoteNames.has(w.name)).map((w) => ({ ...remoteRow(w, remotePods[w.name], selectedRemote.name, openLinks[linkKey(selectedRemote.jobId || selectedRemote.id, w.name)] ?? 0, remoteShipped[linkKey(selectedRemote.jobId || selectedRemote.id, w.name)], remotePodUnread[w.name], selectedRemote.removing, hostsState?.available ? hostsState.limits?.hasSavedPodKey === true : false), remote_read_keep: readKeep || undefined }))
+    : others.filter((w) => w.running && podIsOnHost(w, hostId, localId)).map(unceiled)
+  // The other hosts a pod of a worktree runs on, by name: a row says so, whichever host is chosen.
+  const localName = hostList.find((h) => h.kind === 'local')?.name ?? ''
+  const elsewhere = (w: Worktree): string | undefined => {
+    const names = remotes.filter((h) => h.id !== hostId && h.podNames.includes(w.name)).map((h) => h.name)
+    if (selectedRemote && w.running && podIsOnHost(w, localId, localId)) names.unshift(localName || i18nT('pages.devFleetPage.this_computer'))
+    return names.length ? names.join(', ') : undefined
   }
-
-  function stateDot(w: Worktree) {
-    let variant: 'ok' | 'err' | 'warn' | 'aim' | 'muted', label: string, title: string
-    if (w.is_main) { variant = 'aim'; label = 'main'; title = i18nT('pages.devFleetPage.the_primary_checkout_this_fleet_is_discovered_fr') }
-    else if (w.running) {
-      // 200 = open; 401/403 = serving but auth-gated — all mean the pod is up
-      // (matches pod/runtime_client.py health() contract; anonymous probes get 403).
-      const healthy = !!w.health && ((w.health >= 200 && w.health < 400) || w.health === 401 || w.health === 403)
-      variant = healthy ? 'ok' : 'err'
-      label = healthy ? i18nT('pages.devFleetPage.pod_up') : i18nT('pages.devFleetPage.pod_sick')
-      title = healthy ? i18nT('pages.devFleetPage.qa_pod_is_running_click_open_to_use_it') : i18nT('pages.devFleetPage.qa_pod_is_running_but_failing_its_health_check')
+  const branches = (selectedRemote
+    // On a host a row is that worktree with no pod THERE: its pod on this computer is
+    // not this row's (Open, the port and the readout are for the chosen host only).
+    ? others.filter((w) => !remoteNames.has(w.name)).map((w) => ({ ...w, running: false, port: undefined, health: undefined, pod_resources: undefined }))
+    // By name: a pod row may be a copy (`unceiled`), not the worktree object itself.
+    : others.filter((w) => !pods.some((p) => p.name === w.name))
+  ).map((w) => { const on = elsewhere(others.find((o) => o.name === w.name) ?? w); return on ? { ...w, runs_elsewhere: on } : w })
+  // Start pod is offered on a remote host only while it is up and not being removed.
+  const remoteReady = !selectedRemote || hostTakesPods(selectedRemote)
+  // A remote pod on its way up, or failed, shows as a provision strip.
+  const remoteProv: Record<string, ProvRun | null> = {}
+  for (const [podName, s] of Object.entries(remotePods)) {
+    if (!s || remoteDismissed[podName]) continue
+    const started = remoteStartedRef.current[podName] ?? (remoteStartedRef.current[podName] = Date.now())
+    const mins = fmtNumber(Math.floor(s.phaseSecs / 60))
+    if (s.failed) {
+      // Kiro Crew judged the job dead or stuck: one short sentence per kind, and its own
+      // error and the job's log tail under Details.
+      const why = remoteFailureReason(s)
+      remoteProv[podName] = { status: 'failed', failed: true, exit: null, title: i18nT('pages.devFleetPage.remote_failed'), lines: why.details.split('\n'), reason: why, startedAt: started, gone: !!s.gone }
     }
-    else if (!w.has_dist) { variant = 'muted'; label = i18nT('pages.devFleetPage.not_built'); title = i18nT('pages.devFleetPage.no_venv_ui_build_yet_provision_builds_this_workt') }
-    else if (!podsAvailable) { variant = 'muted'; label = i18nT('pages.devFleetPage.built'); title = i18nT('pages.devFleetPage.built_but_pods_cannot_run_on_this_host_preview_i') }
-    else { variant = 'muted'; label = 'ready'; title = i18nT('pages.devFleetPage.built_and_ready_spin_up_a_pod_from_the_row_menu') }
-    return <Badge variant={variant} className="text-[10.5px] px-1.5 py-0" title={title}>{label}</Badge>
+    else if (s.stuck) remoteProv[podName] = { status: 'failed', failed: true, stuck: true, exit: null, title: i18nT('pages.devFleetPage.remote_stuck_title'), lines: [i18nT(s.stuckReason === 'job_not_running' ? 'pages.devFleetPage.remote_stuck_job' : 'pages.devFleetPage.remote_stuck_phase', { phase: s.phase, n: mins })], startedAt: started }
+    else if (s.inFlight) remoteProv[podName] = { status: 'running', lines: [i18nT('pages.devFleetPage.remote_phase', { phase: s.phase, host: selectedRemote?.name ?? '' })], startedAt: started }
+  }
+  const errMessage = (e: unknown) => (e ? (e instanceof Error ? e.message : String(e)) : null)
+  const hostsError = errMessage(hostsQueryError)
+  const signInError = errMessage(signInQueryError)
+
+  async function removeHost(h: Host) {
+    // What the act does is Kiro Crew's `removal`: a detach keeps the machine.
+    if (h.removal === 'detach') { await detachAttached(h); return }
+    if (h.createdNothing) {
+      // Nothing to delete: no confirm, and it leaves the rail at once.
+      setOffRail((l) => [...l, h.id])
+      try {
+        await removeHostCall(h.jobId || h.id, i18nT('pages.devFleetPage.remove_host_failed'))
+      } catch (e: unknown) {
+        setOffRail((l) => l.filter((id) => id !== h.id))
+        notify((e as Error)?.message || String(e), { type: 'error' })
+      }
+      queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
+      return
+    }
+    const ok = await askConfirm(i18nT('pages.devFleetPage.remove_name', { name: h.name }), i18nT('pages.devFleetPage.remove_host_desc'), { confirmLabel: i18nT('pages.devFleetPage.remove_host'), danger: true })
+    if (!ok) return
+    setFlag('host:' + h.id, true)
+    try {
+      await removeHostCall(h.jobId || h.id, i18nT('pages.devFleetPage.remove_host_failed'))
+      notify(i18nT('pages.devFleetPage.host_removing', { name: h.name }), { type: 'success' })
+      // The host stays listed as removing until Kiro Crew confirms the machine is gone.
+      queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
+    } catch (e: unknown) { notify((e as Error)?.message || String(e), { type: 'error' }) }
+    finally { setFlag('host:' + h.id, false) }
+  }
+  /** Detach a machine the owner attached: it and its files stay; one box also deletes the host pods folder. */
+  async function detachAttached(h: Host) {
+    const clean = { on: false }
+    const ok = await askConfirm(i18nT('pages.devFleetPage.detach_host_name', { name: h.name }), (
+      <span data-testid="fleet-detach-confirm">
+        <span style={{ display: 'block' }}>{i18nT('pages.devFleetPage.detach_keeps')}</span>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
+          <input type="checkbox" onChange={(e) => { clean.on = e.target.checked }} data-testid="fleet-detach-clean" />
+          {i18nT('pages.devFleetPage.also_delete_pods_folder')}
+        </label>
+      </span>
+    ), { confirmLabel: i18nT('pages.devFleetPage.detach') })
+    if (!ok) return
+    setFlag('host:' + h.id, true)
+    const r = await detachHost(h.jobId || h.id, clean.on)
+    setFlag('host:' + h.id, false)
+    // Kiro Crew's own sentence for what is left on the machine (or that nothing was made there).
+    if (r.ok) notify([i18nT('pages.devFleetPage.host_detached', { name: h.name }), r.leftBehind].filter(Boolean).join('. '), { type: 'success' })
+    else notify(r.code === 'not_this_app' ? i18nT('pages.devFleetPage.host_other_app') : r.error || r.code, { type: 'error' })
+    queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
+  }
+  /** The owner forgets a host whose removal keeps failing; the names left in the cloud stay on the rail. */
+  async function forgetHost(h: Host) {
+    // What may still cost money, by name, where Kiro Crew says (`may_remain`).
+    const left = mayRemainText(h.mayRemain)
+    const desc = h.bills || left
+      ? <>{h.bills ? i18nT('pages.devFleetPage.host_may_remain') : null}{left ? <span className="dfl-details-pre" style={{ display: 'block', whiteSpace: 'pre-wrap', marginTop: 6 }} data-testid="fleet-forget-may-remain">{left}</span> : null}</>
+      : ''
+    const ok = await askConfirm(i18nT('pages.devFleetPage.host_forget'), desc, { confirmLabel: i18nT('pages.devFleetPage.host_forget'), danger: true })
+    if (!ok) return
+    setFlag('host:' + h.id, true)
+    const r = await forgetHostCall(h.jobId || h.id)
+    setFlag('host:' + h.id, false)
+    if (r.ok) {
+      setOffRail((l) => [...l, h.id])
+      // The forget answer's names, else the row's own (`may_remain`), so the list is never empty when Kiro Crew named any.
+      setForgotten({ name: h.name, mayRemain: r.mayRemain.length ? r.mayRemain : h.mayRemain, bills: h.bills })
+    } else {
+      if (r.forgetAllowedAt) setForgetAt((m) => ({ ...m, [h.id]: r.forgetAllowedAt }))
+      notify(r.error || i18nT('pages.devFleetPage.host_not_forgotten'), { type: 'error' })
+    }
+    queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
+  }
+  const hostBusy = Object.fromEntries(Object.entries(busy).filter(([k]) => k.startsWith('host:')).map(([k, v]) => [k.slice(5), v]))
+
+  /** Remove from a row whose detail is not loaded yet: the confirm text depends
+   *  on what the detail says (shipped, empty, untracked scratch). */
+  async function removeByName(w: Worktree) {
+    let dd = detail[w.name]
+    if (!dd || dd.error) {
+      try { dd = await api.get('/worktree?name=' + encodeURIComponent(w.name)); setDetail((d) => ({ ...d, [w.name]: dd })) }
+      catch (e: unknown) { notify((e as Error)?.message || String(e), { type: 'error' }); return }
+    }
+    await removeWorktree(w.name, { ...w, ...dd })
   }
 
-  /** A failed or conflicting rebase, as its own block under the row. The inputs
-   *  are all in git (nothing typed here), so the hand-off is on. */
-  function renderRebaseFailure(w: Worktree) {
-    const rr = rebaseResult[w.name]
-    if (!rr || rr.kind === 'ok') return null
-    return (
-      <div style={{ margin: '2px 0 8px 32px' }}>
-        <ErrorNotice message={rr.text} askAgent onDismiss={() => dismissRebaseResult(w.name)} testId={`rebase-error-${w.name}`} />
-      </div>
-    )
+  // Same whole-GB figure as before, with the digits and the unit in the
+  // reader's language.
+  const diskGb = disk?.total_mb != null ? fmtUnit(disk.total_mb / 1024, 'gigabyte', { maximumFractionDigits: 0 }) : '\u2026'
+
+  const standingNotes: StandingNotes = {
+    servingReason,
+    podsUnavailable: !podsAvailable,
+    podsReason,
+    gatewayReason,
+    inferredRepo: !noFleet && fleet?.main_repo_inferred && fleet.main_repo ? fleet.main_repo : null,
+    onChooseRepo: () => setCheckoutOpen(true),
   }
+  const noteCount = standingNoteCount(standingNotes)
+  const notesOpen = notesOpenPref ?? !!servingReason
+  const NOTES_ID = 'dfl-standing-notes'
 
-  const columnHeader = (
-    <div style={{ display: 'grid', gridTemplateColumns: '16px 84px minmax(0,1fr) 64px 48px 104px 212px', gap: 8, alignItems: 'center', padding: '2px 0 4px', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--muted)', minWidth: 640 } as CSSProperties}>
-      <span /><span>{i18nT('pages.devFleetPage.pod_2')}</span><span>{i18nT('pages.devFleetPage.worktree')}</span><span>{i18nT('pages.devFleetPage.pr_2')}</span><span title={i18nT('pages.devFleetPage.commits_behind_main')}>{i18nT('pages.devFleetPage.behind')}</span><span title={i18nT('pages.devFleetPage.last_commit_activity')}>{i18nT('pages.devFleetPage.updated')}</span><span style={{ textAlign: 'right' }}>{i18nT('pages.devFleetPage.actions')}</span>
-    </div>
-  )
-
-  function renderRow(w: Worktree) {
-    const open = !!expanded[w.name]; const rs = reviewState(w)
-    const mut: CSSProperties = { fontSize: 12.5, color: 'var(--muted)', fontVariantNumeric: 'tabular-nums', fontFamily: 'ui-monospace, SF Mono, Menlo, monospace' }
-    const prUrl = w.pr?.url || ''
-    const isMainWithStepper = w.is_main && syncRun
-    const pr = prov[w.name]
-    const provActive = !w.is_main && !!pr
-    return (
-      <div key={w.name}>
-        <div style={{ display: 'grid', gridTemplateColumns: '16px 84px minmax(0,1fr) 64px 48px 104px 212px', gap: 8, alignItems: 'center', padding: '5px 0', borderTop: '1px solid var(--border)', minHeight: 30, minWidth: 640 } as CSSProperties}>
-          {w.is_main
-            ? <span style={{ width: 15 }} />
-            : <Clickable aria-label={open ? i18nT('pages.devFleetPage.collapse') : i18nT('pages.devFleetPage.expand')} aria-expanded={open} onClick={() => toggleExpand(w.name)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--muted)', display: 'flex', padding: 0, transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .12s' } as CSSProperties}><ChevronRight size={15} className="lucide-inline" /></Clickable>}
-          <span style={{ overflow: 'hidden', display: 'flex' } as CSSProperties}>{stateDot(w)}</span>
-          <div style={{ minWidth: 0, display: 'flex', alignItems: 'baseline', gap: 6, whiteSpace: 'nowrap', overflow: 'hidden' } as CSSProperties}>
-            <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>{w.name}</span>
-            {w.dirty ? <span title={i18nT('pages.devFleetPage.uncommitted_changes')}>{"\u2022"}</span> : null}
-            {/* The primary checkout can be left parked on a feature branch (a
-                past PR checked out in place and never switched back). The row's
-                name is hardcoded to the base branch, so without this badge the
-                fleet renders "main" while every git fact on the row (PR pill,
-                behind count) describes the parked branch — and the user only
-                learns the truth when Pull+Build refuses to sync. Requires
-                base_branch in the payload so an absent field can never
-                false-flag a repo whose base is not literally "main". */}
-            {w.is_main ? (fleet?.base_branch && w.branch && w.branch !== fleet.base_branch
-              ? <Badge variant="warn" className="text-[10px] px-1.5 py-0" title={i18nT('pages.devFleetPage.the_primary_checkout_is_on_branch_not_base', { branch: w.branch, base: fleet.base_branch })}>{i18nT('pages.devFleetPage.parked_on_branch', { branch: w.branch })}</Badge>
-              : <span style={mut}>{i18nT('pages.devFleetPage.main')}</span>) : null}
-            {/* live_verified false: the pointer names this row but a packaged gateway
-                cannot confirm it runs this checkout, so the badge asks, not asserts,
-                and the reason is visible text rather than a hover-only tooltip. */}
-            {w.is_live ? (fleet?.live_verified === false
-              ? <>
-                  <Badge variant="warn" className="text-[10px] px-1.5 py-0" title={i18nT('pages.devFleetPage.marked_live_but_this_install_cant_confirm_it')}>{i18nT('pages.devFleetPage.live_unverified')}</Badge>
-                  {/* Takes only the space left after the name (basis 0), so it
-                      ellipsizes instead of squeezing the worktree name. */}
-                  <span className="text-[10px] text-muted" data-testid="fleet-live-unverified-reason" title={i18nT('pages.devFleetPage.marked_live_but_this_install_cant_confirm_it')} style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: '1 1 0%', whiteSpace: 'nowrap' } as CSSProperties}>{i18nT('pages.devFleetPage.marked_live_but_this_install_cant_confirm_it')}</span>
-                </>
-              : <Badge variant="aim" className="text-[10px] px-1.5 py-0" title={i18nT('pages.devFleetPage.the_live_gateway_on_this_port_runs_from_this_che')}>{i18nT('pages.devFleetPage.live')}</Badge>) : null}
-            {/* A staged cutover outlives the toast that announced it: without a
-                persistent marker an operator who dismissed or missed the toast
-                reads the old running image as the new one. */}
-            {w.is_staged ? <Badge variant="warn" className="text-[10px] px-1.5 py-0" title={stagedWorktree?.name === w.name
-              ? i18nT('pages.devFleetPage.cutover_staged_run_cmd_to_finish_or_cancel', { cmd: fleet?.manual_restart || 'kirocrew restart' })
-              : i18nT('pages.devFleetPage.cutover_staged_run_the_restart_command_to_finish', { cmd: fleet?.manual_restart || 'kirocrew restart' })}>{i18nT('pages.devFleetPage.restart_pending')}</Badge> : null}
-            {w.summary ? <span title={w.summary} style={{ fontSize: 11.5, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: '0 1 auto' } as CSSProperties}>{w.summary}</span> : null}
-            {/* Inline system readout for a running pod: memory vs ceiling
-                (colour-shifting near MemoryMax), CPU%, task count. Absent
-                fields render nothing, so a pod the host cannot measure shows
-                no readout rather than a fake 0. */}
-            {w.running && !w.is_main ? <PodReadout r={w.pod_resources} /> : null}
-          </div>
-          {isMainWithStepper ? <DevFleetSyncStepper
-            syncRun={syncRun} syncLogOpen={syncLogOpen} setSyncLogOpen={setSyncLogOpen}
-            dismissSync={dismissSync}
-          /> : provActive ? <DevFleetProvStepper
-            w={w} prov={prov} provLogOpen={provLogOpen} dismissProv={dismissProv}
-            toggleProvLog={toggleProvLog}
-          /> : (
-            <>
-              {rs && prUrl ? <a href={prUrl} target="_blank" rel="noopener noreferrer" title={w.pr?.title || rs.word} style={{ textDecoration: 'none' }}><Badge variant={rs.variant}>{rs.word}</Badge></a> : <span style={{ ...mut, opacity: 0.5 }}>{"\u2014"}</span>}
-              <span style={{ ...mut, opacity: (w.behind ?? 0) > 0 ? 1 : 0.5 }} title={(w.behind ?? 0) > 0 ? i18nT('pages.devFleetPage.commits_behind_main_2', { count: w.behind ?? 0 }) : i18nT('pages.devFleetPage.up_to_date_with_main')}>{(w.behind ?? 0) > 0 ? '\u2193' + w.behind : '\u2014'}</span>
-              <span title={relTime(w.last_updated_at)} style={{ ...mut, opacity: 0.85, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{relTime(w.last_updated_at)}</span>
-              <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', alignItems: 'center', minWidth: 0, flexWrap: 'wrap' } as CSSProperties}><DevFleetRowActions
-                w={w} fleet={fleet} busy={busy} rebaseResult={rebaseResult} syncRun={syncRun}
-                gatewayMutating={gatewayMutating} liveStateUnknown={liveStateUnknown}
-                stagedWorktree={stagedWorktree} liveWorktree={liveWorktree}
-                dismissRebaseResult={dismissRebaseResult} act={act} launchQa={launchQa}
-                provision={provision} syncMain={syncMain} rebaseWorktree={rebaseWorktree}
-                restartGateway={restartGateway} makeLive={makeLive} podsAvailable={podsAvailable}
-              /></div>
-            </>
-          )}
-        </div>
-        {renderRebaseFailure(w)}
-        {w.is_main && syncRun && syncLogOpen ? (
-          <pre style={{ margin: '2px 0 8px 32px', padding: '8px 10px', maxHeight: 180, overflow: 'auto', fontSize: 11, lineHeight: 1.45, background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 8, whiteSpace: 'pre-wrap', wordBreak: 'break-all', minWidth: 640 } as CSSProperties}>{filterStepMarkers(syncRun.lines || []).join('\n') || '(no output yet)'}</pre>
-        ) : null}
-        {provActive && provLogOpen[w.name] && pr ? (
-          <ProvLogPre lines={pr.lines || []} streaming={pr.status === 'running' || pr.status === 'starting'} />
-        ) : null}
-        {open && detailLoading[w.name] && !detail[w.name] ? <ContentSkeleton rows={3} /> : null}
-        {open && detail[w.name] ? (
-          <div style={{ padding: '4px 0 14px 30px', fontSize: 12, minWidth: 640 }}>
-            {detail[w.name].error
-              // Read failure of the row's detail fetch — nothing typed, hand-off on.
-              ? <ErrorNotice message={detail[w.name].error} askAgent testId={`worktree-detail-error-${w.name}`} />
-              : <DetailPanel w={w} d={detail[w.name]} busy={busy} refreshing={!!detailLoading[w.name]} onRemove={() => removeWorktree(w.name, { ...w, ...detail[w.name] })} onLoadLogs={() => loadPodLogs(w.name)} logs={podLogs[w.name]} logsLoading={podLogsLoading[w.name]} />}
-          </div>
-        ) : null}
-      </div>
-    )
+  const listCtx: DevFleetListCtx = {
+    podSignInMode: signInState?.available ? signInState.mode : undefined,
+    fleet, busy, prov, provLogOpen, expanded, detail, detailLoading, podLogs, podLogsLoading, syncRun, syncLogOpen,
+    setSyncLogOpen, dismissSync, dismissProv, toggleProvLog, rebaseResult, dismissRebaseResult, gatewayMutating,
+    liveStateUnknown, stagedWorktree, liveWorktree, podsAvailable, act, launchQa, provision, syncMain,
+    rebaseWorktree, restartGateway, makeLive, toggleExpand, removeByName, removeWorktree, loadPodLogs, relTime,
+    changeCheckout: () => setCheckoutOpen(true), fetchBases, setFetchBasesOn,
   }
+  // A remote host chosen in the rail: Start pod is offered while that host takes pods,
+  // whatever this computer can run or has built (the host builds the pod). A gateway
+  // that cannot run pods on a host refuses the start itself (one place).
+  const hostCtx: DevFleetListCtx = { ...listCtx, onHost: selectedRemote?.name, podsAvailable: remoteReady, hostNoPods: selectedRemote?.podsRefusal || '' }
 
-  const legacyToggle = legacyAll.length > 0 ? (
-    <Btn onClick={() => setShowLegacy((v) => !v)} style={{ display: 'block', width: '100%', textAlign: 'left', marginTop: 4, fontSize: 11.5, color: 'var(--muted)', background: 'transparent', border: '1px dashed var(--border)', minWidth: 640 }} title={i18nT('pages.devFleetPage.worktrees_created_under_a_previous_repository_na')}>
-      {showLegacy ? i18nT('pages.devFleetPage.hide_legacy_worktrees', { n: legacyAll.length }) : i18nT('pages.devFleetPage.legacy_worktrees_hidden_show', { n: legacyAll.length })}
-    </Btn>
-  ) : null
+  const hasToolbar = !!fleet && !needsSetup && !error && wts.length > 0
   let body: ReactNode
   if (loading && !fleet) body = <ContentSkeleton rows={5} />
   else if (needsSetup) body = (
-    <div role="region" aria-labelledby="devfleet-setup-title" data-testid="devfleet-needs-setup" style={{ padding: 24, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--card)' }}>
+    <div role="region" aria-labelledby="devfleet-setup-title" data-testid="devfleet-needs-setup" style={{ marginTop: 14, padding: 24, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--card)' }}>
       <h2 id="devfleet-setup-title" style={{ margin: 0, fontWeight: 600, fontSize: 15 }}>{i18nT('pages.devFleetPage.no_checkout_found')}</h2>
-      <p style={{ margin: '8px 0 0', color: 'var(--muted)', fontSize: 14 }}>{i18nT('pages.devFleetPage.no_checkout_found_help')}</p>
-      {/* The remedy is its own line: bundled into the explanation it has to be
-          re-read to be acted on. Both halves are whole sentences, so neither
-          key depends on the other's word order in translation. */}
-      <p style={{ margin: '8px 0 0', fontSize: 14 }}>{i18nT('pages.devFleetPage.no_checkout_found_action')}</p>
-      <p style={{ margin: '8px 0 0', fontFamily: 'ui-monospace, monospace', fontSize: 13, color: 'var(--text)', overflowWrap: 'anywhere' }}>{i18nT('pages.devFleetPage.no_checkout_found_env_example')}</p>
+      {/* One step: choose it here (the README says where else it is read from). */}
+      <div style={{ marginTop: 10 }}>
+        <Btn primary onClick={() => setCheckoutOpen(true)} data-testid="devfleet-setup-choose">{i18nT('pages.devFleetPage.checkout_set_label')}</Btn>
+      </div>
     </div>
   )
   // Both branches are read failures of the fleet itself (a backend {error}
@@ -1355,37 +1592,91 @@ export default function DevFleetPage() {
     // than a second one. Like `error` itself, its message is a backend/exception
     // string rendered verbatim, not localized copy.
     const backendMessage = statusErrText ? `${error} (${statusErrText})` : error
-    body = isDiscoveryError
-      ? <ErrorNotice title={i18nT('pages.devFleetPage.discovery_error')} message={error} askAgent testId="fleet-discovery-error" />
-      : exhausted
-        ? <ErrorNotice title={exhausted.title} message={exhausted.message} askAgent testId="fleet-backend-restart-exhausted" />
-        : <ErrorNotice title={i18nT('pages.devFleetPage.backend_unavailable')} message={backendMessage} askAgent testId="fleet-backend-error" />
+    body = (
+      <div style={{ marginTop: 14 }}>
+        {isDiscoveryError
+          ? <>
+            <ErrorNotice title={i18nT('pages.devFleetPage.discovery_error')} message={error} askAgent testId="fleet-discovery-error" />
+            {/* The sentence names Change: it is here, beside it. */}
+            <div style={{ marginTop: 8 }}>
+              <Btn onClick={() => setCheckoutOpen(true)} aria-haspopup="dialog" data-testid="fleet-discovery-change">{i18nT('pages.devFleetPage.change')}</Btn>
+            </div>
+          </>
+          : exhausted
+            ? <ErrorNotice title={exhausted.title} message={exhausted.message} askAgent testId="fleet-backend-restart-exhausted" />
+            : <ErrorNotice title={i18nT('pages.devFleetPage.backend_unavailable')} message={backendMessage} askAgent testId="fleet-backend-error" />}
+      </div>
+    )
   }
   else if (!wts.length) body = <EmptyState icon={<Server size={28} className="lucide-inline" />} title={i18nT('pages.devFleetPage.no_worktrees_found')} subtitle={i18nT('pages.devFleetPage.nothing_under_the_worktrees_root_yet')} />
-  // Worktrees are discovered from git independently of the live-target pointer,
-  // so a gateway that cannot report which checkout is live still yields rows.
-  // Rendering those rows with no badge would read as "nothing is live" — the
-  // opposite remedy (stage a cutover) from the true one (check the gateway) — so
-  // the unknown state is an error notice above the list, never a bare list.
-  // The copy ends by naming the hand-off ("Ask the agent before making a
-  // checkout live"), so the link goes BELOW it, a row of its own inside the
-  // text column: beside, it floats into the copy's first line and the sentence
-  // reads around it at some widths ("use the ✨Ask the agent Ask-the-agent
-  // link…") — #10831. Opt-in on this notice only; every other ErrorNotice keeps
-  // its default layout.
   else body = (
-    <div>
+    <>
+      {/* Worktrees are discovered from git independently of the live-target
+          pointer, so a gateway that cannot report which checkout is live still
+          yields rows. Rendering those rows with no badge would read as "nothing
+          is live", so the unknown state is an error notice above the rows. Its
+          copy ends by naming the hand-off, so the link goes below it (#10831). */}
+      {checkoutConflict ? (
+        <div className="dfl-note" role="alert" style={{ marginTop: 12 }} data-testid="fleet-checkout-conflict">
+          <ReasonText text={checkoutConflict.error} testId="fleet-checkout-conflict-reason" />
+          <Btn onClick={() => setCheckoutConflict(null)}>{i18nT('pages.devFleetPage.dismiss')}</Btn>
+        </div>
+      ) : null}
       {fleet?.live_state_known === false && (
-        <ErrorNotice
-          title={i18nT('pages.devFleetPage.live_state_unknown')}
-          message={i18nT('pages.devFleetPage.live_state_unknown_help')}
-          askAgent
-          actionPlacement="below"
-          testId="fleet-live-state-unknown"
-        />
+        <div style={{ marginTop: 12 }}>
+          <ErrorNotice
+            title={i18nT('pages.devFleetPage.live_state_unknown')}
+            message={i18nT('pages.devFleetPage.live_state_unknown_help')}
+            askAgent
+            actionPlacement="below"
+            testId="fleet-live-state-unknown"
+          />
+        </div>
       )}
-      {columnHeader}{visible.map(renderRow)}{legacyToggle}
-    </div>
+      <div className="dfl-two">
+        <DevFleetHostRail
+          localId={localId} localPods={podsUnreadable ? null : localPods} remotes={remotes} hostsError={hostsError}
+          selected={hostId} onSelect={(id) => setSelectedHost(id === localId ? null : id)}
+          onAddHost={() => setAddHostOpen(true)} onRemoveHost={(h) => { void removeHost(h) }} removing={hostBusy}
+          signIn={signInState} onSignIn={() => setSignInOpen(true)} maxPodsPerHost={maxPodsPerHost}
+          onSignInChanged={() => { queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') }) }}
+          onForgetHost={(h) => { void forgetHost(h) }} forgotten={forgotten} onDismissForgotten={() => setForgotten(null)}
+        />
+        <div style={{ minWidth: 0 }}>
+          <DevFleetToolbar
+            q={q} setQ={setQ} sortBy={sortBy} setSortBy={setSortBy} total={wts.length} shown={others.length}
+            pruneBusy={!!busy['__prune']} pruneShipped={pruneShipped} loading={loading}
+            invalidateAll={() => { invalidateAll(); setMovedReads((n) => n + 1) }} onNewPod={(p) => setPicker(p ?? {})} stageCounts={stageCounts}
+            diskGb={diskGb} diskFailed={diskFailed} fleet={fleet}
+            noteCount={noteCount} notesOpen={notesOpen} notesId={NOTES_ID}
+            toggleNotes={() => setNotesOpenPref(!notesOpen)}
+          />
+          {notesOpen ? <DevFleetStandingNotes notes={standingNotes} id={NOTES_ID} /> : null}
+          <DevFleetMainStrip w={mainRow} c={listCtx} />
+          <MovedSourcesStrip refresh={movedReads} onPull={(m) => setPicker({ source: m.source, stopAfter: 'start', autoStart: true })} />
+          <DevFleetRowLists
+            pods={pods} branches={branches} hostLabel={selectedRemote ? selectedRemote.name : null}
+            podsCtx={selectedRemote ? { ...hostCtx, prov: { ...listCtx.prov, ...remoteProv }, dismissProv: async (n: string) => { if (n in remoteProv) setRemoteDismissed((d) => ({ ...d, [n]: true })); else await listCtx.dismissProv(n) }, closeRemoteLink: (n: string) => { void closeLink(n) } } : undefined}
+            branchesCtx={selectedRemote
+              ? hostCtx
+              : podsUnreadable ? { ...listCtx, podsAvailable: false, stateUnknown: true } : undefined}
+            note={selectedRemote && !remoteReady
+              ? i18nT(
+                // Being removed, or failing to be: say that, never "not online yet".
+                selectedRemote.removing
+                  ? selectedRemote.removalFailures > 0 ? 'pages.devFleetPage.host_removal_failed_note' : 'pages.devFleetPage.host_removing_note'
+                  : selectedRemote.status === 'failed' ? 'pages.devFleetPage.host_failed_note' : 'pages.devFleetPage.host_not_ready_note',
+                { host: selectedRemote.name })
+              : null}
+            podsNote={!selectedRemote && notEnforced && podsAvailable ? i18nT('pages.devFleetPage.pods_limits_not_enforced') : null}
+            podsError={!selectedRemote && podsUnreadable ? podsUnreadable : null}
+            onNewPod={() => setPicker({})}
+            filtered={!!ql} legacyCount={legacyAll.length} showLegacy={showLegacy}
+            toggleLegacy={() => setShowLegacy((v) => !v)} c={listCtx}
+          />
+        </div>
+      </div>
+    </>
   )
 
   const confirmDialog = (
@@ -1404,16 +1695,60 @@ export default function DevFleetPage() {
     pruneProgress={pruneProgress} setPruneProgress={setPruneProgress}
   />
 
-  // Same whole-GB figure as before, with the digits and the unit in the
-  // reader's language.
-  const diskGb = disk?.total_mb != null ? fmtUnit(disk.total_mb / 1024, 'gigabyte', { maximumFractionDigits: 0 }) : '\u2026'
-
   return (
     <>
+      <style>{DEV_FLEET_CSS}</style>
       {confirmDialog}
       <ToastHost />
       {pruneReviewDialog}
       {pruneProgressModal}
+      {checkoutOpen && <CheckoutDialog
+        open onClose={() => setCheckoutOpen(false)}
+        onChosen={(current) => {
+          // Every read is for the old checkout now: the page reads its whole model again.
+          api.setShownCheckout(current)
+          setCheckoutConflict(null)
+          void queryClient.invalidateQueries()
+        }}
+      />}
+      {addHostOpen && <AddHostDialog
+        open onClose={() => setAddHostOpen(false)} hosts={hostsState} hostsError={hostsError}
+        onLaunched={(hostId) => {
+          setOffRail((l) => [...l, hostId])
+          queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
+        }}
+        onAdded={(hostId) => {
+          setOffRail((l) => l.filter((id) => id !== hostId))
+          notify(i18nT('pages.devFleetPage.host_launch_started'), { type: 'success' })
+          if (hostId) setLaunchedHere((l) => [...l, hostId])
+          queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
+        }}
+        onProfileRegistered={(name) => {
+          notify(i18nT('pages.devFleetPage.profile_registered', { name }), { type: 'success' })
+          queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
+        }}
+      />}
+      {picker && <SourcePickerDialog
+        open onClose={() => setPicker(null)} preset={picker}
+        host={selectedRemote ? (selectedRemote.jobId || selectedRemote.id) : null}
+        hostLabel={selectedRemote ? selectedRemote.name : i18nT('pages.devFleetPage.this_computer')}
+        onEnded={(j) => {
+          notify(j.status === 'done'
+            ? i18nT('pages.devFleetPage.source_ended_ok', { name: j.name || j.source })
+            : (j.error || i18nT('pages.devFleetPage.source_start_failed')), { type: j.status === 'done' ? 'success' : 'error' })
+          invalidateAll()
+          if (selectedRemote) queryClient.invalidateQueries({ queryKey: appQueryKey('hosts') })
+          setMovedReads((n) => n + 1)
+        }}
+      />}
+      {signInOpen && <PodSignInDialog
+        open onClose={() => setSignInOpen(false)} signIn={signInState} signInError={signInError}
+        onRecheck={() => { queryClient.invalidateQueries({ queryKey: appQueryKey('sign-in') }) }}
+        onSaved={(what) => {
+          notify(i18nT(what === 'key_removed' ? 'pages.devFleetPage.api_key_removed' : 'pages.devFleetPage.sign_in_saved'), { type: 'success' })
+          queryClient.invalidateQueries({ queryKey: appQueryKey('sign-in') })
+        }}
+      />}
       {restarting && (
         <div role="alert" aria-busy="true" style={{ position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: 'var(--bg)', color: 'var(--text)' }}>
           <LoaderCircle size={32} className="lucide-inline animate-spin" />
@@ -1423,92 +1758,20 @@ export default function DevFleetPage() {
       )}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <div className="flex-1 min-w-0 flex flex-col min-h-0">
-          <PageHeader title={i18nT('pages.devFleetPage.dev_fleet')} subtitle={i18nT('pages.devFleetPage.manage_the_git_worktrees_of_your_main_checkout_s')} />
-          <div className="flex-1 overflow-y-auto px-4 md:px-6 pb-8 min-h-0">
+          <PageHeader title={i18nT('pages.devFleetPage.dev_fleet')} />
+          <div className="dfl flex-1 overflow-y-auto px-4 md:px-6 pb-8 min-h-0">
             <DevFleetPageNotices
-              fleet={fleet} diskFailed={diskFailed} diskError={diskError} actionError={actionError}
+              diskFailed={diskFailed} diskError={diskError} actionError={actionError}
               actionErrorRef={actionErrorRef} dismissActionError={dismissActionError}
               gatewayError={gatewayError} setGatewayError={setGatewayError}
               setDismissedUndoKey={setDismissedUndoKey} gatewayMutating={gatewayMutating}
-              makeLive={makeLive} wts={wts} running={running} needsProv={needsProv}
-              undoTarget={undoTarget} undoCurrent={undoCurrent} undoKey={undoKey}
-              showUndoBanner={showUndoBanner} podsAvailable={podsAvailable} podsReason={podsReason}
-              gatewayReason={gatewayReason} servingReason={servingReason} noFleet={noFleet}
-              diskGb={diskGb}
+              makeLive={makeLive} undoTarget={undoTarget} undoCurrent={undoCurrent} undoKey={undoKey}
+              showUndoBanner={showUndoBanner} noFleet={noFleet}
             />
-            <Card>
-              {/* Same reasoning as the dashed stat cards: "(0)" is a count of a
-                  fleet that was never read, so the title drops it entirely. */}
-              <CardTitle><span className="flex items-center gap-1.5">{noFleet ? i18nT('pages.devFleetPage.worktrees') : i18nT('pages.devFleetPage.worktrees_count', { count: wts.length })}{!noFleet && <InfoTip text={i18nT('pages.devFleetPage.every_git_worktree_of_the_main_checkout_pull_bui')} />}</span></CardTitle>
-              {/* Filter, sort, Prune merged and Refresh all act on a fleet that
-                  could not be read. Rendering them beside the setup card or the
-                  discovery error invites a click whose only possible answer is a
-                  failure, in the states with the least context to interpret it. */}
-              {!noFleet && (
-              <div className="flex flex-wrap gap-2.5 items-center mt-3 mb-1">
-                <div className="flex-1 min-w-[140px]">
-                  <SearchInput placeholder={i18nT('pages.devFleetPage.filter_worktrees')} value={q} onChange={(e: { target: EventTarget }) => setQ((e.target as HTMLInputElement).value)} aria-label={i18nT('pages.devFleetPage.filter_worktrees_2')} />
-                </div>
-                <span style={{ fontSize: 11.5, color: 'var(--muted)', flexShrink: 0 }}>{ql ? i18nT('pages.devFleetPage.rows_filtered_count', { count: wts.length, shown: fmtNumber(others.length), n: fmtNumber(wts.length) }) : i18nT('pages.devFleetPage.rows_count', { count: wts.length, n: fmtNumber(wts.length) })}</span>
-                <SimpleSelect
-                  options={['status', 'recent', 'name', 'behind']}
-                  optionLabels={[
-                    i18nT('pages.devFleetPage.sort_status'),
-                    i18nT('pages.devFleetPage.sort_recent'),
-                    i18nT('pages.devFleetPage.sort_name'),
-                    i18nT('pages.devFleetPage.sort_behind'),
-                  ]}
-                  value={sortBy}
-                  onChange={setSortBy}
-                  aria-label={i18nT('pages.devFleetPage.sort_worktrees')}
-                  // The retired `Select` carried `flexShrink: 0` in its base
-                  // style; keep the toolbar behaving the same way.
-                  style={{ flexShrink: 0 }}
-                />
-                {/* The merged-scan runs git per worktree, so a large fleet keeps
-                    the button pressed for seconds with no other surface to
-                    report on: the trash glyph becomes a spinner in place so the
-                    click is visibly still working rather than merely disabled.
-                    While the scan runs the label names the read-only action and
-                    the `danger` variant is suppressed: a spinner on a
-                    destructive-styled "Prune merged" reads as "deletion in
-                    progress", but nothing is deleted until the review dialog is
-                    confirmed. `aria-busy` stays as-is for assistive tech. */}
-                <Btn danger={!busy['__prune']} onClick={pruneShipped} disabled={!!busy['__prune']} aria-busy={!!busy['__prune']}>{iconLabel(busy['__prune'] ? <LoaderCircle className="lucide-inline animate-spin" /> : <Trash2 size={13} className="lucide-inline" />, i18nT(busy['__prune'] ? 'pages.devFleetPage.scanning_merged' : 'pages.devFleetPage.prune_merged'))}</Btn>
-                {/* Prune merged and this menu's trigger are the row's two controls
-                    (max-two-buttons-per-row counts the trigger), so Refresh and
-                    "Create worktree from latest stable" go in the labelled menu.
-                    Refresh is secondary: the fleet already re-reads after every
-                    action. Creating the stable worktree is the least-used action,
-                    run about once per release, and takes a few seconds (ls-remote,
-                    a one-tag fetch, the checkout), so the trigger's glyph becomes a
-                    spinner while it runs, and the item reads "Creating stable
-                    worktree…" and is disabled if the menu is reopened. The item's
-                    visible label names the whole action and is its accessible name,
-                    so it needs no `title` hint. The trigger has no `aria-label`
-                    either: its visible text is its name. */}
-                <MenuBtn
-                  testId="fleet-toolbar-more"
-                  busy={releasing}
-                  trigger={iconLabel(releasing ? <LoaderCircle className="lucide-inline animate-spin" /> : <Ellipsis size={14} className="lucide-inline" />, i18nT('pages.devFleetPage.more_actions'))}
-                  items={[
-                    { label: i18nT('pages.devFleetPage.refresh'), icon: <RefreshCw size={13} className="shrink-0 text-muted" aria-hidden="true" />, onClick: () => invalidateAll(), disabled: loading, hint: i18nT('pages.devFleetPage.refresh_fleet'), testId: 'fleet-toolbar-refresh' },
-                    {
-                      label: i18nT(releasing ? 'pages.devFleetPage.creating_release_worktree' : 'pages.devFleetPage.create_release_worktree'),
-                      icon: releasing
-                        ? <LoaderCircle size={13} className="shrink-0 animate-spin" aria-hidden="true" />
-                        : <Tag size={13} className="shrink-0 text-muted" aria-hidden="true" />,
-                      onClick: () => { void createReleaseWorktree() },
-                      disabled: releasing,
-                    },
-                  ]}
-                />
-              </div>
-              )}
-              <div className="overflow-x-auto -mx-1 px-1">
-                {body}
-              </div>
-            </Card>
+            {/* Without the toolbar (setup, errors, an empty fleet) there is no
+                chip, so the notes show open above the body. */}
+            {!hasToolbar ? <div style={{ marginTop: 4 }}><DevFleetStandingNotes notes={standingNotes} id={NOTES_ID} /></div> : null}
+            {body}
           </div>
         </div>
       </div>

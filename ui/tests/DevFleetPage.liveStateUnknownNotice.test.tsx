@@ -2,8 +2,8 @@
  * Dev Fleet live-state outage notice: the hand-off sits UNDER the copy (#10831).
  *
  * `ErrorNotice`'s block variant defaults the `askAgent` link to the banner's
- * right-hand column, on the copy's first line. This notice's copy names the
- * hand-off ("Ask the agent before making a checkout live"), so with the link
+ * right-hand column, on the copy's first line. This notice's copy ends with the
+ * ask ("Ask before Make live."), so with the link
  * floating into that same line the sentence read around it at some widths —
  * "use the ✨Ask the agent Ask-the-agent link…" (PR #10330, UX span 9dae00dc8e4b).
  *
@@ -66,25 +66,23 @@ describe('DevFleetPage live-state-unknown notice layout', () => {
     }
   })
 
-  it('the copy ends by naming the hand-off, which then follows as the link', async () => {
+  it('the copy ends with the ask, which then follows as the link', async () => {
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
     const notice = await waitFor(() => screen.getByTestId('fleet-live-state-unknown'))
     const handoff = screen.getByRole('button', { name: /ask the agent/i })
     expect(notice.contains(handoff)).toBe(true)
     const wrapper = handoff.closest('[data-notice-actions]')!
     // The copy is every node of the text column EXCEPT the hand-off's wrapper.
-    // (Not a string replace of the button's label: the copy itself says "Ask
-    // the agent", and a first-occurrence replace would eat that sentence.)
+    // (Not a string replace of the button's label, which could eat part of the
+    // copy if the two ever share words.)
     const copy = [...wrapper.parentElement!.childNodes]
       .filter(n => n !== wrapper)
       .map(n => n.textContent ?? '')
       .join('')
       .trim()
     // Catalog copy, not a literal in the page: the English catalog is what the
-    // test renders, so the shortened string (#10831) is pinned here once.
-    expect(copy).toMatch(/this is unknown, not empty\. Ask the agent before making a checkout live\.$/)
-    // "live" is glossed once, so a first-time reader knows which checkout that is.
-    expect(copy).toMatch(/the checkout the gateway itself runs from/i)
+    // test renders, so the shortened string is pinned here once.
+    expect(copy).toMatch(/Live checkout unknown\. Ask before Make live\.$/)
     // The copy no longer points at "the link in this notice" — the link's
     // position does that.
     expect(copy).not.toMatch(/link in this notice/i)

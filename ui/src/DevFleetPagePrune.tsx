@@ -8,6 +8,7 @@ import { Modal } from './host/ui'
 import { ErrorNotice } from './host/ui'
 import { LoaderCircle, Check, X, ShieldAlert } from 'lucide-react'
 import { i18nT } from './i18n'
+import { codeSentence } from './devFleetCodes'
 import {
   pruneVerdictLabel, PRUNE_STATUS_META, pruneStatusLabel, type FleetData, type PruneDialog,
   type PruneProgress,
@@ -205,6 +206,10 @@ export function DevFleetPruneProgress({
                     // Per-row failure of a server-side removal — nothing to lose, hand-off on.
                     <ErrorNotice message={it.error} variant="inline" askAgent className="min-w-0" testId={`prune-item-error-${nm}`} />
                   )}
+                  {it.status === 'done' && it.code ? (
+                    // Removed by something else since the review: done, and said so.
+                    <span className="dfl-note" data-testid={`prune-item-note-${nm}`}>{codeSentence(it.code)}</span>
+                  ) : null}
                   <Badge variant={meta.kind === 'done' ? 'ok' : meta.kind === 'failed' ? 'err' : 'muted'} className="text-[10.5px] px-1.5 py-0">{pruneStatusLabel(it.status)}</Badge>
                 </span>
               </div>

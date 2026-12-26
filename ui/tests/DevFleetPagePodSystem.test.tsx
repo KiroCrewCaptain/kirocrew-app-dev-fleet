@@ -43,7 +43,7 @@ describe('DevFleetPage — pod system panel', () => {
     renderPage()
     await waitFor(() => expect(screen.getByText('feat-pods')).toBeInTheDocument())
     // Memory rendered against its ceiling (base-1000 fmtBytes).
-    expect(screen.getByTitle('Pod memory used against its cgroup ceiling')).toBeInTheDocument()
+    expect(screen.getByTitle('Memory used / limit')).toBeInTheDocument()
     // CPU% and task count both surface.
     expect(screen.getByTitle('Pod CPU usage')).toBeInTheDocument()
     expect(screen.getByText(/108\s+tasks/)).toBeInTheDocument()
@@ -60,7 +60,7 @@ describe('DevFleetPage — pod system panel', () => {
     // 4.10e9 / 4.29e9 ≈ 0.955 >= 0.9 -> danger. jsdom does not resolve CSS
     // custom properties through getComputedStyle, so assert the inline style
     // attribute carries the danger token directly.
-    const mem = screen.getByTitle('Pod memory used against its cgroup ceiling')
+    const mem = screen.getByTitle('Memory used / limit')
     expect(mem.getAttribute('style')).toContain('var(--danger)')
   })
 
@@ -70,7 +70,7 @@ describe('DevFleetPage — pod system panel', () => {
     mockFetch({ worktrees: [absent] })
     renderPage()
     await waitFor(() => expect(screen.getByText('feat-pods')).toBeInTheDocument())
-    expect(screen.queryByTitle('Pod memory used against its cgroup ceiling')).toBeNull()
+    expect(screen.queryByTitle('Memory used / limit')).toBeNull()
     expect(screen.queryByTitle('Pod CPU usage')).toBeNull()
     expect(screen.queryByText(/\btasks\b/)).toBeNull()
   })
@@ -85,7 +85,7 @@ describe('DevFleetPage — pod system panel', () => {
     mockFetch({ worktrees: [partial] })
     renderPage()
     await waitFor(() => expect(screen.getByText('feat-pods')).toBeInTheDocument())
-    expect(screen.getByTitle('Pod memory used against its cgroup ceiling')).toBeInTheDocument()
+    expect(screen.getByTitle('Memory used / limit')).toBeInTheDocument()
     expect(screen.queryByTitle('Pod CPU usage')).toBeNull()
   })
 
@@ -114,8 +114,8 @@ describe('DevFleetPage — pod system panel', () => {
     const totals = screen.getByTestId('fleet-totals')
     expect(within(totals).getByText(/Pod-home disk:/)).toBeInTheDocument()
     expect(within(totals).getByText(/Orphan pod homes:\s*2/)).toBeInTheDocument()
-    // Worktree disk is owned by the pre-existing `/disk`-backed stat card, so
-    // the strip must NOT carry a second figure for it -- one label with two
+    // Worktree disk is the summary's own `/disk`-backed figure, so the totals
+    // must NOT carry a second figure for it -- one label with two
     // independently-measured numbers is a number nobody can act on.
     expect(within(totals).queryByText(/Worktree disk:/)).toBeNull()
   })

@@ -75,10 +75,10 @@ describe('DevFleetPage', () => {
     expect(screen.queryByTestId('serving-install-warning')).toBeNull()
   })
 
-  // The notices share the content column with the stat cards and the Worktrees
-  // card below them, and neither of those is width-capped. A cap on the notices
-  // alone leaves them hugging the left edge of a wide window while everything
-  // under them runs full width, which reads as a half-rendered page.
+  // The notices sit above the hosts rail and the lists, which run full width.
+  // A cap on the notices alone leaves them hugging the left edge of a wide
+  // window while everything under them runs full width, which reads as a
+  // half-rendered page.
   it('lets the notices fill the content column instead of capping their width', async () => {
     mockFleet({
       serving_install_reason: 'served by an install outside the managed checkout.',
@@ -98,7 +98,10 @@ describe('DevFleetPage', () => {
     mockFleet(FLEET_NO_PODS)
     renderPage()
     await waitFor(() => expect(screen.getByText('feature-x')).toBeInTheDocument())
-    expect(screen.getByText('Pods are unavailable on this host.')).toBeInTheDocument()
+    // A standing note, behind the toolbar's chip.
+    expect(screen.queryByText('Pods unavailable here')).toBeNull()
+    fireEvent.click(screen.getByTestId('fleet-notes-chip'))
+    expect(screen.getByText('Pods unavailable here')).toBeInTheDocument()
     // The backend's reason is surfaced verbatim, including the suggested fix.
     expect(screen.getByText(/this host is darwin/)).toBeInTheDocument()
     expect(screen.getByText(/dev-backend\.sh/)).toBeInTheDocument()
@@ -144,9 +147,9 @@ describe('DevFleetPage', () => {
     })
     renderPage()
     await waitFor(() => expect(screen.getByText('feature-x')).toBeInTheDocument())
-    expect(screen.queryByText('Pods are unavailable on this host.')).toBeNull()
-    fireEvent.click(screen.getByLabelText('More actions'))
-    expect(await screen.findByText('Spin up pod')).toBeInTheDocument()
+    expect(screen.queryByText('Pods unavailable here')).toBeNull()
+    // A built row's primary action is Start pod.
+    expect(screen.getByRole('button', { name: 'Start pod' })).toBeInTheDocument()
   })
 
   it('shows an inline "Make live" on the MAIN row when main is NOT live (switch back after cutover)', async () => {
@@ -169,7 +172,7 @@ describe('DevFleetPage', () => {
     await waitFor(() => expect(screen.getAllByText('main').length).toBeGreaterThan(0))
     // The dormant main row exposes an inline Make live control (feature-x is
     // live, so its own menu — unopened here — has no Make live to collide).
-    const btn = await screen.findByTitle('Repoint the live gateway back at main (restarts the gateway)')
+    const btn = await screen.findByTitle('Run the live gateway from main (restarts)')
     expect(btn).toBeInTheDocument()
     fireEvent.click(btn)
     await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
@@ -194,7 +197,7 @@ describe('DevFleetPage', () => {
     await waitFor(() => expect(screen.getByText('feature-x')).toBeInTheDocument())
     // Main is live -> no inline Make live control on the main row (feature-x's
     // menu is closed, so its Make live is not rendered either).
-    expect(screen.queryByTitle('Repoint the live gateway back at main (restarts the gateway)')).toBeNull()
+    expect(screen.queryByTitle('Run the live gateway from main (restarts)')).toBeNull()
   })
 
   it('compact row: PR badge is a link with PR title as hover title, and shows the summary one-liner', async () => {
@@ -374,7 +377,7 @@ describe('DevFleetPage', () => {
     // overflow:hidden previously cut the popover off mid-render.
     expect(pop.parentElement).toBe(document.body)
     expect(pop.getAttribute('aria-label')).toBe('Pull + Build main')
-    expect(within(pop).getByText('Pulls the base branch and rebuilds (~6 min). Does NOT restart.')).toBeInTheDocument()
+    expect(within(pop).getByText('Pulls main and rebuilds (~6 min). No restart.')).toBeInTheDocument()
   })
 
   it('Start inside the portaled confirm popover still fires the sync request', async () => {

@@ -8,18 +8,19 @@
 import { i18nT } from './i18n'
 import { rawHealth } from './devFleetApi'
 import { registerModuleStateReset } from './host/moduleStateReset'
+import { appStorageKey } from './appName'
 
-const UNDO_DISMISSED_STORAGE_KEY = 'kc-dev-fleet-undo-dismissed'
+const UNDO_DISMISSED_STORAGE_KEY = (): string => appStorageKey('undo-dismissed')
 
 export function readDismissedUndoKey(): string | null {
-  try { return window.sessionStorage.getItem(UNDO_DISMISSED_STORAGE_KEY) }
+  try { return window.sessionStorage.getItem(UNDO_DISMISSED_STORAGE_KEY()) }
   catch { return null }
 }
 
 export function persistDismissedUndoKey(key: string | null): void {
   try {
-    if (key == null) window.sessionStorage.removeItem(UNDO_DISMISSED_STORAGE_KEY)
-    else window.sessionStorage.setItem(UNDO_DISMISSED_STORAGE_KEY, key)
+    if (key == null) window.sessionStorage.removeItem(UNDO_DISMISSED_STORAGE_KEY())
+    else window.sessionStorage.setItem(UNDO_DISMISSED_STORAGE_KEY(), key)
   } catch { /* sessionStorage can be unavailable in hardened browsers */ }
 }
 
@@ -304,6 +305,8 @@ export interface TicketRef { id: string; url?: string | null }
 interface PrInfo { number?: number; state?: string; url?: string; isDraft?: boolean; title?: string }
 export interface Worktree {
   name: string; branch?: string; is_main?: boolean; running?: boolean
+  /** The checked-out commit, short (`git rev-parse HEAD`), for a row on no branch. */
+  head?: string
   has_dist?: boolean; dirty?: boolean; port?: number; health?: number; behind?: number
   last_updated_at?: number
   pr?: PrInfo | null; shipped?: boolean
@@ -317,9 +320,46 @@ export interface Worktree {
   provision_run_id?: string | null
   // Per-pod system resources (running pods on Linux only); absent otherwise.
   pod_resources?: PodResources | null
+  // `died` on a host with no systemd: the pod's process went away without a stop (a
+  // crash, a kill, a container restart). Start pod starts it again.
+  pod_process?: string | null
+  /** Why a running pod booted signed out (`pod ls --json`'s `sign_in_problem`), or null. */
+  pod_sign_in_problem?: string | null
+  /** How a running pod's last boot signed in (`host`, `api_key`, `host_login`, `none`), or null. */
+  pod_sign_in?: string | null
+  /** Kiro Crew's sentence for a remote pod's sign-in (an attached host's `sign_in_note`). */
+  pod_sign_in_note?: string
+  // Set by the page on a row shown under a remote host: its pod runs there, and
+  // when the link Open made to it closes (epoch ms), while one is open.
+  remote_host?: string
+  /** The other hosts a pod of this worktree runs on, by name (`, `-joined); unset when none. */
+  runs_elsewhere?: string
+  remote_link_expires?: number
+  /** On a remote host: the phase its pod is in, the commit it was shipped, and whether uncommitted changes stayed behind. */
+  remote_phase?: string
+  remote_commit?: string
+  remote_dirty?: boolean
+  /** On a remote host: its pod's first status read has not landed yet (or could not be made), or the host is being removed. */
+  remote_reading?: 'pending' | 'unread' | 'host_removing'
+  /** On a remote host: how long, in seconds, its lane keeps a pod's status read, where Kiro Crew says. */
+  remote_read_keep?: number
+  /** On a remote host: the pod's port there, when Kiro Crew says. */
+  remote_port?: number
+  /** On a remote host: what the start sent (`remotePods.up`'s answer). */
+  remote_send?: import('./devFleetHosts').RemoteSend
+  /** The last send is this page's own start and no status read came after it. */
+  remote_send_fresh?: boolean
 }
 export interface UndoTarget { name: string; path: string }
-export interface FleetData { worktrees: Worktree[]; error?: string; needs_setup?: boolean; main_repo?: string; main_repo_inferred?: boolean; base_branch?: string; sync_run_id?: string; build_pending?: boolean; gateway_service_active?: boolean; gateway_service_reason?: string | null; pods_available?: boolean; pods_unavailable_reason?: string | null; serving_install_reason?: string | null; staged_target?: string | null; staged_cancel_available?: boolean; undo_target?: UndoTarget | null; live_state_known?: boolean; live_verified?: boolean; manual_restart?: string; fleet_totals?: FleetTotals }
+/**
+ * The host's pod backend, from the gateway: `{ backend: 'detached', not_enforced }` on a
+ * Linux host with no systemd, whose pods have no memory, CPU or task limit and are not
+ * restarted after a crash; `{}` with a service manager; absent or null while unknown.
+ */
+export interface PodBackend { backend?: string; not_enforced?: string[] }
+/** Whether the host's pods run with no limit enforced (the detached backend). */
+export const limitsNotEnforced = (b: PodBackend | null | undefined): boolean => b?.backend === 'detached'
+export interface FleetData { pod_backend?: PodBackend | null; /** Why this refresh could not list the running pods, or null. */ pods_unreadable?: string | null; worktrees: Worktree[]; error?: string; needs_setup?: boolean; main_repo?: string; main_repo_inferred?: boolean; base_branch?: string; /** Whether pull requests can be read (a GitHub remote); `false` hides the PR slot. */ prs?: boolean; sync_run_id?: string; build_pending?: boolean; gateway_service_active?: boolean; gateway_service_reason?: string | null; pods_available?: boolean; pods_unavailable_reason?: string | null; serving_install_reason?: string | null; staged_target?: string | null; staged_cancel_available?: boolean; undo_target?: UndoTarget | null; live_state_known?: boolean; live_verified?: boolean; manual_restart?: string; fleet_totals?: FleetTotals }
 // `lastIsCause` distinguishes the two things `last` can hold. A gateway-composed
 // diagnosis is decision-critical prose ending in the action to take, so it must
 // not render in the muted 11.5px monospace the raw log tail uses.
@@ -327,8 +367,84 @@ export interface SyncRun { rid: string; status: 'running' | 'done' | 'error'; li
 // Provision run state: the FULL output is kept (not just the last
 // line) so the expandable log panel can show everything, and a failed run
 // persists (failed=true) until the user dismisses it rather than vanishing.
-export interface ProvRun { rid?: string; status: 'starting' | 'running' | 'done' | 'failed'; lines: string[]; startedAt: number; exit?: number | null; failed?: boolean; done?: boolean }
+export interface ProvRun {
+  rid?: string; status: 'starting' | 'running' | 'done' | 'failed'; lines: string[]; startedAt: number; exit?: number | null; failed?: boolean; done?: boolean
+  /** The notice's title when it is not a provision (a remote pod that failed or may be stuck). */
+  title?: string
+  /** A remote pod that may be stuck (not judged failed): its state reads so. */
+  stuck?: boolean
+  /** A failure's one sentence and its Details, when they are not read from `lines`. */
+  reason?: { summary: string; details: string }
+  /** A remote pod that went down under a status read: the row offers Start pod beside Dismiss. */
+  gone?: boolean
+}
 export interface RebaseResult { kind: 'ok' | 'conflict' | 'error'; text: string }
 
 export type PruneDialog = { candidates: { name: string; code?: string; unmerged_commits?: boolean }[]; kept: { name: string; code?: string; dirty?: boolean; dirty_tracked?: boolean | null; dirty_untracked?: number; dirty_untracked_paths?: string[] }[]; scanned: number }
-export type PruneProgress = { names: string[]; items: Record<string, { status: string; error?: string | null }>; done: number; total: number; running: boolean }
+export type PruneProgress = { names: string[]; items: Record<string, { status: string; error?: string | null; code?: string }>; done: number; total: number; running: boolean }
+
+/* ─── Stage: the one word a feature row is filed under ─── */
+// A running pod outranks everything; a merged PR files a row under Merged
+// whether or not it is built, because the next step there is removing it.
+export type Stage = 'running' | 'ready' | 'not_built' | 'merged'
+export const STAGE_ORDER: readonly Stage[] = ['running', 'ready', 'not_built', 'merged']
+
+const prStateOf = (w: Worktree) => String(w.pr?.state || '').toUpperCase()
+
+/**
+ * The summary's counts by stage for the place in view. *onHost* is the names of the pods
+ * that run on the chosen remote host, or `null` for this computer: there a worktree runs
+ * when its pod runs on that host, and is otherwise ready (the host builds it) or merged.
+ */
+export function countStages(rows: Worktree[], onHost: Set<string> | null): Record<Stage, number> {
+  const out = Object.fromEntries(STAGE_ORDER.map((s) => [s, 0])) as Record<Stage, number>
+  for (const w of rows) {
+    if (!onHost) { out[stageOf(w)] += 1; continue }
+    const local = stageOf({ ...w, running: false })
+    out[onHost.has(w.name) ? 'running' : local === 'merged' ? 'merged' : 'ready'] += 1
+  }
+  return out
+}
+
+export function stageOf(w: Worktree): Stage {
+  if (w.running) return 'running'
+  if (prStateOf(w) === 'MERGED') return 'merged'
+  return w.has_dist ? 'ready' : 'not_built'
+}
+
+/** 2xx/3xx answers, and 401/403 (serving but auth-gated): the pod is up
+ *  (pod/runtime_client.py's health() contract; anonymous probes get 403). */
+export function podHealthy(w: Worktree): boolean {
+  return !!w.health && ((w.health >= 200 && w.health < 400) || w.health === 401 || w.health === 403)
+}
+
+/** The PR state a row shows. `unknown` is a state the UI does not model. */
+export type PrView = 'open' | 'draft' | 'closed' | 'merged' | 'unknown'
+export function prView(w: Worktree): PrView | null {
+  if (!w.pr) return null
+  const s = prStateOf(w)
+  if (s === 'MERGED') return 'merged'
+  if (s === 'DRAFT' || w.pr.isDraft) return 'draft'
+  if (s === 'OPEN') return 'open'
+  if (s === 'CLOSED') return 'closed'
+  return 'unknown'
+}
+
+// Secondary key of the status sort: active work (open, then draft) floats up
+// and finished work (closed, then merged) sinks within its stage.
+const PR_RANK: Record<PrView | 'none', number> = { open: 0, draft: 1, none: 2, unknown: 2, closed: 3, merged: 4 }
+
+export type SortKey = 'status' | 'recent' | 'name' | 'behind'
+
+/** Order feature rows for `sortBy`; ties fall back to the name. */
+export function sortRows(rows: Worktree[], sortBy: SortKey, compareText: (a: string, b: string) => number): Worktree[] {
+  const stageRank = (w: Worktree) => STAGE_ORDER.indexOf(stageOf(w))
+  const prRank = (w: Worktree) => PR_RANK[prView(w) ?? 'none']
+  return [...rows].sort((a, b) => {
+    const byName = compareText(a.name, b.name)
+    if (sortBy === 'name') return byName
+    if (sortBy === 'recent') return ((b.last_updated_at || 0) - (a.last_updated_at || 0)) || byName
+    if (sortBy === 'behind') return ((b.behind || 0) - (a.behind || 0)) || byName
+    return (stageRank(a) - stageRank(b)) || (prRank(a) - prRank(b)) || byName
+  })
+}
