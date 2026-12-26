@@ -461,6 +461,8 @@ describe('removal confirmed by the lane, the pod limit, and closing a link', () 
     expect(screen.queryByTestId('fleet-remote-link-feat-a')).toBeNull()
     fireEvent.click(within(rowOf('feat-a')).getByRole('button', { name: 'Open' }))
     const link = await screen.findByTestId('fleet-remote-link-feat-a')
+    // When it closes is ahead, said as such, never "now".
+    expect(link).toHaveTextContent(/Link open, closes in \d+\s?h/)
     fireEvent.click(within(link).getByRole('button', { name: 'Close link' }))
     await waitFor(() => expect(screen.getByText('Link to feat-a closed')).toBeInTheDocument())
     expect(screen.queryByTestId('fleet-remote-link-feat-a')).toBeNull()

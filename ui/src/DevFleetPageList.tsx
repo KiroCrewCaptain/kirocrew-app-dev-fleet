@@ -10,7 +10,7 @@ import { type CSSProperties, type Dispatch, type ReactNode, type SetStateAction 
 import { Btn, Badge, Clickable, ContentSkeleton, ErrorNotice, InfoTip, SearchInput, SimpleSelect } from './host/ui'
 import { ChevronRight, Ellipsis, GitBranch, LoaderCircle, RefreshCw, Server, Tag, Trash2, AlertTriangle } from 'lucide-react'
 import { i18nT } from './i18n'
-import { fmtBytes, fmtNumber } from './host/format'
+import { fmtBytes, fmtNumber, fmtRelative } from './host/format'
 import {
   filterStepMarkers, fmtElapsed, podHealthy, prView, stageOf, STAGE_ORDER, type FleetData, type PrView, type ProvRun,
   type RebaseResult, type SortKey, type Stage, type SyncRun, type UndoTarget, type Worktree,
@@ -226,7 +226,7 @@ function RemotePodDetails({ w, c, failure }: { w: Worktree; c: DevFleetListCtx; 
       ) : null}
       {w.remote_link_expires && c.closeRemoteLink ? (
         <div className="dfl-line2" data-testid={`fleet-remote-link-${w.name}`}>
-          <span className="dfl-mut">{i18nT('pages.devFleetPage.remote_link_open', { when: c.relTime(Math.floor(w.remote_link_expires / 1000)) })}</span>
+          <span className="dfl-mut">{i18nT('pages.devFleetPage.remote_link_open', { when: fmtRelative(w.remote_link_expires) })}</span>
           <button type="button" className="dfl-link" onClick={() => c.closeRemoteLink?.(w.name)}>{i18nT('pages.devFleetPage.close_link')}</button>
         </div>
       ) : null}

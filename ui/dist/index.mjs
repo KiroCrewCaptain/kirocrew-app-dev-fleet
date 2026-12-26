@@ -3409,7 +3409,7 @@ function RemotePodDetails({ w, c, failure }) {
 				"data-testid": `fleet-remote-link-${w.name}`,
 				children: [/* @__PURE__ */ jsx("span", {
 					className: "dfl-mut",
-					children: i18nT("pages.devFleetPage.remote_link_open", { when: c.relTime(Math.floor(w.remote_link_expires / 1e3)) })
+					children: i18nT("pages.devFleetPage.remote_link_open", { when: fmtRelative(w.remote_link_expires) })
 				}), /* @__PURE__ */ jsx("button", {
 					type: "button",
 					className: "dfl-link",
