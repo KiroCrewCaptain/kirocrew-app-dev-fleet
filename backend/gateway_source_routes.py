@@ -13,6 +13,9 @@ Routes, under ``/api/apps/dev-fleet/``:
     channel_problems}`` (``source_pods.list_sources``): one ``git ls-remote`` of the
     upstream's heads and ``v*`` tags, ``gh pr list`` when it is signed in, and each
     configured channel's own listing.
+``GET source-list?pr=<number>``
+    ``{ok, pr}``: that one pull request (``source_pods.one_pr``), for one the list does not
+    hold, or ``null`` when the GitHub CLI cannot read it.
 ``POST source-pod``
     Body ``{source, host?, stop_after?, confirm_fork?, confirm_head?}``: a fork's pull request
     starts only with its number and the head commit the page showed. Answers ``{ok, job}`` at once.
@@ -67,7 +70,10 @@ async def handle_source_list(request: web.Request) -> web.Response:
     refused = await _ensure_repo()
     if refused is not None:
         return refused
+    number = request.query.get("pr")
     try:
+        if number is not None:
+            return web.json_response({"ok": True, "pr": await source_pods.one_pr(number)})
         return web.json_response({"ok": True, **await source_pods.list_sources()})
     except source_pods.SourceError as exc:
         return _refused(exc)

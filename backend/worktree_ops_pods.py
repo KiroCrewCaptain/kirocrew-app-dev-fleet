@@ -242,7 +242,8 @@ async def _already_running(name: str, path: str) -> dict | None:
     records the boot settings it is given for the next boot. So a start with nothing to
     record answers here, and one with settings still runs the CLI (:func:`_pod_start`).
     A pod that cannot be read, or that runs from another checkout, is the start's own
-    checks' to refuse.
+    checks' to refuse. ``health`` is what the pod's own API answered, 0 for no answer yet:
+    :func:`_pod_start` answers from this read only for a pod that serves.
     """
     if not runtime._POD_AVAILABLE:
         return None
@@ -264,6 +265,7 @@ async def _already_running(name: str, path: str) -> dict | None:
             "name": name,
             "checkout": checkout,
             "port": doc.get("port") if isinstance(doc.get("port"), int) else None,
+            "health": doc.get("health"),
         }
     return None
 
@@ -274,16 +276,22 @@ async def _pod_start(name: str, verb: str, extra: list[str]) -> dict:
     ``up`` first reads the pod fresh (:func:`_already_running`): one that already runs
     from this checkout is an ordinary answer when there is nothing to record or clear.
     With *extra* settings, or an env override to clear, the CLI still runs, which records
-    them for the next boot and leaves the pod running; the answer says so.
+    them for the next boot and leaves the pod running; the answer says so. It also runs
+    for a pod that is up and does not serve yet: it waits for the pod's health as a new
+    start does, and fails when the pod never answers.
     """
     target, ferr = await repository._find_worktree(name)
     if target is None:
         return {"ok": False, "error": ferr or f"unknown worktree: {name!r}"}
     already = None
+    records = False
     if verb == "up":
         already = await _already_running(name, target["path"])
-        if already is not None and not extra and not await _overrides_to_clear(name):
-            return already
+        if already is not None:
+            records = bool(extra) or await _overrides_to_clear(name)
+            # The codes ``pod up`` itself takes for a pod that serves.
+            if not records and already.get("health") in (200, 401, 403):
+                return already
     worktree_lock = _wt_lock(name)
     if worktree_lock.locked():
         return {"ok": False, "error": _POD_START_REFUSAL}
@@ -300,7 +308,10 @@ async def _pod_start(name: str, verb: str, extra: list[str]) -> dict:
                     return {"ok": False, "error": _POD_START_REFUSAL}
                 answer = await _pod_up_locked(name, verb, extra)
     if already is not None and answer.get("ok"):
-        answer.update(code="recorded_for_next_boot", notice=RECORDED_NOTE)
+        if records:
+            answer.update(code="recorded_for_next_boot", notice=RECORDED_NOTE)
+        else:
+            answer.update(code="already_running", notice=ALREADY_RUNNING_NOTE)
     return answer
 
 
@@ -514,7 +525,10 @@ async def _pod_restart(name: str, memory: str = "", cpu: str = "") -> dict:
         r = await _pod_down(name)
         if not r.get("ok"):
             return {"ok": False, "error": f"pod shutdown failed: {r.get('error')}"}
-        return await _pod_up(name, memory, cpu)
+        r = await _pod_up(name, memory, cpu)
+        if not r.get("ok"):
+            r["error"] = f"the pod was stopped to restart it and did not start again, so it is stopped now: {r.get('error')}"
+        return r
     return await _pod_start(name, "restart", _limit_argv(memory, cpu))
 
 

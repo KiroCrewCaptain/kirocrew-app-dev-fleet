@@ -76,7 +76,8 @@ const podCountOf = (n: number, max: number) => i18nT('pages.devFleetPage.host_po
  * The second line of a remote host: its state in words, with the step a launch is on and
  * how long it has run ("Starting: Provisioning, 6 min"), or what else a person needs
  * (the retry count, when it goes, that the pod key went along). A failed host's reason
- * is its first sentence here; the rest is in Details under the row.
+ * is its first sentence here; the rest is in Details under the row. A lapsed code is said
+ * only when there is no reason.
  */
 function hostLine(h: Host, phase: HostPhase, statusText: string, now: number): string {
   const step = activeStep(h)
@@ -104,7 +105,7 @@ function hostLine(h: Host, phase: HostPhase, statusText: string, now: number): s
   else if ((phase === 'failed' || phase === 'online_unsigned') && h.error) parts.push(reasonSummary(h.error, MAX_SLOT_SENTENCE))
   // A failed launch that left a machine running: it bills until it is removed.
   if (phase === 'failed' && (h.live || h.countsAgainstLimit === true)) parts.push(i18nT('pages.devFleetPage.host_failed_still_bills'))
-  else if (phase === 'online_unsigned' && h.signinLapsed) parts.push(i18nT('pages.devFleetPage.host_code_lapsed'))
+  else if (phase === 'online_unsigned' && h.signinLapsed && !h.error) parts.push(i18nT('pages.devFleetPage.host_code_lapsed'))
   if (h.podKeySent === true && (phase === 'online' || phase === 'online_unsigned')) parts.push(i18nT('pages.devFleetPage.host_pod_key_sent'))
   if (phase === 'online') parts.push(goes)
   return parts.filter(Boolean).join(' \u00b7 ')

@@ -4,6 +4,7 @@
  * the owner's alone:
  *
  *   GET  /api/apps/dev-fleet/source-list      -> SourceList
+ *   GET  /api/apps/dev-fleet/source-list?pr=  -> { ok, pr: PrRow | null }, one the list does not hold
  *   POST /api/apps/dev-fleet/source-pod       <- { source, host?, stop_after?, confirm_fork?, confirm_head? }, -> { ok, job }
  *     (a fork's pull request starts only with its number and the head commit the confirm named)
  *   GET  /api/apps/dev-fleet/source-pod?id=   -> { ok, job }
@@ -61,6 +62,10 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 const versions = (v: unknown): VersionRow[] =>
   arr(v).flatMap((r) => (isObj(r) && str(r.version) ? [{ version: str(r.version), commit: str(r.commit) }] : []))
 
+const prRows = (v: unknown): PrRow[] => arr(v).flatMap((p) => (isObj(p) && typeof p.number === 'number'
+  ? [{ number: p.number, title: str(p.title), author: str(p.author), head: str(p.head), commit: oid(p.commit), fork: p.fork !== false }]
+  : []))
+
 export function parseSourceList(b: unknown): SourceList {
   const o = isObj(b) ? b : {}
   const main = isObj(o.main) ? o.main : {}
@@ -80,11 +85,7 @@ export function parseSourceList(b: unknown): SourceList {
     lts: versions(o.lts),
     older: { stable: typeof older.stable === 'number' ? older.stable : 0, insider: typeof older.insider === 'number' ? older.insider : 0 },
     branches: arr(o.branches).flatMap((r) => (isObj(r) && str(r.name) ? [{ name: str(r.name), commit: str(r.commit) }] : [])),
-    prs: Array.isArray(o.prs)
-      ? o.prs.flatMap((p) => (isObj(p) && typeof p.number === 'number'
-        ? [{ number: p.number, title: str(p.title), author: str(p.author), head: str(p.head), commit: oid(p.commit), fork: p.fork !== false }]
-        : []))
-      : null,
+    prs: Array.isArray(o.prs) ? prRows(o.prs) : null,
     channels: arr(o.channels).flatMap((c) => (isObj(c) && str(c.id)
       ? [{
         id: str(c.id), label: str(c.label) || str(c.id), remote: str(c.remote),
@@ -111,6 +112,12 @@ export async function fetchSources(): Promise<SourceList> {
   const b = await getGateway<{ ok?: boolean; error?: string }>('/source-list')
   if (!isObj(b) || b.ok !== true) throw new Error(str((b as { error?: unknown })?.error) || 'source list failed')
   return parseSourceList(b)
+}
+
+/** One pull request the list does not hold, or null when the GitHub CLI cannot read it. */
+export async function fetchPr(number: string): Promise<PrRow | null> {
+  const b = await getGateway<{ pr?: unknown }>(`/source-list?pr=${encodeURIComponent(number)}`)
+  return prRows([b?.pr])[0] ?? null
 }
 
 export interface StartRequest {

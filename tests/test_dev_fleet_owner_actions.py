@@ -128,9 +128,13 @@ class _Backend:
         self.calls: list[tuple[str, str, Any]] = []
         self.untracked = ["notes.txt", "b.txt"]
         self.tracked = False
+        #: A POST that raises this instead of answering.
+        self.post_raises: fleet_tool.FleetError | None = None
 
     async def __call__(self, method: str, path: str, *, query: Any = None, body: Any = None, timeout: float = 0) -> Any:
         self.calls.append((method, path, body))
+        if method == "POST" and self.post_raises is not None:
+            raise self.post_raises
         if path == "/fleet":
             return 200, {"main_repo": "/src/kc", "gateway_service_active": True,
                          "worktrees": [{"name": "feat-a", "path": "/src/kc/.worktrees/feat-a"}]}
@@ -473,6 +477,32 @@ async def test_discard_checks_the_files_and_resolves_them_again_at_perform(backe
     status, body = await _phase("worktree.discard", "perform", {"worktree": "feat-a"}, facts=kept)
     assert status == 409 and body["code"] == owner_kinds.FACTS_CHANGED
     assert len([c for c in backend.calls if c[0] == "POST"]) == posts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,args,look", [
+    ("worktree.discard", {"worktree": "feat-a"}, "pod_fleet action=worktree worktree=feat-a"),
+    ("main.pull_build", {"checkout": "/src/kc"}, "pod_fleet action=list"),
+])
+async def test_an_action_with_no_answer_in_time_is_not_told_as_a_refusal(
+    backend: _Backend, seam: FakeSeam, kind: str, args: dict[str, Any], look: str,
+) -> None:
+    backend.post_raises = fleet_tool.FleetError(fleet_tool.NO_ANSWER, "no answer")
+    _facts, (status, body) = await _check_then_perform(kind, args)
+    assert status == 504 and body["code"] == "outcome_unknown"
+    assert "may still be running" in body["error"] and look in body["error"]
+    # A call that never reached the backend did nothing: an ordinary refusal.
+    backend.post_raises = fleet_tool.FleetError("backend_unreachable", "not reached")
+    _facts, (status, body) = await _check_then_perform(kind, args)
+    assert status == 502 and body["code"] == "backend_unreachable"
+
+
+@needs_core_seam
+def test_the_unknown_outcome_is_cores_own_code() -> None:
+    card = _core("kiro_crew.change_card_owner_action")
+    if not hasattr(card, "OUTCOME_UNKNOWN"):
+        pytest.skip("this Kiro Crew has no outcome_unknown answer")
+    assert owner_kinds.OUTCOME_UNKNOWN == card.OUTCOME_UNKNOWN
 
 
 @pytest.mark.asyncio

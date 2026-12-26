@@ -62,8 +62,8 @@ def _status(**by_name: dict):
     return status
 
 
-def _up_from(path: str) -> dict:
-    return {"status": "up", "pin": pod_cli_mod.PIN_PINNED, "checkout": path, "port": 9201}
+def _up_from(path: str, health: int = 200) -> dict:
+    return {"status": "up", "pin": pod_cli_mod.PIN_PINNED, "checkout": path, "port": 9201, "health": health}
 
 
 def _never(what: str) -> AsyncMock:
@@ -85,6 +85,28 @@ async def test_a_pod_started_outside_is_left_running_not_restarted() -> None:
     assert result["ok"] is True and result["code"] == "already_running", result
     assert result["checkout"] == WT and result["port"] == 9201
     assert "token" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("health", [0, -2, 500, None])
+@pytest.mark.parametrize("started", [True, False])
+async def test_a_pod_that_is_up_but_does_not_answer_is_judged_by_the_start(health: int | None, started: bool) -> None:
+    """``pod status`` says up while the gateway still boots: ``pod up`` waits for its health."""
+    failed = {"ok": False, "error": "pod: feat-x: gateway still starting after 60s"}
+    locked = AsyncMock(return_value={"ok": True, "checkout": WT, "port": 9201} if started else dict(failed))
+    with ExitStack() as s:
+        s.enter_context(patch.object(repository_mod, "_find_worktree", AsyncMock(return_value=(TARGET, None))))
+        s.enter_context(patch.object(runtime_mod, "_POD_AVAILABLE", True))
+        s.enter_context(patch.object(runtime_mod, "_load_cfg", lambda: None))
+        s.enter_context(patch.object(pod_cli_mod, "status", _status(**{"feat-x": _up_from(WT, health)})))
+        s.enter_context(patch.object(pods_mod, "_pod_up_locked", locked))
+        result = await mod._pod_up("feat-x")
+    assert locked.await_args.args == ("feat-x", "up", [])
+    if started:
+        # It was not booted by this start, and nothing was recorded for its next one.
+        assert result["ok"] is True and result["code"] == "already_running", result
+    else:
+        assert result == failed
 
 
 @pytest.mark.asyncio

@@ -239,6 +239,19 @@ describe('pods on a remote host', () => {
     expect(screen.getByTestId(`fleet-host-${JOB}`)).toHaveAttribute('data-phase', 'online_unsigned')
   })
 
+  it('leaves the lapsed code out when the host has a reason', async () => {
+    install(withRemote('up', undefined, {
+      pod_names: [], sign_in: 'device_code', signed_in: false, signin_skipped: false, signin_lapsed: true,
+      error: 'The host refused the sign-in.', steps: [{ key: 'signin', label: 'Sign in', state: 'skipped' }],
+    }))
+    renderPage()
+    const line = await screen.findByTestId(`fleet-host-line-${JOB}`)
+    expect(line).toHaveTextContent('The host refused the sign-in.')
+    expect(line).not.toHaveTextContent('Code expired')
+    // A new code is still offered under the row.
+    expect(screen.getByTestId('host-code-new')).toBeInTheDocument()
+  })
+
   it('shows a failed launch with one short sentence of its account error, the whole of it in Details', async () => {
     const account = "An IAM policy named 'kirocrew-ec2-boundary' already exists in this AWS account, but its contents " +
       'differ from what this version of Kiro Crew needs, so it is not used. Delete that policy (or ask your AWS admin to) ' +

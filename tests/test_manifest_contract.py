@@ -163,7 +163,8 @@ def test_backend_entry_and_hooks_resolve_inside_the_tree():
 
 
 def test_minimum_host_is_declared():
-    assert _version(_manifest()["minKiroCrewVersion"]) >= (0, 12, 0)
+    # The first release with App Kit level 115, which a fork's confirm needs.
+    assert _version(_manifest()["minKiroCrewVersion"]) == (0, 19, 0)
 
 
 def test_art_is_repo_relative_and_present():

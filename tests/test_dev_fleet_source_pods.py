@@ -1202,6 +1202,32 @@ async def test_the_owner_starts_and_reads_a_job(page_ready: None, chain: Chain, 
         await client.close()
 
 
+@pytest.mark.asyncio
+async def test_the_page_reads_one_pull_request_the_list_does_not_hold(
+    page_ready: None, chain: Chain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+
+    async def _read(number: str) -> sp.PullRequest | None:
+        asked.append(number)
+        return sp.PullRequest(1234, "Old fork", "stranger", "patch-1", D, True, "OPEN") if number == "1234" else None
+
+    monkeypatch.setattr(sp, "read_pr", _read)
+    client = await _client(_page(""))
+    try:
+        got = await (await client.get("/api/apps/dev-fleet/source-list?pr=1234")).json()
+        assert got == {"ok": True, "pr": {"number": 1234, "title": "Old fork", "author": "stranger",
+                                          "head": "patch-1", "commit": D, "fork": True}}
+        # gh cannot answer: no row, and not a failure of the route.
+        assert await (await client.get("/api/apps/dev-fleet/source-list?pr=5")).json() == {"ok": True, "pr": None}
+        # Only a number reaches gh.
+        bad = await client.get("/api/apps/dev-fleet/source-list?pr=--web")
+        assert bad.status == 400 and (await bad.json())["code"] == "invalid_source"
+    finally:
+        await client.close()
+    assert asked == ["1234", "5"]
+
+
 # ── real git: the worktree itself ──
 
 
