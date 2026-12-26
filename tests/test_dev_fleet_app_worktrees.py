@@ -442,7 +442,13 @@ async def test_remove_proceeds_when_session_bus_absent():
     assert all(thread != event_loop_thread for thread in backend_threads)
 
 
+def _systemctl_only(real):
+    """*real* for every program but ``systemctl``, which is ``/usr/bin/systemctl``."""
+    return lambda name, *a, **kw: "/usr/bin/systemctl" if name == "systemctl" else real(name, *a, **kw)
+
+
 @pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="a systemd user bus is a Linux host's; Kiro Crew checks it there only")
 async def test_remove_refuses_stale_explicit_bus_address(monkeypatch):
     """A stale explicit bus address must never authorize worktree removal."""
     import backend.server as mod
@@ -473,11 +479,12 @@ async def test_remove_refuses_stale_explicit_bus_address(monkeypatch):
         patch.object(pinned_rt, "IS_MACOS", False),
         patch.object(pinned_rt, "IS_WINDOWS", False),
         patch.object(pinned_rt, "IS_LINUX", True),
-        patch.object(pinned_rt.shutil, "which", return_value="/usr/bin/systemctl"),
+        # Only systemctl is faked: the removal's git (its hook scan) is found as on this host.
+        patch.object(pinned_rt.shutil, "which", side_effect=_systemctl_only(pinned_rt.shutil.which)),
         patch.object(
             pinned_rt.platform_compat,
             "trusted_system_bin",
-            return_value="/usr/bin/systemctl",
+            side_effect=_systemctl_only(pinned_rt.platform_compat.trusted_system_bin),
         ),
         patch.object(
             pinned_rt,
@@ -1034,7 +1041,7 @@ async def test_a_worktree_no_pod_can_have_is_removed_past_the_pod_gates(tmp_path
             results = [await mod._worktree_remove(n, force=False) for n in names]
             assert [r["ok"] for r in results] == [True, True], results
         elif via == "reaper":
-            assert await mod._auto_prune_once() == {"removed": names, "failed": [], "error": None}
+            assert await mod._auto_prune_once() == {"removed": names, "failed": [], "skipped": [], "error": None}
         else:
             assert await mod._prune_run(names) == {"ok": True, "total": 2}
             await async_wait_until(lambda: not mod._PRUNE_STATE["running"])

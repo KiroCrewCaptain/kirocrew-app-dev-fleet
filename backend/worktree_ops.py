@@ -10,10 +10,11 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import _facade_mirror, fleet_state, repository, runtime, thread_pool
+from . import _facade_mirror, checkout_lock, checkout_resolution, fleet_state, repository, runtime, thread_pool
+from .app_name import APP_NAME
 from ._host import reap_stale_tmp_packs
 from .worktree_ops_pods import _wt_lock
-from .worktree_ops_removal import _worktree_remove
+from .worktree_ops_removal import _already_gone, _worktree_remove
 from .loop_lock import LoopBoundLock
 
 # --- rebase ---
@@ -364,6 +365,7 @@ async def _prune_run(
             _PRUNE_STATE["current"] = nm
             status = "failed"
             error: str | None = None
+            code: str | None = None
             result: dict = {"name": nm, "ok": False}
             try:
                 items[nm]["status"] = "verifying"
@@ -371,7 +373,12 @@ async def _prune_run(
                 # before removal — the API accepts any discovered name, so a
                 # clean-but-recent worktree must be rejected here.
                 target, err = await repository._find_worktree(nm)
-                if target is None:
+                gone = await _already_gone(nm, err) if target is None else None
+                if gone is not None:
+                    # Removed outside this prune since the review: done, by someone else.
+                    status, code = "done", gone["code"]
+                    result = {"name": nm, **gone}
+                elif target is None:
                     error = err
                     result = {"name": nm, "ok": False, "error": err}
                 else:
@@ -418,6 +425,7 @@ async def _prune_run(
                             discard_untracked_paths=_discard_paths.get(nm),
                         )
                         result = {"name": nm, **res}
+                        code = res.get("code") or None
                         if res.get("ok"):
                             status, error = "done", None
                         else:
@@ -425,9 +433,9 @@ async def _prune_run(
             except Exception as exc:  # noqa: BLE001
                 error = runtime._redact(str(exc))
                 result = {"name": nm, "ok": False, "error": error}
-                runtime.logger.exception("dev-fleet prune: item %r failed", nm)
+                runtime.logger.exception("%s prune: item %r failed", APP_NAME, nm)
             finally:
-                items[nm].update(status=status, error=error)
+                items[nm].update(status=status, error=error, **({"code": code} if code else {}))
                 _PRUNE_STATE["results"].append(result)
                 _PRUNE_STATE["done"] += 1
                 active.discard(nm)
@@ -471,7 +479,11 @@ async def _prune_status() -> dict:
         "current": _PRUNE_STATE["current"],
         "results": list(_PRUNE_STATE["results"]),
         "items": {
-            nm: {"status": st.get("status"), "error": st.get("error")}
+            nm: {
+                "status": st.get("status"),
+                "error": st.get("error"),
+                **({"code": st["code"]} if st.get("code") else {}),
+            }
             for nm, st in _PRUNE_STATE.get("items", {}).items()
         },
     }
@@ -509,31 +521,79 @@ _AUTO_PRUNE_MIN_INTERVAL_S = 300
 _AUTO_PRUNE_DEFAULT_INTERVAL_S = 3600
 
 
-async def _status_refresher() -> None:
-    """Background task: periodically fetch upstream + refresh fleet cache."""
+async def _current_checkout(*, writes: bool) -> str | None:
+    """The checkout a background actor acts on at THIS tick, or ``None`` to skip the tick.
+
+    Read again at every tick, never captured when the actor started: the owner can
+    change the checkout on the page while the process runs. In the backend it first
+    follows the gateway's published answer (``checkout_resolution.follow_published``);
+    while it cannot follow yet (a run of its own still holds the old one) the tick is
+    skipped, so nothing is done on a checkout that is no longer the current one. An
+    actor that WRITES (a fetch, a removal) also skips every checkout Dev Fleet only
+    found by itself (``repository.INFERRED_SOURCES``) until the owner chooses it.
+    """
+    await checkout_resolution.follow_published()
     try:
         repo = repository._repo()
+    except repository.RepoUnavailable:
+        return None
+    if await asyncio.to_thread(checkout_resolution.mismatch) is not None:
+        return None
+    if writes and not repository.owner_chose():
+        # Found by Dev Fleet itself (its own source, the project folder, a usual place):
+        # nothing is written there until the owner chooses it (``INFERRED_SOURCES``).
+        return None
+    return repo
+
+
+async def _status_refresher() -> None:
+    """Background task: periodically fetch upstream + refresh fleet cache.
+
+    Each cycle acts on :func:`_current_checkout`, read again at that cycle.
+    """
+    try:
+        repository._repo()
     except repository.RepoUnavailable as exc:
         # No usable checkout to fetch or cache — nothing found, or the configured
         # path is not one. Returning ends the task instead of logging a traceback
         # every cycle forever. A checkout found LATER restarts it from
         # ``_ensure_repo_resolved``, which is the only thing that can change this
         # answer inside one process.
-        runtime.logger.info("dev-fleet: status refresher idle — %s", exc)
+        runtime.logger.info("%s: status refresher idle — %s", APP_NAME, exc)
         return
     while True:
         try:
+            repo = await _current_checkout(writes=False)
+            if repo is None:
+                await asyncio.sleep(_NET_REFRESH_S)
+                continue
+            if await _current_checkout(writes=True) != repo:
+                # A checkout nobody chose: no fetch, stamp or pack sweep in it; the rows
+                # still refresh from what it holds (reads only, no optional locks).
+                await fleet_state._fleet_refresh()
+                await asyncio.sleep(_NET_REFRESH_S)
+                continue
+            # Another process on this checkout (another app, a second copy) fetches it
+            # on its own timer: a fetch any of them stamped within this cycle is
+            # skipped, so the repository is fetched about once a cycle, not once per
+            # process. The fleet is still refreshed from what is there.
+            if await asyncio.to_thread(checkout_lock.fetched_recently, repo, _NET_REFRESH_S * 0.9):
+                await fleet_state._fleet_refresh()
+                await asyncio.sleep(_NET_REFRESH_S)
+                continue
             remote = await repository._upstream_remote()
             fetched = await runtime._run_cmd(
                 ["git", "-C", repo, "fetch", remote, repository.BASE_BRANCH, "--quiet"],
                 timeout=90,
             )
+            if fetched[0] == 0:
+                await asyncio.to_thread(checkout_lock.stamp_fetch, repo)
             if fetched[0] != 0:
                 # A fetch that times out every cycle leaves a fresh
                 # multi-hundred-MB ``tmp_pack_*`` each time. Log it once per
                 # failed cycle, with the remote's own words for the cause.
                 runtime.logger.warning(
-                    "dev-fleet: background fetch of %s from %s failed: %s",
+                    "%s: background fetch of %s from %s failed: %s", APP_NAME,
                     repo,
                     remote,
                     # Redact the whole text first: a cut can drop the URL
@@ -552,7 +612,7 @@ async def _status_refresher() -> None:
             )
             await fleet_state._fleet_refresh()
         except Exception:
-            runtime.logger.exception("dev-fleet status refresher failed")
+            runtime.logger.exception("%s status refresher failed", APP_NAME)
         await asyncio.sleep(_NET_REFRESH_S)
 
 
@@ -644,13 +704,21 @@ async def _auto_prune_once() -> dict:
     with no human to read the loss summary, would destroy it irrecoverably.
     Closed worktrees are therefore prunable ONLY through the manual checklist,
     which refuses a dirty tree by default and names what a removal would lose.
+
+    Two actors may reap one checkout (two processes, two apps). That is safe by rule:
+    every removal re-reads the worktree and its verdict, holds the worktree's own
+    file lock (``checkout_lock``) across processes, and refuses a worktree another
+    pod runs from. So the second actor finds the worktree gone (``already_gone``),
+    held (``busy_elsewhere``) or in use (``pod_elsewhere``): each is ``skipped``,
+    an ordinary outcome, never a failure in the audit trail.
     """
     removed: list[str] = []
     failed: list[dict] = []
+    skipped: list[dict] = []
     try:
         cand = await _prune_candidates()
     except Exception as exc:  # noqa: BLE001
-        runtime.logger.exception("dev-fleet auto-prune: candidate scan failed")
+        runtime.logger.exception("%s auto-prune: candidate scan failed", APP_NAME)
         # Surface the scan failure so the reaper still emits a SEL FAILURE event
         # — a failed destructive-op cycle must never be absent from the audit trail.
         return {"removed": removed, "failed": failed, "error": runtime._redact(str(exc))}
@@ -666,11 +734,18 @@ async def _auto_prune_once() -> dict:
             res = await _worktree_remove(name, force=False, _caller="reaper")
         except Exception as exc:  # noqa: BLE001
             res = {"ok": False, "error": runtime._redact(str(exc))}
-        if res.get("ok"):
+        if res.get("code") in _SOMEONE_ELSE_CODES:
+            skipped.append({"name": name, "code": res.get("code")})
+        elif res.get("ok"):
             removed.append(name)
         else:
             failed.append({"name": name, "error": res.get("error")})
-    return {"removed": removed, "failed": failed, "error": None}
+    return {"removed": removed, "failed": failed, "skipped": skipped, "error": None}
+
+
+#: A removal's answer when another actor already removed the worktree, holds it, or
+#: runs a pod from it: the reaper's ordinary outcome, not its failure.
+_SOMEONE_ELSE_CODES = frozenset({"already_gone", checkout_lock.BUSY_ELSEWHERE, "pod_elsewhere"})
 
 
 async def _auto_prune_reaper() -> None:
@@ -689,11 +764,8 @@ async def _auto_prune_reaper() -> None:
         # _prune_candidates, log a traceback, and record a `failure` outcome in
         # the SEL trail every interval — a tamper-evident audit asserting a
         # failure that never happened.
-        usable = True
-        try:
-            repository._repo()
-        except repository.RepoUnavailable:
-            usable = False
+        # Read again at each cycle (:func:`_current_checkout`): a removal is a write.
+        usable = enabled and await _current_checkout(writes=True) is not None
         if enabled and usable:
             try:
                 res = await _auto_prune_once()
@@ -710,7 +782,7 @@ async def _auto_prune_reaper() -> None:
                         ),
                     )
             except Exception:  # noqa: BLE001
-                runtime.logger.exception("dev-fleet auto-prune reaper cycle failed")
+                runtime.logger.exception("%s auto-prune reaper cycle failed", APP_NAME)
         await asyncio.sleep(interval)
 
 
@@ -790,10 +862,14 @@ sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from .worktree_ops_pods import (  # noqa: F401
+        ALREADY_RUNNING_NOTE,
+        ALREADY_STOPPED_NOTE,
         _POD_DOWN_TIMEOUT_SECS,
         _POD_START_REFUSAL,
+        _PROVISION_ELSEWHERE_MARK,
         _PROVISION_TAIL_LINES,
         _WT_LOCKS,
+        _already_running,
         _limit_argv,
         _pinned_checkout,
         _pod_api,
@@ -812,16 +888,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _pod_up,
         _pod_up_locked,
         _read_pin_strict,
+        _reads_down,
         _refuse_another_checkout,
         _same_checkout,
         _same_checkout_or_false,
+        provision_code,
     )
     from .worktree_ops_removal import (  # noqa: F401
+        ALREADY_GONE_NOTE,
+        POD_ELSEWHERE,
         _GIT_MUTATION_LOCK,
         _GIT_WORKTREE_REMOVE_TIMEOUT_SECS,
         _LEASE_REFUSAL_PREFIX,
         _NOT_THIS_CHECKOUTS_PINS,
         _home_absent,
+        _pods_elsewhere,
         _reclaim_unlisted,
         _refusal,
         _stop_or_reclaim_pod,

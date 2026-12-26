@@ -76,7 +76,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-/** Wait for the first paint of the fleet table. */
+/** Wait for the first paint of the fleet rows. */
 async function waitForRow(name: string) {
   await waitFor(() => expect(screen.getByText(name)).toBeInTheDocument(), { timeout: 4000 })
 }
@@ -90,15 +90,17 @@ async function openRowMenu() {
 describe('DevFleetPage row rendering helpers', () => {
   beforeEach(() => { vi.restoreAllMocks() })
 
-  it('surfaces the inferred main checkout once above the fleet', async () => {
+  it('surfaces the inferred main checkout once, in the notes panel', async () => {
     installFetch({
       ...fleetOf(MAIN_ROW),
       main_repo: '/Users/dev/work/KiroCrew',
       main_repo_inferred: true,
     })
     renderPage()
+    // A standing note: behind the chip, closed until opened.
+    fireEvent.click(await screen.findByRole('button', { name: '1 note' }))
     const note = await screen.findByTestId('inferred-main-checkout')
-    expect(note).toHaveTextContent('The primary checkout this fleet is discovered from')
+    expect(note).toHaveTextContent('Main checkout')
     expect(note).toHaveTextContent('/Users/dev/work/KiroCrew')
     expect(screen.getAllByTestId('inferred-main-checkout')).toHaveLength(1)
   })
@@ -128,8 +130,8 @@ describe('DevFleetPage row rendering helpers', () => {
     ))
     renderPage()
     await waitForRow('wt-weird')
-    expect(screen.getByText('\u2026')).toBeInTheDocument()
-    expect(screen.getByText('open')).toBeInTheDocument()
+    expect(screen.getByText('#2 \u2026')).toBeInTheDocument()
+    expect(screen.getByText('#1 open')).toBeInTheDocument()
   })
 
   it('hides legacy worktrees behind a toggle that reveals them on click', async () => {
@@ -282,7 +284,7 @@ describe('DevFleetPage remove worktree', () => {
     fireEvent.click(screen.getByText('Remove'))
 
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/Empty worktree/)).toBeInTheDocument()
+    expect(within(dialog).getByText('Empty. Cannot be undone.')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(screen.getByText('Removed wt-a')).toBeInTheDocument())
     // An empty checkout needs no --force.
@@ -333,8 +335,8 @@ describe('DevFleetPage remove worktree', () => {
     // must state BOTH stakes. If the discard sentence ever replaces the
     // unmerged-work warning again, a permanent branch deletion reads as
     // harmless cleanup and this assertion fails.
-    expect(within(dialog).getByText(/removing DELETES permanently/i)).toBeInTheDocument()
-    expect(within(dialog).getByText(/also discards untracked files/i)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Has unmerged work: removal deletes it/i)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Also deletes 3 untracked files/i)).toBeInTheDocument()
     // and it names the files it would destroy
     expect(within(dialog).getByText(/a\.py, b\.md, c\.mjs/)).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete anyway' }))
@@ -395,8 +397,8 @@ describe('DevFleetPage remove worktree', () => {
 
     const dialog = await screen.findByRole('dialog')
     // Unmerged work is still disclosed; the discard sentence must be absent.
-    expect(within(dialog).getByText(/removing DELETES permanently/i)).toBeInTheDocument()
-    expect(within(dialog).queryByText(/also discards untracked files/i)).toBeNull()
+    expect(within(dialog).getByText(/Has unmerged work: removal deletes it/i)).toBeInTheDocument()
+    expect(within(dialog).queryByText(/untracked files/i)).toBeNull()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete anyway' }))
     await waitFor(() => expect(screen.getByText('Removed wt-a')).toBeInTheDocument())
     const body = JSON.parse(removeBodies[0])
@@ -583,7 +585,7 @@ describe('DevFleetPage pod actions', () => {
     expect(fake.location.href).toBe('')
   })
 
-  it('spins a pod up from the row menu and confirms it came up', async () => {
+  it('starts a pod from the row and confirms it came up', async () => {
     const posted: string[] = []
     installFetch(fleetOf(MAIN_ROW, readyRow()), (u, opts) => {
       if (u.includes('/api/apps/dev-fleet/pod-up') && isPost(opts)) { posted.push(u); return res({ ok: true }) }
@@ -591,8 +593,7 @@ describe('DevFleetPage pod actions', () => {
     })
     renderPage()
     await waitForRow('wt-a')
-    const menu = await openRowMenu()
-    fireEvent.click(menu.getByText('Spin up pod'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start pod' }))
     await waitFor(() => expect(screen.getByText('Pod up: wt-a')).toBeInTheDocument())
     expect(posted).toEqual(['/api/apps/dev-fleet/pod-up'])
   })
@@ -604,8 +605,7 @@ describe('DevFleetPage pod actions', () => {
     })
     renderPage()
     await waitForRow('wt-a')
-    const menu = await openRowMenu()
-    fireEvent.click(menu.getByText('Spin up pod'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start pod' }))
     await waitFor(() => expect(screen.getByText('port 7791 in use')).toBeInTheDocument())
   })
 
@@ -697,7 +697,7 @@ describe('DevFleetPage sync run lifecycle', () => {
     await waitFor(() => expect(screen.getByText('Pull+Build')).toBeInTheDocument(), { timeout: 4000 })
     await startSync()
     await waitFor(
-      () => expect(screen.getByText('restart gateway to apply the new build')).toBeInTheDocument(),
+      () => expect(screen.getByText('restart to apply')).toBeInTheDocument(),
       { timeout: 8000 },
     )
     // The step markers are protocol, not output — the panel must not show them.
@@ -808,11 +808,11 @@ describe('DevFleetPage sync run lifecycle', () => {
     renderPage()
     await waitFor(() => expect(screen.getByText('Pull+Build')).toBeInTheDocument(), { timeout: 4000 })
     await startSync()
+    // One sentence, said twice: the toast and the bar's last line.
     await waitFor(
-      () => expect(screen.getByText('Sync run lost (gateway restarted mid-sync). Re-run Pull+Build.')).toBeInTheDocument(),
+      () => expect(screen.getAllByText(/Gateway restarted mid-sync\. Run Pull\+Build again\./)).toHaveLength(2),
       { timeout: 8000 },
     )
-    expect(screen.getByText(/run lost; check git state/)).toBeInTheDocument()
   }, 20000)
 
   it('reports a transport failure on the sync POST without leaving the button stuck', async () => {
@@ -929,14 +929,18 @@ describe('DevFleetPage provision failures', () => {
     const notice = await waitFor(() => screen.getByTestId('provision-error-wt-new'), { timeout: 8000 })
     expect(notice.textContent).toContain('Provision failed (exit 1)')
     expect(notice.textContent).toContain('Permission denied')
-    expect(notice.textContent).toContain('Consider using the `--user` option')
+    // One sentence in the notice; the rest of the tail in its closed Details.
+    expect(notice.textContent).not.toContain('Consider using the `--user` option')
+    const details = screen.getByTestId('provision-error-details-wt-new')
+    expect(details).not.toHaveAttribute('open')
+    expect(details.textContent).toContain('Consider using the `--user` option')
     // Neither the stdout progress line nor the CLI's closing line names the failure.
     expect(notice.textContent).not.toContain('Collecting kiro-crew')
     expect(notice.textContent).not.toContain('see output above')
     expect(notice.textContent).not.toContain('::steperr::')
 
     // The log is the transcript once: markers filtered, tail not duplicated.
-    const pre = await waitFor(() => document.querySelector('pre') as HTMLPreElement)
+    const pre = await waitFor(() => document.querySelector('pre:not(.dfl-details-pre)') as HTMLPreElement)
     expect(pre.textContent).not.toContain('::steperr::')
     expect(pre.textContent).toContain('Collecting kiro-crew')
     expect(pre.textContent?.match(/Consider using the/g)).toHaveLength(1)
@@ -1058,7 +1062,7 @@ describe('DevFleetPage prune failures', () => {
       () => expect(screen.getByTestId('prune-item-wt-a')).toHaveAttribute('data-status', 'failed'),
       { timeout: 8000 },
     )
-    expect(screen.getByText('not processed (unknown or no longer a worktree)')).toBeInTheDocument()
+    expect(screen.getByText('Not processed')).toBeInTheDocument()
     expect(screen.getByText('Prune complete')).toBeInTheDocument()
   }, 15000)
 
@@ -1121,14 +1125,14 @@ describe('DevFleetPage make live', () => {
     )
     renderPage()
     const banner = await screen.findByTestId('make-live-undo-banner')
-    expect(banner).toHaveTextContent('The dashboard is now using “wt-live”.')
+    expect(banner).toHaveTextContent('Now live: “wt-live”')
     const undo = within(banner).getByRole('button', { name: 'Switch back to main' })
     // At rest it must not be the stock transparent Btn, which disappears on the ok tint.
     expect(undo).toHaveClass('bg-bg-elevated', 'border-border-strong')
     expect(undo).not.toHaveClass('bg-transparent')
     fireEvent.click(undo)
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/The dashboard will keep using its current version/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Uses “main” after you run `kirocrew restart`/)).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Switch back to main' }))
 
     await waitFor(() => expect(bodies).toHaveLength(1))
@@ -1292,7 +1296,7 @@ describe('DevFleetPage make live', () => {
     await waitForRow('wt-staged')
     fireEvent.click(screen.getByLabelText('Restart gateway'))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/comes back up on .wt-staged./)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Restarts on .wt-staged., not the current checkout/)).toBeInTheDocument()
     expect(within(dialog).queryByText(/Applies the last Pull\+Build/)).toBeNull()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   })
@@ -1378,7 +1382,7 @@ describe('DevFleetPage make live', () => {
     await waitForRow('wt-a')
     const menu = await openRowMenu()
     fireEvent.click(menu.getByText('Make live'))
-    await waitFor(() => expect(screen.getByText('Cannot resolve worktree path for wt-a')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('No path for wt-a')).toBeInTheDocument())
     // No confirm was even offered, and nothing was staged.
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(posts).toBe(0)
@@ -1483,7 +1487,7 @@ describe('DevFleetPage gateway restart handshake', () => {
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))
     const banner = await waitFor(() => screen.getByTestId('gateway-restart-error'))
-    expect(banner).toHaveTextContent('Restart waits for a worktree removal. Try again once it finishes.')
+    expect(banner).toHaveTextContent('A removal is running. Try again after.')
     expect(banner).not.toHaveTextContent('Cannot restart')
     expect(posts).toBe(1)
   }, 15000)
@@ -1637,12 +1641,12 @@ describe('DevFleetPage prune discard-untracked', () => {
 
   it('renders the discard-untracked hint when a scratch-only kept row is present', async () => {
     await openPrune({ ok: true, candidates: [], kept: [scratchOnlyKept], scanned: 1 })
-    expect(screen.getByText(/held up only by untracked scratch/i)).toBeInTheDocument()
+    expect(screen.getByText(/Checking a scratch-only row deletes its files/i)).toBeInTheDocument()
   })
 
   it('does not render the discard-untracked hint when every kept row has tracked dirt', async () => {
     await openPrune({ ok: true, candidates: [], kept: [trackedKept], scanned: 1 })
-    expect(screen.queryByText(/held up only by untracked scratch/i)).toBeNull()
+    expect(screen.queryByText(/Checking a scratch-only row deletes its files/i)).toBeNull()
   })
 
   it('disables the override for an untracked-only kept row whose path list is truncated', async () => {
@@ -1652,7 +1656,7 @@ describe('DevFleetPage prune discard-untracked', () => {
     await openPrune({ ok: true, candidates: [], kept: [truncatedScratchKept], scanned: 1 })
     expect(screen.getByLabelText('Force remove wt-trunc')).toBeDisabled()
     // A truncated list is not a scratch-only row, so its hint is absent too.
-    expect(screen.queryByText(/held up only by untracked scratch/i)).toBeNull()
+    expect(screen.queryByText(/Checking a scratch-only row deletes its files/i)).toBeNull()
   })
 
   it('posts a discard_untracked_paths map keyed by name to the exact path array for a ticked scratch-only row', async () => {

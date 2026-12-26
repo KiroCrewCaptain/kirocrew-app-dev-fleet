@@ -1,14 +1,14 @@
 /**
- * DevFleetPage: the "Create worktree from latest stable" item in the toolbar's More
- * actions menu.
+ * DevFleetPage: the "Latest stable worktree" item in the toolbar's More
+ * actions menu, which opens "New pod from a source" on `stable`, stopped after the
+ * worktree.
  *
  * Prune merged and the More actions trigger are the toolbar's two controls
- * (max-two-buttons-per-row counts the trigger); Refresh and "Create worktree from
- * latest stable" are items in that labelled menu. The item's accessible name is its
+ * (max-two-buttons-per-row counts the trigger); Refresh and "Latest stable
+ * worktree" are items in that labelled menu. The item's accessible name is its
  * visible label, which names the whole action, so it carries no `title` hint. The
- * route's worded result reaches the page, and the trigger shows the action is still
- * running after the menu closes. The menu is the page's own (`MenuBtn`): its trigger
- * opens on click and its items are the host's `Clickable` buttons.
+ * route's worded refusal reaches the dialog. The menu is the page's own (`MenuBtn`):
+ * its trigger opens on click and its items are the host's `Clickable` buttons.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { screen, waitFor, fireEvent, within } from '@testing-library/react'
@@ -24,10 +24,8 @@ const FLEET = {
 function mockFleet(create: () => Promise<Response>) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
     const u = typeof url === 'string' ? url : (url as Request).url
-    if (u.includes('/create-release-worktree')) {
-      expect(init?.method).toBe('POST')
-      return create()
-    }
+    if (u.includes('/source-pod') && init?.method === 'POST') return create()
+    if (u.includes('/source-list')) return Promise.resolve(new Response(JSON.stringify({ ok: true, main: { name: 'main', commit: 'a'.repeat(12) }, stable_newest: '0.16.1', stable: [], insider: [], lts: [], branches: [], prs: [], channels: [], channel_problems: [], existing: {}, nightly: { available: false, note: 'n' } }), { status: 200 }))
     if (u.includes('/fleet')) return Promise.resolve(new Response(JSON.stringify(FLEET), { status: 200 }))
     if (u.includes('/disk')) return Promise.resolve(new Response(JSON.stringify({ total_mb: 1024 }), { status: 200 }))
     return Promise.resolve(new Response('{}', { status: 200 }))
@@ -50,8 +48,8 @@ beforeEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('DevFleetPage Create worktree from latest stable', () => {
-  it('keeps Prune merged as the one button and puts Refresh and Create worktree from latest stable in the menu', async () => {
+describe('DevFleetPage Latest stable worktree', () => {
+  it('keeps Prune merged as the one button and puts Refresh and Latest stable worktree in the menu', async () => {
     mockFleet(() => new Promise<Response>(() => {}))
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
     const trigger = await screen.findByTestId('fleet-toolbar-more')
@@ -59,51 +57,41 @@ describe('DevFleetPage Create worktree from latest stable', () => {
     expect(screen.getByRole('button', { name: 'Prune merged' })).toBeInTheDocument()
     // Neither is a toolbar button, and neither is on screen until the menu opens.
     expect(screen.queryByRole('button', { name: /^Refresh/ })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Create worktree from latest stable' })).toBeNull()
-    expect(screen.queryByText('Create worktree from latest stable')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Latest stable worktree' })).toBeNull()
+    expect(screen.queryByText('Latest stable worktree')).toBeNull()
 
     clickOpen(trigger)
     const menu = await screen.findByRole('menu')
-    const item = within(menu).getByRole('button', { name: 'Create worktree from latest stable' })
+    const item = within(menu).getByRole('button', { name: 'Latest stable worktree' })
     expect(item).not.toHaveAttribute('title')
     expect(within(menu).getByRole('button', { name: 'Refresh' })).toHaveAttribute('title', 'Refresh fleet')
   })
 
-  it('creates the worktree and names it and its version', async () => {
+  it('opens New pod from a source on stable, stopped after the worktree', async () => {
     const fetchSpy = mockFleet(() => Promise.resolve(new Response(JSON.stringify({
-      ok: true, path: '/wt/release-channel-stable', name: 'release-channel-stable',
-      version: '0.10.0', ref: 'refs/tags/v0.10.0', oid: 'a'.repeat(40),
+      ok: true, job: { id: 'j1', source: 'stable', host: 'local', stop_after: 'worktree', status: 'running', steps: [{ key: 'resolve', state: 'active' }] },
     }), { status: 200 })))
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
     await openMore()
-    fireEvent.click(within(await screen.findByRole('menu')).getByRole('button', { name: 'Create worktree from latest stable' }))
-    expect(await screen.findByText('Created release-channel-stable at 0.10.0')).toBeInTheDocument()
-    expect(fetchSpy.mock.calls.some(([u]) => String(typeof u === 'string' ? u : (u as Request).url).includes('/create-release-worktree'))).toBe(true)
+    fireEvent.click(within(await screen.findByRole('menu')).getByRole('button', { name: 'Latest stable worktree' }))
+    const dialog = await screen.findByRole('dialog', { name: 'New pod from a source' })
+    expect(within(dialog).getByRole('radio', { name: 'Worktree only' })).toBeChecked()
+    fireEvent.click(within(dialog).getByTestId('source-start'))
+    await waitFor(() => {
+      const post = fetchSpy.mock.calls.find(([u, i]) => String(u).includes('/source-pod') && i?.method === 'POST')
+      expect(post && JSON.parse(String(post[1]?.body))).toEqual({ source: 'stable', stop_after: 'worktree' })
+    })
   })
 
   it('shows the route’s worded refusal', async () => {
     mockFleet(() => Promise.resolve(new Response(JSON.stringify({
-      ok: false, code: 'unpublished', error: 'No stable release found on the remote yet. Nothing was created.',
+      ok: false, code: 'not_advertised', error: 'No stable release is published on origin yet.',
     }), { status: 409 })))
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
     await openMore()
-    fireEvent.click(within(await screen.findByRole('menu')).getByRole('button', { name: 'Create worktree from latest stable' }))
-    expect(await screen.findByText(/No stable release found on the remote yet\. Nothing was created\./)).toBeInTheDocument()
-  })
-
-  it('marks the trigger busy and disables the reopened item while the action runs', async () => {
-    mockFleet(() => new Promise<Response>(() => {}))
-    renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
-    const trigger = await openMore()
-    expect(trigger).toHaveAttribute('aria-busy', 'false')
-    fireEvent.click(within(await screen.findByRole('menu')).getByRole('button', { name: 'Create worktree from latest stable' }))
-    await waitFor(() => expect(trigger).toHaveAttribute('aria-busy', 'true'))
-    // The menu closed on select; reopened, the item names the running action.
-    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
-    clickOpen(trigger)
-    const menu = await screen.findByRole('menu')
-    const busyItem = within(menu).getByRole('button', { name: 'Creating stable worktree…' })
-    expect(busyItem).toHaveAttribute('aria-disabled', 'true')
-    expect(within(menu).queryByRole('button', { name: 'Create worktree from latest stable' })).toBeNull()
+    fireEvent.click(within(await screen.findByRole('menu')).getByRole('button', { name: 'Latest stable worktree' }))
+    const dialog = await screen.findByRole('dialog', { name: 'New pod from a source' })
+    fireEvent.click(within(dialog).getByTestId('source-start'))
+    expect(await within(dialog).findByText(/No stable release is published on origin yet\./)).toBeInTheDocument()
   })
 })

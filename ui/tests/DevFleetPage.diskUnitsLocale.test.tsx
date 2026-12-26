@@ -1,7 +1,7 @@
 /**
  * DevFleetPage — disk sizes follow the active language (#28983).
  *
- * The stat card built the worktree disk size as `toFixed(0) + ' GB'`, and a
+ * The summary's worktree disk size was once built as `toFixed(0) + ' GB'`, and a
  * row's detail printed the raw `disk_mb` number beside a catalog `MB`. Every
  * language then showed ungrouped Latin digits and an English unit. Both now go
  * through `fmtUnit`, which groups the digits and words the unit the way the

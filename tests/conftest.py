@@ -277,6 +277,163 @@ def nonbundled_python_without_user_site(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: False)
 
 
+#: Module globals the backend rebinds that are lifecycle objects, not state: the pool is
+#: rebuilt on its first use after a stop, so restoring a stopped one would hand it out.
+_NOT_RESTORED = frozenset({("thread_pool", "_pool")})
+
+
+def _rebound_globals() -> list[tuple[str, str]]:
+    """Every ``(module, name)`` the backend rebinds through a ``global`` statement.
+
+    Derived from the source, so a module global added later is covered with no list
+    to keep: the defining property is "this module rebinds it", not a name pattern.
+    """
+    import ast
+
+    found: list[tuple[str, str]] = []
+    for path in sorted((ROOT / "backend").glob("*.py")):
+        names: set[str] = set()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Global):
+                names.update(node.names)
+        found += [(path.stem, n) for n in sorted(names) if (path.stem, n) not in _NOT_RESTORED]
+    return found
+
+
+_REBOUND = _rebound_globals()
+
+#: The methods that change a dict, list or set in place.
+_MUTATORS = frozenset({"pop", "popitem", "clear", "update", "setdefault", "append", "extend", "insert", "remove", "add", "discard"})
+
+
+def _mutated_containers() -> list[tuple[str, str]]:
+    """Every ``(module, name)`` of a module-level dict, list or set the backend changes in place.
+
+    Derived from the source like :func:`_rebound_globals`: a name the module assigns a
+    container at its top level and then changes inside a function (``name[k] = v``,
+    ``del name[k]``, ``name.pop(...)`` and the other in-place methods). Such state needs
+    no ``global`` statement, so the rebind rule alone does not see it.
+    """
+    import ast
+
+    found: list[tuple[str, str]] = []
+    for path in sorted((ROOT / "backend").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        top: set[str] = set()
+        for node in tree.body:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) and node.value else []
+            value = getattr(node, "value", None)
+            container = isinstance(value, (ast.Dict, ast.List, ast.Set, ast.DictComp, ast.ListComp, ast.SetComp)) or (
+                isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in ("dict", "list", "set", "defaultdict", "OrderedDict")
+            )
+            if container:
+                top.update(t.id for t in targets if isinstance(t, ast.Name))
+        changed: set[str] = set()
+        for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            for node in ast.walk(fn):
+                if isinstance(node, (ast.Assign, ast.AugAssign, ast.Delete)):
+                    for t in node.targets if isinstance(node, (ast.Assign, ast.Delete)) else [node.target]:
+                        if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
+                            changed.add(t.value.id)
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _MUTATORS and isinstance(node.func.value, ast.Name):
+                    changed.add(node.func.value.id)
+        found += [(path.stem, n) for n in sorted(top & changed) if (path.stem, n) not in _NOT_RESTORED]
+    return found
+
+
+_MUTATED = _mutated_containers()
+
+
+@pytest.fixture(autouse=True)
+def _symbolic_checkouts_stand(request: pytest.FixtureRequest, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a test name a checkout path that is not on disk (``/opt/kc``, ``/fake/main``).
+
+    ``repository._repo()`` refuses a resolved checkout that is no longer a folder. Most
+    tests stand in a symbolic path and fake git around it; for them the folder check
+    answers yes. A test of the check itself is marked ``checkout_gate``.
+    """
+    if request.node.get_closest_marker("checkout_gate") is None:
+        from backend import repository
+
+        _floor_monkeypatch.setattr(repository, "_still_there", lambda _path: True)
+
+
+@pytest.fixture(autouse=True)
+def _backend_containers_put_back() -> Iterator[None]:
+    """Every module-level container the backend changes in place is put back after each test.
+
+    In place (cleared and refilled), so a module that imported the same object by name
+    keeps the one it holds. Shallow: the container's own keys and items are put back.
+    """
+    import importlib
+
+    kept = []
+    for module, name in _MUTATED:
+        value = getattr(importlib.import_module(f"backend.{module}"), name, None)
+        if isinstance(value, (dict, list, set)):
+            kept.append((value, value.copy()))
+    yield
+    for value, before in kept:
+        value.clear()
+        if isinstance(value, dict):
+            value.update(before)
+        elif isinstance(value, list):
+            value.extend(before)
+        else:
+            value.update(before)
+
+
+@pytest.fixture(autouse=True)
+def _backend_globals_put_back(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every module global the backend rebinds is put back after each test.
+
+    The discovered checkout, the latched remote, the fleet's epochs, a sync's run id: a
+    test that runs discovery or a startup hook used to leave them set for the next test
+    on its worker, which then failed with "no Kiro Crew checkout found" or a stale cache,
+    depending on which tests xdist happened to put before it. Each value is replaced by
+    a shallow copy for the test, so a container it mutates in place is put back too.
+    """
+    import copy
+    import importlib
+
+    for module, name in _REBOUND:
+        mod = importlib.import_module(f"backend.{module}")
+        if hasattr(mod, name):
+            value = getattr(mod, name)
+            _floor_monkeypatch.setattr(mod, name, copy.copy(value) if isinstance(value, (dict, list, set)) else value)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _security_event_log_in_its_own_folder(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Give the process's Security Event Log one folder for the whole run, owned by no test.
+
+    Kiro Crew's ``kiro_crew.sel`` log is a process singleton whose daemon thread writes
+    queued audit rows later, into the folder it resolved when it was built: the data home
+    of whichever test audited first. That test's ``tmp_path`` is deleted when it passes
+    (``tmp_path_retention_policy = failed``) and its name is reused by the next test of the
+    same name prefix, so a late row from the writer recreated ``<tmp_path>/_crew_home``
+    inside the NEXT test's folder, which then failed with ``FileExistsError`` (seen under
+    load). Kiro Crew's own floor binds the log the same way
+    (``test/conftest_floor_home.py``, ``_isolate_sel_default_dir``).
+    """
+    try:
+        from kiro_crew import sel as _sel
+    except ImportError:  # pragma: no cover - a Kiro Crew without it
+        yield
+        return
+    original_default = _sel._default_dir
+    original_instance = _sel.SecurityEventLog._instance
+    folder = tmp_path_factory.mktemp("sel")
+    _sel._default_dir = lambda: folder
+    _sel.SecurityEventLog._instance = None
+    try:
+        yield
+    finally:
+        _sel.flush_audit_queue()
+        _sel._default_dir = original_default
+        _sel.SecurityEventLog._instance = original_instance
+
+
 # Per-test resets of process-global Kiro Crew state the moved tests drive. Each is
 # Kiro Crew's own floor fixture (``test/conftest_resets.py``), restated here.
 
@@ -322,6 +479,79 @@ def _forget_host_exec_grant_cards() -> Iterator[None]:
     card = sys.modules.get("kiro_crew.apps.host_exec_grant_card")
     if card is not None:
         card.reset()
+
+
+@pytest.fixture(autouse=True)
+def _checkout_locks_only_in_test_repositories(
+    _floor_monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Take checkout locks and fetch stamps only in repositories a test made.
+
+    Many tests sync or start pods against the real checkout a test run resolves; the
+    cross-process lock would then be written into that repository's git directory,
+    and parallel workers would hold each other out. Outside the session's temporary
+    folder ``common_dir`` reads as None, so the action runs on its in-process
+    exclusion alone, as on a checkout with no git directory.
+    """
+    from backend import checkout_lock
+
+    base = os.path.realpath(tmp_path_factory.getbasetemp())
+    real = checkout_lock.common_dir
+
+    def _only_test_repos(repo: str):
+        found = real(repo)
+        return found if found is not None and os.path.realpath(found).startswith(base + os.sep) else None
+
+    _floor_monkeypatch.setattr(checkout_lock, "common_dir", _only_test_repos)
+
+
+@pytest.fixture(autouse=True)
+def _give_back_the_sync_lock() -> Iterator[None]:
+    """Release a checkout sync lock a test's stubbed run never ended.
+
+    A real run gives it back when it ends; a test that stubs ``_start_run`` never
+    ends one, and the next test's sync would find this process's own hold.
+    """
+    yield
+    from backend import worktree_ops_sync
+
+    worktree_ops_sync._release_sync_lock()
+
+
+@pytest.fixture(autouse=True)
+def _forget_remote_pod_reads(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every test no remembered remote pod phase and no cached phase bound.
+
+    ``remote_pods`` keeps when this process first saw each remote pod's phase and the
+    bound it read from ``limits()``; left set, a later test reads a bound it never
+    asked for, and its calls to the fake seam differ with the order the tests ran in.
+    """
+    from backend import remote_pods
+
+    _floor_monkeypatch.setattr(remote_pods, "_PHASE_SEEN", {})
+    _floor_monkeypatch.setattr(remote_pods, "_BOUND_CACHE", [])
+
+
+@pytest.fixture(autouse=True)
+def _standalone_role(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test starts as neither process: a startup hook a test runs names one
+    (``repository.set_role``), and the next test must not inherit it."""
+    from backend import repository
+
+    _floor_monkeypatch.setattr(repository, "ROLE", "standalone")
+    _floor_monkeypatch.setattr(repository, "MAIN_REPO_SOURCE", repository.MAIN_REPO_SOURCE)
+
+
+@pytest.fixture(autouse=True)
+def _forget_host_removal_reads(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every test no remembered removal failure: its reason and when it was first seen."""
+    from collections import OrderedDict
+
+    from backend import hosts_seam
+
+    _floor_monkeypatch.setattr(hosts_seam, "_REMOVAL_ERRORS", OrderedDict())
+    _floor_monkeypatch.setattr(hosts_seam, "_FAILURES_SEEN", OrderedDict())
+    _floor_monkeypatch.setattr(hosts_seam, "_LAST_READ", {})
 
 
 @pytest.fixture(autouse=True)

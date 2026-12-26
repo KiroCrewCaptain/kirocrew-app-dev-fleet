@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac as _hmac_mod
 import json
@@ -11,11 +12,12 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import fleet_state, live, pod_cli, repository, runtime, worktree_ops
+from . import checkout_resolution, fleet_state, live, pod_cli, repository, runtime, worktree_ops
+from .app_name import APP_NAME
+from .thread_pool import blocking_executor
 
 # --- standalone backend config ---
 PORT = int(os.environ.get("PORT", 9100))
-APP_NAME = os.environ.get("KIROCREW_APP_NAME", "dev-fleet")
 _PROXY_HMAC_MAX_AGE_S = 60
 _APP_SECRET: str | None = None
 
@@ -65,6 +67,9 @@ async def api_dev_fleet_fleet(request: web.Request) -> web.Response:
     # The one route whose answer a late resolution changes, and the one the page
     # polls while it is showing the setup card. Costs nothing once resolved.
     await worktree_ops._ensure_repo_resolved()
+    # The checkout the gateway now names (the owner chose another): followed here, the
+    # route the page polls, so the page sees it with no restart.
+    await checkout_resolution.follow_published()
     try:
         data = (
             (await fleet_state._fleet_refresh(after_action=True))
@@ -128,7 +133,8 @@ async def api_dev_fleet_run(request: web.Request) -> web.Response:
             else None
         )
     if snap:
-        return web.json_response(snap)
+        code = worktree_ops.provision_code(run)
+        return web.json_response({**snap, "code": code} if code else snap)
     return web.json_response({"error": "unknown run id"}, status=404)
 
 
@@ -142,6 +148,14 @@ async def api_dev_fleet_prune_status(request: web.Request) -> web.Response:
 
 async def api_dev_fleet_disk(request: web.Request) -> web.Response:
     return web.json_response(await fleet_state._disk())
+
+
+#: The page's actions that write into the main checkout's git directory or its worktrees:
+#: refused while the checkout is one nobody chose (``repository.owner_chose``). The pod
+#: verbs keep their own rule (``pod_trust.start_refusal``); dismiss writes nothing there.
+_WRITES_INTO_CHECKOUT = frozenset(
+    {"dev_fleet_sync", "dev_fleet_worktree_remove", "dev_fleet_prune_run", "dev_fleet_rebase"}
+)
 
 
 def _audited(tool_name: str):
@@ -171,8 +185,23 @@ def _audited(tool_name: str):
                         target = ""
             except Exception:
                 target = ""
+            # One checkout for the whole app: this process's, the gateway's published
+            # one and the page's must be the same (``checkout_resolution``). A moved
+            # published one is followed first, unless a run here still holds the old.
+            await checkout_resolution.follow_published()
+            refused = await asyncio.get_running_loop().run_in_executor(
+                blocking_executor(),
+                checkout_resolution.mismatch,
+                checkout_resolution.claimed(request.headers),
+            )
+            if refused is None and tool_name in _WRITES_INTO_CHECKOUT and not repository.owner_chose():
+                refused = repository.not_chosen()
             try:
-                resp = await handler(request)
+                resp = (
+                    web.json_response(refused, status=409)
+                    if refused is not None
+                    else await handler(request)
+                )
             except Exception as exc:
                 runtime._audit().record(
                     tool_name,
@@ -217,8 +246,11 @@ def _audited(tool_name: str):
 
 @_audited("dev_fleet_sync")
 async def api_dev_fleet_sync(request: web.Request) -> web.Response:
+    """POST /api/sync -- Pull+Build. A run that does not start is 409 with its ``code``:
+    ``sync_already_running`` (this process's run, with its ``run_id``),
+    ``busy_elsewhere`` (another process's), ``own_source_checkout``, ``checkout_mismatch``."""
     result = await worktree_ops._sync()
-    code = 409 if not result.get("ok") and "already running" in result.get("error", "") else 200
+    code = 409 if not result.get("ok") and result.get("code") else 200
     return web.json_response(result, status=code)
 
 
@@ -511,13 +543,13 @@ async def hmac_proxy_middleware(request: web.Request, handler) -> web.Response:
         # HMAC denial is a permission decision like any handler outcome.
         try:
             runtime._audit().record(
-                "dev-fleet:proxy-hmac",
+                f"{APP_NAME}:proxy-hmac",
                 "denied",
                 resources=f"{request.method} {request.path}",
                 error=reason,
             )
         except Exception:  # noqa: BLE001 — auditing must never mask the 401
-            runtime.logger.warning("dev-fleet: SEL emit failed for HMAC denial")
+            runtime.logger.warning("%s: SEL emit failed for HMAC denial", APP_NAME)
         return web.json_response({"error": reason}, status=401)
 
     secret = _load_app_secret()

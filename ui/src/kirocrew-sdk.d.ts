@@ -33,6 +33,8 @@ declare module '@kirocrew/app-sdk' {
   export type NumberOptions = Omit<Intl.NumberFormatOptions, 'localeMatcher'>
 
   export function useAppApi(): AppApi
+  /** The host's record of this app; only `name` is read. */
+  export function useAppInfo(): { name: string }
   export function useNavigate(): (path: string) => void
   export function useNotify(): (message: string, opts?: { type?: 'info' | 'success' | 'error' }) => void
   export function useChatLauncher(): { openChat: (opts?: ChatLaunchOptions) => void }

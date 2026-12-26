@@ -122,6 +122,8 @@ async def dev_fleet_startup(app: web.Application) -> None:
     # This process's own pool for the blocking calls below and every handler's
     # (``thread_pool``), built before any of them; ``dev_fleet_cleanup`` shuts it down.
     thread_pool.start_blocking_executor()
+    # The spawned backend takes the gateway's checkout (``checkout_resolution``).
+    repository.set_role("backend")
     # Full discovery here rather than at import: it reads config.json and stats
     # candidate directories, both of which would block the event loop on the
     # route-registration path. Shared with the gateway's in-gateway cutover route,

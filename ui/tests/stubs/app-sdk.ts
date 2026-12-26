@@ -111,6 +111,10 @@ export function useAppApi(): AppApi {
   return stubApi
 }
 
+export function useAppInfo(): { name: string } {
+  return { name: 'dev-fleet' }
+}
+
 export function useNavigate(): (path: string) => void {
   return stubNavigate
 }

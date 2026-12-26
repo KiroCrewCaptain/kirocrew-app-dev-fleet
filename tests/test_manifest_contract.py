@@ -53,10 +53,15 @@ def _version(v: str) -> tuple[int, ...]:
     return tuple(int(p) for p in v.split("."))
 
 
-#: The grants this repository declares ahead of the built-in. ``pods`` is a staged
-#: grant: shown at install, and held on an update that adds it until the owner
-#: approves it once on the Apps page.
-_GRANTS_AHEAD = {"pods": True}
+#: The grants this repository declares ahead of the built-in. ``pods`` and ``hosts`` are
+#: staged grants: shown at install, and held on an update that adds them until the owner
+#: approves them once on the Apps page. ``hostData`` lets the owner's own Add host request
+#: read and register AWS profiles (names and regions only).
+_GRANTS_AHEAD = {
+    "pods": True,
+    "hosts": True,
+    "hostData": ["awsProfiles.read", "awsProfiles.edit"],
+}
 
 #: The built-in's permission keys this repository no longer declares. Kiro Crew has
 #: no ``terminal`` permission, so the key granted nothing, and a host that names
@@ -83,6 +88,35 @@ _API_AHEAD = {
     "/api/apps/dev-fleet/pod-restart",
     "/api/apps/dev-fleet/pod-down",
     "=/api/apps/dev-fleet/pod-relay",
+    # The hosts rail and Add host, served in the gateway through ``ctx.hosts``.
+    "=/api/apps/dev-fleet/hosts",
+    "=/api/apps/dev-fleet/hosts/remove",
+    "=/api/apps/dev-fleet/aws-profiles",
+    "=/api/apps/dev-fleet/host-pod",
+    # The owner's choice of checkout and of fetching missing bases (owner only; the
+    # sealed record the gateway alone writes).
+    "=/api/apps/dev-fleet/checkout",
+    "=/api/apps/dev-fleet/fetch-bases",
+    # Kiro Crew's pod sign-in routes: the page sends the key there on the owner's own
+    # session, and the pod_sign_in tool reads and sets the mode with the app token.
+    "=/api/pods/sign-in",
+    "=/api/pods/sign-in/remove",
+    # New pod from a source: the picker's list, the chain and its job, moved sources.
+    "=/api/apps/dev-fleet/source-list",
+    "=/api/apps/dev-fleet/source-pod",
+    "=/api/apps/dev-fleet/source-moved",
+    # Kiro Crew's own launch sign-in routes: the page shows a waiting host's code (and
+    # asks for a new one) on the owner's own session; no tool calls them.
+    "/api/cloud/launch/*/signin",
+    # Kiro Crew's own forget of a host whose removal keeps failing: the page, on the
+    # owner's own session; an app token is refused there (``cloud_owner_only``).
+    "/api/cloud/launch/*/forget",
+    # Kiro Crew's owner routes for an existing machine attached over SSH: attach (exact),
+    # and one host's check and detach (``hosts_attach``). The page, on the owner's own
+    # session; an app token, a backend and an agent are refused there.
+    "=/api/hosts/attached",
+    "/api/hosts/attached/*/check",
+    "/api/hosts/attached/*/detach",
 }
 
 
@@ -101,8 +135,11 @@ def test_identity_and_grants_match_the_builtin():
     assert m["platform"] == b["platform"]
     assert m["defaultEnabled"] == b["defaultEnabled"] is False
     assert m["skills"] == b["skills"]
-    for key in ("displayName", "description", "author", "tags", "highlights", "useCases", "configuration"):
+    for key in ("displayName", "author", "tags", "useCases", "configuration"):
         assert m[key] == b[key], key
+    # The store copy is shorter than the built-in's: the README keeps the depth.
+    assert len(m["description"]) <= 200
+    assert 1 <= len(m["highlights"]) <= 5 and all(len(h.split()) <= 8 for h in m["highlights"])
 
 
 def test_every_permission_key_is_one_kiro_crew_reads():
@@ -255,8 +292,14 @@ def test_the_bundle_imports_only_what_the_host_provides():
 
 
 def test_the_bundle_keeps_the_builtins_session_storage_key():
-    """A dismissed Switch-back banner stays dismissed across the move."""
-    assert '"kc-dev-fleet-undo-dismissed"' in _bundle_text()
+    """A dismissed Switch-back banner stays dismissed across the move.
+
+    The key is ``kc-<app name>-undo-dismissed`` (``ui/src/appName.ts``), which for the
+    manifest's name is the built-in's ``kc-dev-fleet-undo-dismissed``.
+    """
+    text = _bundle_text()
+    assert f'DEFAULT_APP_NAME = "{_manifest()["name"]}"' in text
+    assert "`kc-${current}-${suffix}`" in text and '"undo-dismissed"' in text
 
 
 def test_no_build_machine_path_is_baked_in():
@@ -266,10 +309,23 @@ def test_no_build_machine_path_is_baked_in():
 
 
 def _matches(entry: str, path: str) -> bool:
-    """Kiro Crew's ``permissions.api`` matcher (``token_auth_app_scope._api_pattern_matches``)."""
+    """Kiro Crew's ``permissions.api`` matcher (``token_auth_app_scope._api_pattern_matches``).
+
+    A ``*`` part before the last stands for exactly one non-empty path segment.
+    ``test_the_real_matcher_admits_forget_alone`` holds the real one to the same answers.
+    """
     entry = entry.strip()
     if entry.startswith("="):
         return bool(entry[1:]) and path == entry[1:]
+    parts = entry.split("/")
+    if "*" in parts[:-1]:
+        segments = path.split("/")
+        for i, part in enumerate(parts[:-1]):
+            if part == "*":
+                if i >= len(segments) or not segments[i]:
+                    return False
+                parts[i] = segments[i]
+        entry = "/".join(parts)
     if entry.endswith("/*"):
         return path == entry[:-2] or path.startswith(entry[:-1])
     if entry.endswith("*"):
@@ -307,12 +363,138 @@ def test_the_grant_covers_the_gateway_routes_and_the_app_list_alone():
         assert any(_matches(d, path) for d in declared), path
     for route in CORE_ROUTES:
         assert f"={route}" in declared, route
+    # A launched host's sign-in and forget, by one segment for its job id, and nothing
+    # else of Kiro Crew's launch routes.
+    for path in ("/api/cloud/launch/a1b2c3d4e5f6/signin", "/api/cloud/launch/a1b2c3d4e5f6/forget"):
+        assert any(_matches(d, path) for d in declared), path
+    for path in _LAUNCH_ROUTES_REFUSED:
+        assert not any(_matches(d, path) for d in declared), path
     for path in ("/api/apps/install", "/api/apps/registry/install", "/api/apps/other/enable",
                  "/api/apps/", "/api/appsx", "/api/sessions", "/api/gateway",
                  "/api/gateway/live-target/other", "/api/restart/when-idle",
                  "/api/apps/dev-fleet/make-live", "/api/apps/dev-fleet/restart-gateway"):
         assert not any(_matches(d, path) for d in declared), path
     text = _bundle_text()
-    assert '"/api/apps/dev-fleet"' in text
+    # The page's gateway routes are under its own name (``ui/src/appName.ts``).
+    assert "`/api/apps/${current}`" in text and f'DEFAULT_APP_NAME = "{_manifest()["name"]}"' in text
     assert '"/api/gateway/live-target/cutover"' in text and '"/api/restart"' in text
     assert '"/make-live"' not in text and '"/restart-gateway"' not in text
+
+
+#: Kiro Crew's launch routes no entry may admit: ``POST /api/cloud/launch`` (a launch as
+#: the owner, outside the app's limit), ``GET`` the list, ``DELETE /{id}``, ``/cancel``, and
+#: forget with no job id or a job id split by an extra segment.
+_LAUNCH_ROUTES_REFUSED = (
+    "/api/cloud/launch",
+    "/api/cloud/launch/a1b2c3d4e5f6",
+    "/api/cloud/launch/a1b2c3d4e5f6/cancel",
+    "/api/cloud/launch/a1b2c3d4e5f6/task",
+    "/api/cloud/launch//forget",
+    "/api/cloud/launch/a/b/forget",
+)
+
+
+def _real_matcher():
+    """Kiro Crew's own matcher, or a skip where this checkout's Kiro Crew cannot give it."""
+    try:
+        from kiro_crew.dashboard.token_auth_app_scope import _api_pattern_matches
+    except Exception as exc:  # noqa: BLE001 - any import failure is a skip, not a fail
+        pytest.skip(f"Kiro Crew's scope matcher cannot be imported here ({type(exc).__name__})")
+    if not _api_pattern_matches("/a/*/b", "/a/x/b"):
+        pytest.skip("this Kiro Crew reads an inner '*' literally")
+    return _api_pattern_matches
+
+
+def test_the_real_matcher_admits_forget_alone() -> None:
+    """The manifest's entries through Kiro Crew's own matcher: forget is admitted, and no
+    entry admits ``POST /api/cloud/launch``, ``DELETE /api/cloud/launch/{id}`` or
+    ``/cancel`` (the matcher reads paths only, so a path refused is refused for every
+    method). The local copy :func:`_matches` gives the same answers."""
+    real = _real_matcher()
+    declared = _manifest()["permissions"]["api"]
+    assert "/api/cloud/launch/*/forget" in declared
+    forget = "/api/cloud/launch/a1b2c3d4e5f6/forget"
+    assert real("/api/cloud/launch/*/forget", forget, forget)
+    for path in _LAUNCH_ROUTES_REFUSED:
+        assert not any(real(d, path, path) for d in declared), path
+    # An escaped "/" cannot fake the job id's one segment.
+    assert not real("/api/cloud/launch/*/forget", "/api/cloud/launch/a/b/forget", "/api/cloud/launch/a%2Fb/forget")
+    for path in (forget, "/api/cloud/launch/a1b2c3d4e5f6/signin", *_LAUNCH_ROUTES_REFUSED):
+        assert any(real(d, path) for d in declared) == any(_matches(d, path) for d in declared), path
+
+
+#: An App Kit level number in prose: "level 105", "level-105", "App Kit 105", "SDK level 105".
+_LEVEL_NUMBER = re.compile(r"\b(?:level|App Kit|SDK)[\s-]*\d+\b", re.IGNORECASE)
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+def test_no_agent_tool_text_names_an_app_kit_level():
+    """A level number goes stale when Kiro Crew renumbers: the code checks
+    ``_host.OPTIONAL_SEAM_LEVELS``, and the words say what is needed."""
+    hits = [s for s in _strings(_manifest()["agentTools"]) if _LEVEL_NUMBER.search(s)]
+    assert hits == []
+    assert _LEVEL_NUMBER.search("that needs a newer Kiro Crew (App Kit level 104)")
+
+
+def test_no_catalog_string_or_readme_line_names_an_app_kit_level():
+    i18n = APP_ROOT / "ui" / "i18n"
+    hits = [
+        f"{path.name}: {s[:60]}"
+        for path in sorted(i18n.glob("*.json"))
+        for s in _strings(json.loads(path.read_text(encoding="utf-8")))
+        if _LEVEL_NUMBER.search(s)
+    ]
+    readme = (APP_ROOT / "README.md").read_text(encoding="utf-8")
+    hits += [f"README.md: {line[:60]}" for line in readme.splitlines() if _LEVEL_NUMBER.search(line)]
+    assert hits == []
+
+
+def test_the_attach_entries_admit_the_owner_routes_and_nothing_beside_them():
+    """``=/api/hosts/attached`` is that path alone; ``/api/hosts/attached/*/check`` and
+    ``/*/detach`` add one host's check and detach (one segment for its id), and nothing else."""
+    from backend import hosts_attach
+
+    declared = _manifest()["permissions"]["api"]
+    attach = [d for d in declared if "/api/hosts/attached" in d]
+    assert attach == list(hosts_attach.PAGE_ENTRIES)
+    job = "a1b2c3d4e5f6"
+    for path in (hosts_attach.ROUTE, hosts_attach.CHECK_ROUTE.format(job_id=job), hosts_attach.DETACH_ROUTE.format(job_id=job)):
+        assert any(_matches(d, path) for d in attach), path
+    for path in ("/api/hosts", "/api/hosts/attachedx", "/api/hosts/other", "/api/host/attached",
+                 f"/api/hosts/attached/{job}", f"/api/hosts/attached/{job}/other", "/api/hosts/attached/a/b/check"):
+        assert not any(_matches(d, path) for d in attach), path
+
+
+#: Every path under ``/api/hosts/`` Kiro Crew serves or could, and none of them but the three
+#: attach routes may be admitted.
+_HOSTS_PATHS_REFUSED = (
+    "/api/hosts", "/api/hosts/", "/api/hosts/attachedx", "/api/hosts/other", "/api/hosts/attached/",
+    "/api/hosts/attached/a1b2c3d4e5f6", "/api/hosts/attached/a1b2c3d4e5f6/other",
+    "/api/hosts/attached//check", "/api/hosts/attached/a/b/check", "/api/hosts/attached/a/b/detach",
+    "/api/hosts/launch", "/api/hosts/a1b2c3d4e5f6/detach",
+)
+
+
+def test_the_real_matcher_admits_the_three_attach_routes_and_nothing_else_under_hosts() -> None:
+    """Kiro Crew's own matcher: ``=/api/hosts/attached`` and the two one-segment entries admit
+    attach, check and detach, and no entry of the manifest admits any other ``/api/hosts/`` path
+    (an escaped ``/`` cannot fake the job id's one segment)."""
+    real = _real_matcher()
+    declared = _manifest()["permissions"]["api"]
+    attach = [d for d in declared if d.lstrip("=").startswith("/api/hosts")]
+    assert attach == ["=/api/hosts/attached", "/api/hosts/attached/*/check", "/api/hosts/attached/*/detach"]
+    job = "a1b2c3d4e5f6"
+    for path in ("/api/hosts/attached", f"/api/hosts/attached/{job}/check", f"/api/hosts/attached/{job}/detach"):
+        assert any(real(d, path, path) for d in declared), path
+    for path in _HOSTS_PATHS_REFUSED:
+        assert not any(real(d, path, path) for d in declared), path
+    assert not any(real(d, "/api/hosts/attached/a/b/check", "/api/hosts/attached/a%2Fb/check") for d in declared)

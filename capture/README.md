@@ -7,7 +7,6 @@ exactly as a user sees it. It is driven by one file per app, `scenes.json`.
 | File | What it is |
 |---|---|
 | `capture.py` | The harness: boots the gateway, seeds data, takes the pictures, records the video |
-| `stub_backend.py` | The offline model stand-in a gateway runs for scenes that show no chat reply: Kiro Crew's stub ACP backend |
 | `scenes.json` | This app's demo data, screenshots and walkthrough script (start from `scenes.example.json`) |
 | `check_readme.py` | Checks README.md against the standard in `CHECKLIST.md` (CI runs it) |
 
@@ -20,18 +19,22 @@ exactly as a user sees it. It is driven by one file per app, `scenes.json`.
      packaged fixture (`"fixture"`, default `minimal`);
    - a free port on loopback only (`127.0.0.1` / `::1`);
    - for a scene marked `"live": true` (the chats), a **real model**: the
-     gateway runs your own installed `kiro-cli` (from `PATH`, or `--kiro-cli` /
-     `KIROCREW_CAPTURE_KIRO_CLI`) with its existing sign-in, and the agent's
-     model stays `"auto"`. The harness checks `kiro-cli whoami` succeeds before
-     it captures anything, prints none of its output, and copies no credential.
-     If kiro-cli is missing or not signed in, the run stops: there is no
-     scripted fallback. The replies are that model's own, so they differ from
-     run to run, and each live chat turn uses some of your Kiro credits;
-   - for every other scene, Kiro Crew's **stub ACP backend** instead of a real
-     model, so no model is called and nothing costs money. `stub_backend.py`
-     wraps it to answer the credit-balance probe at once so the top bar does not
-     show a spinner. The gateway runs it through a launcher written into the
-     scratch directory (a `sh` script, or a `.cmd` on Windows);
+     gateway runs Kiro Crew's own KAS engine, signed in with the `KIRO_API_KEY`
+     you export in your shell, and the agent's model stays `"auto"`. The harness
+     checks only that the variable is set before it captures anything: it never
+     prints, logs or writes the key, and the throwaway home only turns on key
+     sign-in (`agent.kas_api_key_sign_in`). The engine comes from a root you
+     name with `--kas-engine` / `KIROCREW_CAPTURE_KAS_ENGINE` (it must hold the
+     engine the checkout pins), or else the checkout's `kirocrew kas install`
+     lays it down in the run's scratch directory (about 55 MB). If the key is
+     missing or the engine cannot be found, the run stops: there is no scripted
+     fallback. The replies are that model's own, so they differ from run to run,
+     and each live chat turn uses some of the key account's Kiro credits;
+   - for every other scene, the harness's **fake KAS engine** instead of a real
+     model: a root `kiro_crew.testing.fake_kas_engine` writes, whose chats run
+     Kiro Crew's packaged fake ACP backend. No model is called, nothing costs
+     money, and the key, if you exported one, is removed from that gateway's
+     environment;
    - approval mode `reads` (never `yolo`). It approves read-style tool calls
      such as a web page fetch and declines the rest, a web search included.
 
@@ -88,8 +91,10 @@ exactly as a user sees it. It is driven by one file per app, `scenes.json`.
   ```
 
 - `ffmpeg` with `libx264` on `PATH` (or `--ffmpeg` / `FFMPEG`).
-- For the live chat scenes: `kiro-cli` installed and already signed in
-  (`kiro-cli login`, run by you; the harness never signs in for you).
+- For the live chat scenes: a Kiro API key exported as `KIRO_API_KEY` in the
+  shell that runs the capture (the harness never signs in for you), and either
+  network access for `kirocrew kas install` or an engine root for
+  `--kas-engine`.
 
 ## Run it
 

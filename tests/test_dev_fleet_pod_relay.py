@@ -248,7 +248,10 @@ class TestThePodRelayRoute:
                 "/api/apps/dev-fleet/pod-relay", json={"args": ["ls", "--json"], "timeout": 30}
             )
             assert resp.status == 200
-            assert await resp.json() == {"rc": 0, "stdout": '[{"name": "wt-a"}]', "stderr": ""}
+            # ``pod_backend`` rides along on a gateway with ``ctx.pods.cli`` (level 106).
+            answer = await resp.json()
+            answer.pop("pod_backend", None)
+            assert answer == {"rc": 0, "stdout": '[{"name": "wt-a"}]', "stderr": ""}
         finally:
             await client.close()
         assert gates["spawned"] == [(["ls", "--json"], 30)]
@@ -586,6 +589,7 @@ class TestARelayIsBoundToThisFleetsRecord:
     ) -> None:
         status, body = await self._relay({"args": args, "timeout": timeout})
         assert status == 200
+        body.pop("pod_backend", None)  # on a gateway with ctx.pods.cli (level 106)
         assert body == {"rc": 0, "stdout": '[{"name": "wt-a"}]', "stderr": ""}
         assert gates["spawned"] == [(args, timeout)]
         assert fleet["listed"] == []

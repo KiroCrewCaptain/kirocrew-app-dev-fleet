@@ -27,11 +27,19 @@ import pytest
 from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from aiohttp import web
 
-from backend import agent_pod_api, agent_tools
+from backend import _vendored, agent_pod_api, agent_tools
 
 _POD_TOOLS = ("pod_up", "pod_restart", "pod_down", "pod_status", "pod_ls")
-#: Every declared tool: the five lifecycle verbs, the API call and the provision run.
+#: Every declared pod tool: the five lifecycle verbs, the API call and the provision run.
 _ALL_POD_TOOLS = (*_POD_TOOLS, "pod_api", "pod_provision_start", "pod_provision_status")
+#: The host tools and the pod sign-in tool, declared after the pod tools.
+_HOST_TOOLS = ("pod_host_ls", "pod_host_add", "pod_host_rm", "pod_sign_in")
+#: The tools that make a pod from any source.
+_SOURCE_TOOLS = ("pod_source_up", "pod_source_status", "pod_sources")
+#: The page's worktree, checkout and live-gateway actions, declared last.
+_FLEET_TOOLS = ("pod_fleet",)
+#: Every tool ``app.json`` declares, in its order (Kiro Crew allows an app sixteen).
+_ALL_TOOLS = (*_ALL_POD_TOOLS, *_HOST_TOOLS, *_SOURCE_TOOLS, *_FLEET_TOOLS)
 
 
 def _host_reads_tool_keys() -> bool:
@@ -114,14 +122,21 @@ def test_every_route_is_named_in_the_strict_internal_table() -> None:
     ``/pod`` prefix is not -- Dev Fleet's neighbourhood includes worktree prune and
     the Make Live cutover, which must never inherit an internal-secret grant.
     """
+    from kiro_crew.apps import builtin_host_grants
     from kiro_crew.dashboard.server import (
         _MIXED_INTERNAL_API_PATHS,
         _STRICT_INTERNAL_API_PATHS,
     )
 
+    # With no wheel copy, the pin row's frozen host grants list the app's agent routes;
+    # the gateway adds them to the strict set once the boot's adoption pass has run.
+    strict = set(_STRICT_INTERNAL_API_PATHS)
+    for grants in builtin_host_grants.frozen_host_grants():
+        if grants.app == "dev-fleet":
+            strict |= set(grants.strict_internal_paths)
     for _method, path in _EXPECTED_ROUTES:
-        assert path in _STRICT_INTERNAL_API_PATHS, path
-    assert "/api/apps/dev-fleet/pod" not in _STRICT_INTERNAL_API_PATHS
+        assert path in strict, path
+    assert "/api/apps/dev-fleet/pod" not in strict
     # Strict, not mixed: no browser calls these. The dashboard's pod buttons go
     # through the app-backend reverse proxy instead.
     assert not any(p.startswith("/api/apps/dev-fleet/pod") for p in _MIXED_INTERNAL_API_PATHS)
@@ -181,7 +196,7 @@ async def test_non_git_source_install_discovers_checkout_before_pod_op(
     monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
     monkeypatch.setattr(repository, "_own_source_checkout", lambda: str(installed_source))
     monkeypatch.setattr(repository, "_candidate_checkouts", lambda: [str(checkout)])
-    monkeypatch.setattr(repository, "_configured_main_repo_checked", lambda failed=None: ("", True))
+    monkeypatch.setattr(repository, "_configured_checked", lambda failed=None: ("", "", True))
     monkeypatch.setattr(repository, "_resolve_primary_checkout", lambda path: path)
     monkeypatch.setattr(repository, "_repo_source_hint", lambda: "unused")
     monkeypatch.setattr(repository, "_DISCOVERY_DONE", False)
@@ -292,7 +307,7 @@ async def test_provisioning_is_not_reachable_from_the_agent_surface(granted: Non
     same work under a run id, which is the shape that survives a restart.
     """
     props = _declared()["pod_up"]["inputSchema"]["properties"]
-    assert list(props) == ["worktree", "memory", "cpu", "env"]
+    assert list(props) == ["worktree", "memory", "cpu", "env", "host", "sign_in"]
     assert "provision" not in props
 
 
@@ -461,8 +476,8 @@ def _verb(
 def test_pod_tools_are_declared_with_a_verb_each() -> None:
     """A declaration with no verb advertises a tool that cannot run."""
     declared = _declared()
-    assert set(declared) == set(_ALL_POD_TOOLS) == set(agent_tools.TOOLS)
-    for name in _ALL_POD_TOOLS:
+    assert set(declared) == set(_ALL_TOOLS) == set(agent_tools.TOOLS)
+    for name in _ALL_TOOLS:
         assert declared[name]["result"] == "text", name
         assert declared[name]["maxResultChars"] == 60_000, name
 
@@ -471,17 +486,21 @@ def test_pod_tools_are_declared_with_a_verb_each() -> None:
 def test_lifecycle_declarations_stay_compatible_with_adopted_hosts() -> None:
     """Adopted hosts keep a tool only when it equals the wheel copy.
 
-    These declarations change only together with an app-repository release.
+    With the wheel copy deleted, that copy is the block Kiro Crew's pin row froze
+    (``deletedCopy.agentTools`` in ``adoption-pins.json``). These declarations change
+    only together with an app-repository release whose pin row refreezes them: an
+    adopted host lists ``pod_up`` again only once its pin row carries this digest's
+    declaration.
     """
     import hashlib
 
     entries = _declared()
     expected = {
-        "pod_up": "80e44414778acb4981d9cb355c631852ffff1e3600fb44b0a9a0516a841234bb",
-        "pod_restart": "58cb6144efdafa10baf4efe1b190e86f4495dfdc30684cd64a0390d867c69b3f",
-        "pod_down": "2a85fff528733a54f9941a62adedf28957948aaefdb135f47e35ac8660e53b1b",
-        "pod_status": "67a8547b106ff56e42f46112cd72e43041519085db18fdbeaa930700b4a68872",
-        "pod_ls": "f33c729f38257745e1ddd450e28f3ca0133baeeafc7f198f5cd8e3054c34b552",
+        "pod_up": "a14d99fe821207964ea88a1e20cd56515b08e67d55a75315fd51a11a85bee3ca",
+        "pod_restart": "0bef65b23aec445e59c3107dd0bf4241a9b2fbf73183fbe5d6c89dc6a3fd235f",
+        "pod_down": "55625f0e0f3c0bb0ba3f291ba142b265b8736c70464c1424cb9f987b29f61d5e",
+        "pod_status": "e94431fbcf0cfa60f0951aa4414a86c5aafbb5bbc0cddba68c88445c7e52e9f1",
+        "pod_ls": "6b90a11e3d667fd83fe7f3c0ed163086762c02f58c941e4be275415e80927230",
     }
     for name, digest in expected.items():
         assert (
@@ -529,6 +548,16 @@ def test_pod_tools_wait_as_long_as_the_core_tools_did() -> None:
         "pod_api": 60,
         "pod_provision_start": 60,
         "pod_provision_status": 30,
+        # An owner action waits for the owner's answer in the chat, then runs (an attach's
+        # preflight, a host's check): these wait longer than the read they once were.
+        "pod_host_ls": 150,
+        "pod_host_add": 180,
+        "pod_host_rm": 120,
+        "pod_sign_in": 120,
+        "pod_source_up": 120,
+        "pod_source_status": 30,
+        "pod_sources": 90,
+        "pod_fleet": 180,
     }
 
 
@@ -1005,7 +1034,7 @@ def test_the_declaration_validates_on_a_host_that_reads_it() -> None:
     block = AgentToolsConfig.from_value(_manifest()["agentTools"])
     assert block.validate("dev-fleet") == []
     assert block.namespace == "pod"
-    assert [t.name for t in block.tools] == list(_ALL_POD_TOOLS)
+    assert [t.name for t in block.tools] == list(_ALL_TOOLS)
 
 
 #: What the agent is told and the code that answers it. The owner's own surfaces (the
@@ -1023,7 +1052,7 @@ def test_no_agent_surface_offers_a_write_or_a_sign_in_link() -> None:
         assert "allow_write" not in text
         assert "?token=" not in text
     schema = _declared()["pod_api"]["inputSchema"]
-    assert list(schema["properties"]) == ["worktree", "method", "path", "body"]
+    assert list(schema["properties"]) == ["worktree", "method", "path", "body", "host"]
     assert schema["properties"]["method"]["enum"] == [
         "GET",
         "HEAD",
@@ -1115,9 +1144,8 @@ async def test_a_pod_tool_call_is_served_by_the_gateway_route_not_the_backend(
 async def test_pod_up_forwards_a_checked_env_override(
     monkeypatch: pytest.MonkeyPatch, granted: None, tmp_path
 ) -> None:
-    fake = tmp_path / "fake-kiro-cli.py"
-    fake.write_text("#!/bin/sh\nexit 2\n")
-    fake.chmod(0o755)
+    engine = tmp_path / "engine"
+    engine.mkdir()
     seen: dict[str, Any] = {}
 
     async def _fake_up(name: str, **kw: Any) -> dict[str, Any]:
@@ -1128,16 +1156,21 @@ async def test_pod_up_forwards_a_checked_env_override(
         agent_pod_api, "_ops", lambda: type("Ops", (), {"_pod_up": staticmethod(_fake_up)})
     )
     resp = await agent_pod_api.handle_pod_up(
-        _Req(body={"worktree": "w", "env": [f"KIROCREW_KIRO_BIN={fake}"]})  # type: ignore[arg-type]
+        _Req(body={"worktree": "w", "env": [f"KIROCREW_BUNDLED_KAS_DIR={engine}"]})  # type: ignore[arg-type]
     )
     assert resp.status == 200
-    assert seen == {"name": "w", "env": {"KIROCREW_KIRO_BIN": str(fake)}}
+    assert seen == {"name": "w", "env": {"KIROCREW_BUNDLED_KAS_DIR": str(engine)}}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "env",
-    [["AWS_SECRET_ACCESS_KEY=abc"], ["KIROCREW_KIRO_BIN=relative/kiro"], "KIROCREW_KIRO_BIN=/x"],
+    [
+        ["AWS_SECRET_ACCESS_KEY=abc"],
+        ["KIROCREW_BUNDLED_KAS_DIR=relative/engine"],
+        "KIROCREW_BUNDLED_KAS_DIR=/x",
+        [f"{next(iter(_vendored.RETIRED_ENV_KEYS))}=/bin/sh"],
+    ],
 )
 async def test_pod_up_refuses_an_env_override_before_any_pod_work(
     monkeypatch: pytest.MonkeyPatch, granted: None, env: Any
@@ -1156,6 +1189,28 @@ async def test_pod_up_refuses_an_env_override_before_any_pod_work(
 
 
 @pytest.mark.asyncio
+async def test_pod_up_names_the_fake_engine_for_a_retired_key(
+    monkeypatch: pytest.MonkeyPatch, granted: None
+) -> None:
+    """A caller still passing the old agent-binary key is told what replaced it."""
+
+    async def _never(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        raise AssertionError("a retired key must not reach the pod start")
+
+    monkeypatch.setattr(
+        agent_pod_api, "_ops", lambda: type("Ops", (), {"_pod_up": staticmethod(_never)})
+    )
+    (retired,) = _vendored.RETIRED_ENV_KEYS
+    resp = await agent_pod_api.handle_pod_up(
+        _Req(body={"worktree": "w", "env": [f"{retired}=/bin/sh"]})  # type: ignore[arg-type]
+    )
+    assert resp.status == 400
+    error = _payload(resp)["error"]
+    assert "python -m kiro_crew.testing.fake_kas_engine DIR" in error
+    assert "--env KIROCREW_BUNDLED_KAS_DIR=" in error
+
+
+@pytest.mark.asyncio
 async def test_each_env_override_is_one_argv_element(monkeypatch: pytest.MonkeyPatch) -> None:
     """``--env=K=V`` in one element, so a value can never be read as another flag."""
     from backend import worktree_ops_pods
@@ -1167,5 +1222,7 @@ async def test_each_env_override_is_one_argv_element(monkeypatch: pytest.MonkeyP
         return {"ok": True}
 
     monkeypatch.setattr(worktree_ops_pods, "_pod_start", _start)
-    await worktree_ops_pods._pod_up("w", "16G", "", env={"KIROCREW_KIRO_BIN": "/abs/--seed x"})
-    assert seen == [["--memory", "16G", "--env=KIROCREW_KIRO_BIN=/abs/--seed x"]]
+    await worktree_ops_pods._pod_up(
+        "w", "16G", "", env={"KIROCREW_BUNDLED_KAS_DIR": "/abs/--seed x"}
+    )
+    assert seen == [["--memory", "16G", "--env=KIROCREW_BUNDLED_KAS_DIR=/abs/--seed x"]]

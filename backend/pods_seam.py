@@ -47,7 +47,7 @@ _TEXTS = {
     ),
     "invalid_argument": "The pod call was refused as malformed.",
     "write_not_allowed": (
-        "pod_api writes only drive a pod's chats (its approval mode, chats, messages), "
+        "A write to a pod only drives its chats (its approval mode, chats, messages), "
         "and an older Kiro Crew sends only GET and HEAD. Any other write is "
         "the owner's own `kirocrew pod api <worktree> PATCH ... --allow-write` in their "
         "terminal."
@@ -62,9 +62,20 @@ _TEXTS = {
     "not_owner": _OWNER_ONLY,
     "ownership_unproven": (
         "The gateway could not prove which process holds the pod's port, so it used "
-        "no credential. Check pod_status."
+        "no credential. Check the pod's status."
     ),
     POD_FAILED: "The pod call did not complete.",
+    # ``ctx.pods.cli``: the pod CLI the gateway runs outside the sandbox on a host with
+    # no systemd, whose pods are detached processes.
+    "not_required": (
+        "This host's service manager runs pods, so the gateway does not run the pod "
+        "command for Dev Fleet here. This is a Dev Fleet defect: report it."
+    ),
+    "not_admitted": (
+        "This pod call is not one the gateway runs outside the sandbox on this host (a "
+        "host with no systemd). Use the Dev Fleet page or the pod tools, whose calls it "
+        "runs; a flag such as --provision or --seed runs from a host shell only."
+    ),
 }
 
 #: The HTTP status each code answers with: a caller that is not let in is a 403, a
@@ -83,6 +94,8 @@ _STATUSES = {
     "ownership_unproven": 409,
     POD_FAILED: 409,
     UNAVAILABLE: 409,
+    "not_required": 500,
+    "not_admitted": 400,
 }
 
 

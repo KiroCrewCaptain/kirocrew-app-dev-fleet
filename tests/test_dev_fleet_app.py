@@ -204,7 +204,7 @@ async def test_discover_worktrees_missing_repo_raises_actionable_error(tmp_path)
             await mod._discover_worktrees()
     msg = str(exc.value)
     assert str(missing) in msg  # names the path it tried
-    assert "KIROCREW_DEVFLEET_REPO" in msg  # names the remedy
+    assert "Change, beside the path" in msg and "dev_fleet.repo_path" in msg  # names the remedy
 
 
 @pytest.mark.asyncio
@@ -563,7 +563,7 @@ def test_discover_main_repo_honors_the_config_repo_path(monkeypatch):
     """``dev_fleet.repo_path`` is a supported alternative to the env var."""
     monkeypatch.delenv("KIROCREW_DEVFLEET_REPO", raising=False)
     monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
-    with patch.object(repository_mod, "_load_dev_fleet_cfg", return_value={"repo_path": "/opt/kc"}):
+    with patch.object(repository_mod, "_load_dev_fleet_cfg_checked", return_value=({"repo_path": "/opt/kc"}, True)):
         assert mod._discover_main_repo() == "/opt/kc"
 
 
@@ -903,7 +903,7 @@ def test_repo_source_hint_offers_both_when_neither_is_set(monkeypatch):
     monkeypatch.delenv("KIROCREW_DEVFLEET_REPO", raising=False)
     with patch.object(repository_mod, "_load_dev_fleet_cfg", return_value={}):
         hint = mod._repo_source_hint()
-    assert "KIROCREW_DEVFLEET_REPO" in hint and "config.json" in hint
+    assert "Dev Fleet page (Change, beside the path)" in hint and "config.json" in hint
 
 
 # =============================================================================

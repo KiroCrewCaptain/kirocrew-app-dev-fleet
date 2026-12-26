@@ -66,9 +66,10 @@ describe('DevFleetPage facade', () => {
 })
 
 describe('DevFleetPage owners', () => {
-  it('are the five files beside the facade', () => {
+  it('are the eleven files beside the facade', () => {
     expect(owners).toEqual([
-      'DevFleetPageMenus.tsx', 'DevFleetPageNotices.tsx', 'DevFleetPagePrune.tsx', 'DevFleetPageRow.tsx',
+      'DevFleetPageAttach.tsx', 'DevFleetPageHostDialogs.tsx', 'DevFleetPageHosts.tsx', 'DevFleetPageList.tsx', 'DevFleetPageMenus.tsx',
+      'DevFleetPageNotices.tsx', 'DevFleetPagePrune.tsx', 'DevFleetPageRow.tsx', 'DevFleetPageSources.tsx', 'DevFleetPageStyles.ts',
       'devFleetPageModel.ts',
     ])
   })
@@ -110,6 +111,9 @@ describe('DevFleetPage owners', () => {
       ['DevFleetPageRow.tsx', 'DevFleetRowActions'], ['DevFleetPageRow.tsx', 'DevFleetSyncStepper'],
       ['DevFleetPageRow.tsx', 'DevFleetProvStepper'], ['DevFleetPagePrune.tsx', 'DevFleetPruneReview'],
       ['DevFleetPagePrune.tsx', 'DevFleetPruneProgress'], ['DevFleetPageNotices.tsx', 'DevFleetPageNotices'],
+      ['DevFleetPageList.tsx', 'DevFleetToolbar'], ['DevFleetPageList.tsx', 'DevFleetMainStrip'],
+      ['DevFleetPageList.tsx', 'DevFleetRowLists'], ['DevFleetPageHosts.tsx', 'DevFleetHostRail'],
+      ['DevFleetPageNotices.tsx', 'DevFleetStandingNotes'],
     ]
     for (const [f, name] of PIECES) {
       const src = read(join(DIR, f))

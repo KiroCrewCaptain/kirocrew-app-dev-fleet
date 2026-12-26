@@ -67,7 +67,7 @@ class GatewayService:
     active: bool
     start_id: str | None
     reason: str | None
-    manual_restart_command: str
+    manual_restart_command: str | None
 
 
 @dataclass(frozen=True)

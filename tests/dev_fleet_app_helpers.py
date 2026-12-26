@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import backend.server as mod
+from backend import app_name
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
 from backend import worktree_ops as worktree_ops_mod
@@ -147,9 +148,9 @@ def _start_run_stub(rid: str) -> AsyncMock:
 
 #: Temp-directory prefixes the dev-fleet sync stages and ``_start_run``'s finally owns.
 _STAGED_SYNC_PREFIXES = (
-    "kirocrew-sync-runner-",
-    "kirocrew-npm-preflight-",
-    "kirocrew-dep-sync-",
+    app_name.owned("sync-runner-"),
+    app_name.owned("npm-preflight-"),
+    app_name.owned("dep-sync-"),
 )
 
 

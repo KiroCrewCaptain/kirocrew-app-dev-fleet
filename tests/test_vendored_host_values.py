@@ -53,7 +53,6 @@ from backend import (
 from kiro_crew import _facade_mirror as host_facade_mirror
 from kiro_crew import agent_scratch as host_agent_scratch
 from kiro_crew import platform_compat as host_platform_compat
-from kiro_crew import platform_compat_files as host_platform_compat_files
 from kiro_crew.apps import backend_sdk as host_backend_sdk
 from kiro_crew.apps import host_exec_grants as host_grants
 from kiro_crew.apps import pods_sdk as host_pods_sdk
@@ -120,34 +119,35 @@ def test_the_windows_pod_check_is_the_hosts():
 # ---------------------------------------------------------------------------
 
 
-def _file(path: Path, text: str, mode: int) -> Path:
+def _file(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
-    path.chmod(mode)
     return path
 
 
 def _env_entries(root: Path) -> dict[str, list[Any]]:
-    """Each case's ``KEY=VALUE`` entries, with the files they name made under *root*."""
-    runnable = _file(root / "fake-kiro.cmd", "#!/bin/sh\nexit 1\n", 0o755)
-    not_run = _file(root / "fake-kiro.txt", "#!/bin/sh\nexit 1\n", 0o644)
-    empty = _file(root / "empty.cmd", "", 0o755)
-    script = _file(root / "replies.json", "[]\n", 0o644)
-    key = _vendored.KIRO_BIN_KEY
+    """Each case's ``KEY=VALUE`` entries, with the files and folders they name made under *root*."""
+    engine = root / "engine"
+    engine.mkdir()
+    a_file = _file(root / "not-a-folder", "x\n")
+    script = _file(root / "replies.json", "[]\n")
+    key = _vendored.KAS_ENGINE_DIR_KEY
     fake = _vendored.FAKE_FILE_KEYS[0]
+    (retired,) = _vendored.RETIRED_ENV_KEYS
     return {
-        "a runnable file": [f"{key}={runnable}"],
-        "a relative path": [f"{key}=relative/kiro"],
-        "a missing file": [f"{key}={root / 'missing.cmd'}"],
-        "a file it would not run": [f"{key}={not_run}"],
-        "an empty file": [f"{key}={empty}"],
-        "two lines": [f"{key}={runnable}\nX=1"],
+        "an engine root": [f"{key}={engine}"],
+        "an engine root by a relative path": [f"{key}=relative/engine"],
+        "an engine root that is missing": [f"{key}={root / 'missing'}"],
+        "an engine root that is a file": [f"{key}={a_file}"],
+        "a retired key": [f"{retired}={a_file}"],
+        "a retired key with no value": [f"{retired}="],
+        "two lines": [f"{key}={engine}\nX=1"],
         "a long value": [f"{key}=/{'x' * 1024}"],
         "an unknown key": ["AWS_REGION=us-east-1"],
-        "a key given twice": [f"{key}={runnable}", f"{key}={runnable}"],
+        "a key given twice": [f"{key}={engine}", f"{key}={engine}"],
         "no equals sign": [key],
         "not a string": [7],
         "an empty value": [f"{key}="],
-        "a fake file": [f"{fake}={script}", f"{_vendored.FAKE_FILE_KEYS[1]}={script}"],
+        "every key": [f"{key}={engine}", f"{fake}={script}", f"{_vendored.FAKE_FILE_KEYS[1]}={script}"],
         "a fake file by a relative path": [f"{fake}=replies.json"],
         "a fake file that is missing": [f"{fake}={root / 'missing.json'}"],
         "a fake file that is a folder": [f"{fake}={root}"],
@@ -155,25 +155,23 @@ def _env_entries(root: Path) -> dict[str, list[Any]]:
 
 
 def test_the_env_check_values_are_the_hosts():
-    assert _vendored.KIRO_BIN_KEY == host_env_overrides.KIRO_BIN_KEY
+    assert _vendored.KAS_ENGINE_DIR_KEY == host_env_overrides.KAS_ENGINE_DIR_KEY
+    assert _vendored.RETIRED_ENV_KEYS == host_env_overrides.RETIRED_KEYS
     assert _vendored.ENV_OVERRIDE_KEYS == host_env_overrides.ALLOWED_KEYS
     assert _vendored.FAKE_FILE_KEYS == host_env_overrides.FAKE_FILE_KEYS
     assert _vendored.ENV_OVERRIDE_MAX_LEN == host_env_overrides.MAX_VALUE_LEN
-    assert (
-        _vendored.WINDOWS_RUNNABLE_SUFFIXES
-        == host_platform_compat_files._WINDOWS_RUNNABLE_HOOK_SUFFIXES
-    )
     assert issubclass(_vendored.EnvOverrideError, ValueError)
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        "a runnable file",
-        "a relative path",
-        "a missing file",
-        "a file it would not run",
-        "an empty file",
+        "an engine root",
+        "an engine root by a relative path",
+        "an engine root that is missing",
+        "an engine root that is a file",
+        "a retired key",
+        "a retired key with no value",
         "two lines",
         "a long value",
         "an unknown key",
@@ -181,7 +179,7 @@ def test_the_env_check_values_are_the_hosts():
         "no equals sign",
         "not a string",
         "an empty value",
-        "a fake file",
+        "every key",
         "a fake file by a relative path",
         "a fake file that is missing",
         "a fake file that is a folder",
@@ -192,19 +190,6 @@ def test_the_env_check_answers_as_the_hosts(tmp_path, case):
     assert _outcome(_vendored.parse_env_overrides, entries) == _outcome(
         host_env_overrides.parse_assignments, entries
     )
-
-
-@pytest.mark.parametrize("windows", [True, False])
-def test_the_env_check_answers_as_the_hosts_on_either_platform(tmp_path, monkeypatch, windows):
-    """Windows runs a file by its suffix and POSIX by its execute bit; the copy follows both."""
-    monkeypatch.setattr(_vendored, "IS_WINDOWS", windows)
-    monkeypatch.setattr(host_platform_compat_files, "IS_WINDOWS", windows)
-    monkeypatch.setattr(host_platform_compat_files, "IS_POSIX", not windows)
-    cases = _env_entries(tmp_path)
-    picked = ("a runnable file", "a file it would not run", "an empty file", "a missing file")
-    mine = [_outcome(_vendored.parse_env_overrides, cases[c]) for c in picked]
-    host = [_outcome(host_env_overrides.parse_assignments, cases[c]) for c in picked]
-    assert mine == host
 
 
 # ---------------------------------------------------------------------------

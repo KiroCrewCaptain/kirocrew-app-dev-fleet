@@ -22,7 +22,8 @@ backend is reverse-proxied at ``/apps/dev-fleet/api/``):
     Check out the newest stable tag at the strict tier with credentials
     bind-masked, which only a gateway-driven spawn gets.
 ``POST pod-up``, ``pod-restart``, ``pod-down``
-    The fleet row's pod buttons, for the machine owner alone. A pod is a user
+    The fleet row's pod buttons, for the dashboard owner, a Shared Crew teammate
+    included: an agent's tool starts pods too. A pod is a user
     service, and Kiro Crew's sandbox does not let a sandboxed process reach the user
     service manager, so the backend cannot start or stop one.
 ``POST pod-relay``
@@ -54,14 +55,12 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
-from . import agent_pod_api, pod_cli, pod_trust, pods_seam, repository, runtime
+from . import agent_pod_api, hosts_seam, pod_cli, pod_trust, pods_seam, remote_pods, repository, runtime
 from ._host import audit, is_enabled, require_owner
+from .app_name import API_PREFIX, APP_NAME, logger_name
 from .request_body import read_bounded_json
 
-logger = logging.getLogger("kirocrew.app.dev-fleet.gateway")
-
-APP_NAME = "dev-fleet"
-API_PREFIX = f"/api/apps/{APP_NAME}"
+logger = logging.getLogger(logger_name("gateway"))
 
 _Handler = Callable[[web.Request], Awaitable[web.Response]]
 
@@ -102,7 +101,9 @@ def _require_enabled(handler: _Handler) -> _Handler:
     return _wrapped
 
 
-def _require_owner_human(operation: str) -> Callable[[_Handler], _Handler]:
+def _require_owner_human(
+    operation: str, *, host_only: bool = False
+) -> Callable[[_Handler], _Handler]:
     """The write gate: the dashboard OWNER, on a request that is not an app's.
 
     The context's ``require_owner`` decides, and audits the denial: it admits the
@@ -112,11 +113,19 @@ def _require_owner_human(operation: str) -> Callable[[_Handler], _Handler]:
     which the token middleware sets on every authenticated path (``""`` for a
     dashboard user, the app name for an app token), only picks the wording of the
     refusal, so an app token is told the actual reason.
+
+    *host_only* is for an action core keeps for the machine's owner alone (a security
+    setting, or one that destroys something of the owner's for good): a Shared Crew
+    teammate is refused too, as core's own routes for the same action refuse them.
     """
 
     def _decorate(handler: _Handler) -> _Handler:
         async def _wrapped(request: web.Request) -> web.Response:
-            refused = await require_owner(request, operation)
+            refused = await (
+                require_owner(request, operation, host_only=True)
+                if host_only
+                else require_owner(request, operation)
+            )
             if refused is None:
                 return await handler(request)
             if request.get("app"):
@@ -141,7 +150,7 @@ async def _ensure_repo() -> web.Response | None:
     try:
         await repository.ensure_main_repo_discovered()
     except Exception as exc:  # noqa: BLE001 — discovery must surface, not 500
-        logger.warning("dev-fleet: main checkout discovery failed: %s", exc)
+        logger.warning("%s: main checkout discovery failed: %s", APP_NAME, exc)
         return web.json_response(
             {
                 "ok": False,
@@ -191,6 +200,9 @@ async def handle_pod_token(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    host = body.get("host")
+    if not hosts_seam.is_local(host):
+        return await _remote_open(request, host, name)
     refused = await _ensure_repo()
     if refused is not None:
         return refused
@@ -219,6 +231,25 @@ async def handle_pod_token(request: web.Request) -> web.Response:
             status=pods_seam.status(code),
         )
     return web.json_response(result)
+
+
+async def _remote_open(request: web.Request, host: Any, name: str) -> web.Response:
+    """Open a pod on another host for the owner: ``ctx.hosts.pod_open``.
+
+    The answer's URL is a ``127.0.0.1`` local forward with the pod's sign-in token in
+    it; it goes to this response alone, and the forward closes after two hours or when
+    the pod goes down. The audit row is core's (``hosts.pod.open``), never the token.
+    """
+    refusal = hosts_seam.pod_host_refusal(host)
+    if refusal is not None:
+        return web.json_response(
+            {"ok": False, "code": refusal["code"], "error": refusal["error"]}, status=refusal["status"]
+        )
+    try:
+        answer = await remote_pods.open_link(str(host).strip(), name, request)
+    except hosts_seam.HostCallError as exc:
+        return web.json_response(hosts_seam.refusal_body(exc), status=hosts_seam.status(exc.code))
+    return web.json_response(answer)
 
 
 #: Result ``code``s that are a 503 (no OS sandbox backend, so a step did not run)
@@ -251,6 +282,9 @@ async def handle_create_release_worktree(request: web.Request) -> web.Response:
     refused = await _ensure_repo()
     if refused is not None:
         return refused
+    if not repository.owner_chose():
+        # A fetch and a worktree land in its git directory: not into a checkout nobody chose.
+        return web.json_response(repository.not_chosen(), status=409)
     # Imported on first use, like ``handle_pod_token``: ``release_worktree`` pulls in
     # the dashboard checkout helpers and the sandbox layer, which a gateway running an
     # app that is off by default should not pay for at startup.
@@ -290,7 +324,7 @@ async def handle_create_release_worktree(request: web.Request) -> web.Response:
 async def _page_pod_action(
     request: web.Request, respond: Callable[[dict[str, Any]], Awaitable[web.Response]]
 ) -> web.Response:
-    """One fleet-row pod action: body ``{name}``, answered by ``agent_pod_api``'s verb.
+    """One fleet-row pod action: body ``{name, host?}``, answered by ``agent_pod_api``'s verb.
 
     The same verb the agent pod tools run, so a click and a tool call start, restart or
     stop a pod the same way, under the same per-name lock and checkout guard.
@@ -303,7 +337,12 @@ async def _page_pod_action(
             {"ok": False, "code": "invalid_body", "error": "body must be a JSON object"},
             status=400,
         )
-    return await respond({"worktree": body.get("name")})
+    # ``host`` is the host chosen in the rail; a pod on another host is refused by the
+    # one function that decides it (``hosts_seam.pod_host_refusal``).
+    verb_body: dict[str, Any] = {"worktree": body.get("name")}
+    if "host" in body:
+        verb_body["host"] = body["host"]
+    return await respond(verb_body)
 
 
 @agent_pod_api._require_enabled
@@ -458,7 +497,13 @@ async def handle_pod_relay(request: web.Request) -> web.Response:
         "success" if rc == 0 else "failure",
         resources=runtime._redact(" ".join(args[:2])),
     )
-    return web.json_response({"rc": rc, "stdout": stdout, "stderr": stderr})
+    answer: dict[str, Any] = {"rc": rc, "stdout": stdout, "stderr": stderr}
+    # The host's pod backend, so the sandboxed backend can say on a detached host that
+    # no memory, CPU or task limit is enforced (``pod_cli.host_backend``).
+    fact = pod_cli.gateway_backend()
+    if fact is not None:
+        answer["pod_backend"] = fact
+    return web.json_response(answer)
 
 
 def _redacted_logs(stdout: str) -> str:

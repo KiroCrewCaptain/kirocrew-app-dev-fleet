@@ -31,6 +31,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from ._host import blocking_pool
+from .app_name import APP_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +49,7 @@ __all__ = [
 MAX_WORKERS = 8
 
 #: The pool's thread names are ``dev-fleet_<n>``, its grower's ``dev-fleet_grow``.
-THREAD_NAME_PREFIX = "dev-fleet"
+THREAD_NAME_PREFIX = APP_NAME
 
 _lock = threading.Lock()
 _pool: ThreadPoolExecutor | None = None
@@ -77,7 +78,7 @@ def start_blocking_executor() -> None:
     try:
         blocking_executor()
     except Exception:  # noqa: BLE001 - the first blocking call builds it again
-        logger.warning("dev-fleet: the thread pool could not be built at start", exc_info=True)
+        logger.warning("%s: the thread pool could not be built at start", APP_NAME, exc_info=True)
 
 
 def stop_blocking_executor() -> None:

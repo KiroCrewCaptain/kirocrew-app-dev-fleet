@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from kiro_crew.testing.wait import async_wait_until
 from dev_fleet_sdk_starts import issued_plan
 
 from backend import (
@@ -154,11 +155,10 @@ def _run_cmd_queue(monkeypatch, results: list[tuple[int, str, str]]) -> list[lis
 
 async def _drain_run(rid: str) -> dict:
     """Let the _start_run worker task finish, then return its record."""
-    for _ in range(2000):
-        if runtime._RUNS[rid]["status"] != "running":
-            return runtime._RUNS[rid]
-        await asyncio.sleep(0)
-    raise AssertionError(f"run {rid} never left 'running'")
+    await async_wait_until(
+        lambda: runtime._RUNS[rid]["status"] != "running", describe=lambda: f"run {rid} never left 'running'"
+    )
+    return runtime._RUNS[rid]
 
 
 @pytest.fixture(autouse=True)

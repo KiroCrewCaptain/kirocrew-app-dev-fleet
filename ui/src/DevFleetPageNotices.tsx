@@ -1,28 +1,28 @@
 /**
- * What the Dev Fleet page shows between its header and the worktree table: the
- * how-to line, fleet totals, the inferred main checkout, the Switch back banner,
- * the restart and row-action failures, the host capability notes, the stat
- * cards and the disk-usage failure.
+ * What the Dev Fleet page shows between its header and the hosts and rows: the
+ * Switch back banner, the restart and row-action failures and the disk-usage
+ * failure. These stay in view.
+ *
+ * The standing notes (the serving install, pods unavailable, the gateway
+ * service, the inferred main checkout) explain the host rather than ask for an
+ * action, so they sit behind one chip in the toolbar and open in a panel under
+ * it (`DevFleetStandingNotes`).
  */
-import { type CSSProperties, type RefObject, type Dispatch, type SetStateAction } from 'react'
-import { Btn, StatCard } from './host/ui'
+import { type RefObject, type Dispatch, type SetStateAction } from 'react'
+import { Btn } from './host/ui'
 import { Clickable } from './host/ui'
 import { ErrorNotice } from './host/ui'
-import { Server, X, Undo2, Info, AlertTriangle } from 'lucide-react'
+import { X, Undo2, Info, AlertTriangle } from 'lucide-react'
 import { i18nT } from './i18n'
-import { i18nNodes } from './i18nNodes'
-import { fmtBytes } from './host/format'
-import { persistDismissedUndoKey, type Worktree, type UndoTarget, type FleetData } from './devFleetPageModel'
+import { persistDismissedUndoKey, type Worktree, type UndoTarget } from './devFleetPageModel'
 import { iconLabel } from './DevFleetPageRow'
 
-/** The notices between the page header and the worktree table. */
+/** The notices between the page header and the hosts and rows. */
 export function DevFleetPageNotices({
-  fleet, diskFailed, diskError, actionError, actionErrorRef, dismissActionError, gatewayError,
-  setGatewayError, setDismissedUndoKey, gatewayMutating, makeLive, wts, running, needsProv, undoTarget,
-  undoCurrent, undoKey, showUndoBanner, podsAvailable, podsReason, gatewayReason, servingReason, noFleet,
-  diskGb,
+  diskFailed, diskError, actionError, actionErrorRef, dismissActionError, gatewayError,
+  setGatewayError, setDismissedUndoKey, gatewayMutating, makeLive, undoTarget, undoCurrent, undoKey,
+  showUndoBanner, noFleet,
 }: {
-  fleet: FleetData | undefined
   diskFailed: boolean
   diskError: Error | null
   actionError: string | null
@@ -33,74 +33,14 @@ export function DevFleetPageNotices({
   setDismissedUndoKey: Dispatch<SetStateAction<string | null>>
   gatewayMutating: boolean
   makeLive: (w: Worktree | UndoTarget, opts?: { undo?: boolean }) => Promise<void>
-  wts: Worktree[]
-  running: number
-  needsProv: number
   undoTarget: UndoTarget | null
   undoCurrent: Worktree | null
   undoKey: string | null
   showUndoBanner: boolean
-  podsAvailable: boolean
-  podsReason: string | null
-  gatewayReason: string | null
-  servingReason: string | null
   noFleet: boolean
-  diskGb: string
 }) {
   return (
     <>
-      {/* The how-to describes row actions; with no readable fleet there are
-          no rows, and instructions for absent controls read as a broken page. */}
-      {!noFleet && (
-      <p className="text-[12.5px] text-muted leading-relaxed mt-3 mb-1">
-        {i18nNodes('pages.devFleetPage.row_actions_how_to', {
-          pull: <span className="text-text-strong">{i18nT('pages.devFleetPage.pull_build')}</span>,
-          pod: <span className="text-text-strong">{i18nT('pages.devFleetPage.pod_2')}</span>,
-          rebase: <span className="text-text-strong">{i18nT('pages.devFleetPage.rebase')}</span>,
-          prune: <span className="text-text-strong">{i18nT('pages.devFleetPage.prune')}</span>,
-        })}
-      </p>
-      )}
-      {/* Fleet-level totals: worktree disk, pod-home disk, and orphan
-          count — so "this needs cleaning" is legible where the operator
-          already is. Each figure renders only when the host could
-          measure it; the whole strip is hidden when none are present. */}
-      {!noFleet && fleet?.fleet_totals && (
-        fleet.fleet_totals.pod_home_bytes != null ||
-        (fleet.fleet_totals.orphan_pods != null && fleet.fleet_totals.orphan_pods > 0)
-      ) ? (
-        <div
-          data-testid="fleet-totals"
-          className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-[12px] leading-relaxed text-muted"
-          style={{ fontVariantNumeric: 'tabular-nums' } as CSSProperties}
-        >
-          {/* Worktree disk is intentionally absent here: the stat cards
-              below already show it, sourced from the async `/disk`
-              endpoint. Repeating it from a second measurement would give
-              one label two numbers. */}
-          {fleet.fleet_totals.pod_home_bytes != null ? (
-            <span title={i18nT('pages.devFleetPage.total_disk_used_by_running_pod_homes')}>
-              <Server size={12} className="lucide-inline" /> <span className="text-text-strong">{i18nT('pages.devFleetPage.pod_home_disk', { value: fmtBytes(fleet.fleet_totals.pod_home_bytes) })}</span>
-            </span>
-          ) : null}
-          {fleet.fleet_totals.orphan_pods != null && fleet.fleet_totals.orphan_pods > 0 ? (
-            <span title={i18nT('pages.devFleetPage.pod_homes_left_on_disk_with_no_live_pod')} style={{ color: 'var(--warn)' } as CSSProperties}>
-              <AlertTriangle size={12} className="lucide-inline" /> {i18nT('pages.devFleetPage.orphan_pods_label', { value: fleet.fleet_totals.orphan_pods })}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-      {!noFleet && fleet?.main_repo_inferred && fleet.main_repo && (
-        <div
-          role="note"
-          data-testid="inferred-main-checkout"
-          className="flex items-center gap-2 mt-2 text-[12px] leading-relaxed text-text-strong"
-        >
-          <Info size={13} className="lucide-inline shrink-0" />
-          <span>{i18nT('pages.devFleetPage.the_primary_checkout_this_fleet_is_discovered_fr')}:</span>
-          <code className="min-w-0 break-all rounded bg-bg-elevated px-1.5 py-0.5 text-text-strong select-text">{fleet.main_repo}</code>
-        </div>
-      )}
       {showUndoBanner && undoTarget && undoCurrent && (
         <div
           role="status"
@@ -158,54 +98,7 @@ export function DevFleetPageNotices({
           testId="devfleet-action-error"
         />
       </div>
-      {servingReason && (
-        <div
-          role="alert"
-          data-testid="serving-install-warning"
-          className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn-subtle px-3 py-2.5 mt-3 text-[12.5px] leading-relaxed text-warn-text"
-        >
-          <AlertTriangle size={14} className="lucide-inline shrink-0 mt-0.5" />
-          <div className="min-w-0">
-            {/* break-words: the two embedded install paths are unbroken
-                tokens and CSS does not wrap at '/'. */}
-            <span className="break-words">{servingReason}</span>
-          </div>
-        </div>
-      )}
-      {!podsAvailable && (
-        <div
-          role="note"
-          className="flex items-start gap-2 rounded-md border border-border bg-bg-elevated px-3 py-2.5 mt-3 text-[12.5px] leading-relaxed"
-        >
-          <Info size={14} className="lucide-inline shrink-0 mt-0.5 text-muted" />
-          <div className="min-w-0">
-            <span className="text-text-strong">{i18nT('pages.devFleetPage.pods_are_unavailable_on_this_host')}</span>{' '}
-            {podsReason ? <><span className="text-muted">{podsReason}</span>{' '}</> : null}
-            <span className="text-muted">{i18nT('pages.devFleetPage.pod_and_make_live_actions_are_hidden_everything')}</span>
-          </div>
-        </div>
-      )}
-      {gatewayReason && (
-        <div
-          role="note"
-          className="flex items-start gap-2 rounded-md border border-border bg-bg-elevated px-3 py-2.5 mt-3 text-[12.5px] leading-relaxed"
-        >
-          <Info size={14} className="lucide-inline shrink-0 mt-0.5 text-muted" />
-          <div className="min-w-0">
-            <span className="text-muted">{gatewayReason}</span>
-          </div>
-        </div>
-      )}
-      {/* Dashes, not zeros, whenever the fleet is unknown: "WORKTREES 0" is a
-          claim about a fleet that was never read, which is the same
-          false certainty the discovery fix exists to remove. */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 my-3.5">
-        <StatCard label={i18nT('pages.devFleetPage.running_pods')} value={noFleet ? '—' : running} accent={!noFleet} />
-        <StatCard label={i18nT('pages.devFleetPage.worktrees')} value={noFleet ? '—' : wts.length} />
-        <StatCard label={i18nT('pages.devFleetPage.needs_provision')} value={noFleet ? '—' : needsProv} />
-        <StatCard label={i18nT('pages.devFleetPage.disk_worktrees')} value={noFleet || diskFailed ? '—' : diskGb} />
-      </div>
-      {/* A failed /disk read shows "—" in the card (not the "…" that reads
+      {/* A failed /disk read shows "—" in the summary (not the "…" that reads
           as still measuring) and is named here. Read failure, nothing
           typed — hand-off on. */}
       {!noFleet && diskFailed && (
@@ -214,10 +107,79 @@ export function DevFleetPageNotices({
           message={diskError instanceof Error ? diskError.message : String(diskError)}
           variant="inline"
           askAgent
-          className="mb-3"
+          className="mt-3"
           testId="disk-error"
         />
       )}
     </>
+  )
+}
+
+/** The standing notes, each present only when the fleet reports it. */
+export interface StandingNotes {
+  /** Why the code being managed is not the code being run. A warning. */
+  servingReason: string | null
+  podsUnavailable: boolean
+  podsReason: string | null
+  /** Why Restart / Make live cannot drive the gateway. */
+  gatewayReason: string | null
+  /** The main checkout's path, when the backend inferred it. */
+  inferredRepo: string | null
+  /**
+   * Opens the Change dialog, where the found checkout is preselected and one Save makes it
+   * the owner's choice. Until then Dev Fleet writes nothing into it.
+   */
+  onChooseRepo?: () => void
+}
+
+export function standingNoteCount(n: StandingNotes): number {
+  return [!!n.servingReason, n.podsUnavailable, !!n.gatewayReason, !!n.inferredRepo].filter(Boolean).length
+}
+
+/** The panel that lists the standing notes. The serving-install warning comes
+ *  first: an older serving install also explains the other notes. */
+export function DevFleetStandingNotes({ notes, id }: { notes: StandingNotes; id: string }) {
+  if (standingNoteCount(notes) === 0) return null
+  return (
+    <div className="dfl-notes" id={id} role="region" aria-label={i18nT('pages.devFleetPage.notes')} data-testid="fleet-notes">
+      {notes.servingReason ? (
+        <div className="dfl-note-item" data-tone="warn" data-testid="serving-install-warning">
+          <AlertTriangle size={14} className="lucide-inline" aria-hidden style={{ color: 'var(--warn)' }} />
+          {/* The two embedded install paths are unbroken tokens; they wrap anywhere. */}
+          <span className="dfl-note-text">{notes.servingReason}</span>
+        </div>
+      ) : null}
+      {notes.podsUnavailable ? (
+        <div className="dfl-note-item" data-testid="pods-unavailable-note">
+          <Info size={14} className="lucide-inline" aria-hidden />
+          <span className="dfl-note-text">
+            <span style={{ color: 'var(--text)' }}>{i18nT('pages.devFleetPage.pods_are_unavailable_on_this_host')}</span>{' '}
+            {notes.podsReason ? <>{notes.podsReason}</> : null}
+          </span>
+        </div>
+      ) : null}
+      {notes.gatewayReason ? (
+        <div className="dfl-note-item" data-testid="gateway-service-note">
+          <Info size={14} className="lucide-inline" aria-hidden />
+          <span className="dfl-note-text">{notes.gatewayReason}</span>
+        </div>
+      ) : null}
+      {notes.inferredRepo ? (
+        <div className="dfl-note-item" data-testid="inferred-main-checkout">
+          <Info size={14} className="lucide-inline" aria-hidden />
+          <span className="dfl-note-text">
+            {i18nT('pages.devFleetPage.the_primary_checkout_this_fleet_is_discovered_fr')}:{' '}
+            <code className="dfl-note-code">{notes.inferredRepo}</code>{' '}
+            {/* Read only until chosen: no fetch, so "behind" counts are from the last one. */}
+            <span data-testid="inferred-main-checkout-not-fetched">{i18nT('pages.devFleetPage.inferred_not_fetched')}</span>
+          </span>
+          {notes.onChooseRepo ? (
+            <button type="button" className="dfl-link" onClick={notes.onChooseRepo} aria-haspopup="dialog" data-testid="inferred-main-checkout-choose">
+              {i18nT('pages.devFleetPage.change')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   )
 }

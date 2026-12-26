@@ -19,6 +19,8 @@ import tempfile
 from pathlib import Path
 
 from . import fleet_state, npm_preflight, repository, runtime
+from .app_name import APP_NAME, owned
+from . import checkout_lock, checkout_resolution
 from ._host import (
     GitHookScanError,
     dep_sync_module_path,
@@ -135,7 +137,7 @@ async def _sync() -> dict:
                     _task, proc = active
                     if proc is None or proc.returncode is None:
                         # Process still running (or not yet spawned) — genuine.
-                        return {"ok": False, "error": "sync already running", "run_id": _SYNC_RID}
+                        return {"ok": False, "code": "sync_already_running", "error": "sync already running", "run_id": _SYNC_RID}
                     # Process exited but worker hasn't written status yet.
                     # Wait briefly for the task's finally block to land the
                     # status write + cleanup, rather than starting a new sync
@@ -146,7 +148,7 @@ async def _sync() -> dict:
                     except asyncio.TimeoutError:
                         # Worker still cleaning up after 2s — refuse the new
                         # sync to avoid concurrent worktree writes.
-                        return {"ok": False, "error": "sync already running", "run_id": _SYNC_RID}
+                        return {"ok": False, "code": "sync_already_running", "error": "sync already running", "run_id": _SYNC_RID}
                     except Exception:
                         pass  # task raised during cleanup; safe to proceed
                 # Re-read status after giving the worker a chance to land it.
@@ -156,7 +158,54 @@ async def _sync() -> dict:
                     # Still stale after the wait — reconcile defensively.
                     run["status"] = "done"
                     run["exit_code"] = run.get("exit_code") or -1
-        return await _sync_start_locked()
+        # ``_SYNC_LOCK`` holds in this process only. Another process on the same
+        # checkout (a second app, a script) meets this one on the checkout's own file
+        # lock, held for the whole run and released when it ends, or on a crash.
+        # No run of this process is running by here (the checks above returned). A
+        # hold its run never gave back (a run reconciled as stale above, whose end
+        # never landed) is this process's own, so it goes before a new one is taken.
+        _release_sync_lock()
+        # Never on the running gateway's own source unless the owner named it.
+        own = await asyncio.to_thread(checkout_resolution.own_source_refusal)
+        if own is not None:
+            return own
+        try:
+            repo = repository._repo()
+        except repository.RepoUnavailable:
+            repo = ""
+        held = await asyncio.to_thread(checkout_lock.try_hold, repo, checkout_lock.SYNC, what="Pull+Build") if repo else None
+        if isinstance(held, checkout_lock.Busy):
+            return held.refusal("Pull+Build of this checkout")
+        global _SYNC_HELD
+        _SYNC_HELD = held
+        try:
+            result = await _sync_start_locked()
+        except BaseException:
+            _release_sync_lock()
+            raise
+        if not result.get("ok"):
+            _release_sync_lock()
+        return result
+
+
+#: The checkout's Pull+Build lock while this process's sync run holds it.
+_SYNC_HELD: checkout_lock.Held | None = None
+
+
+def _release_sync_lock() -> None:
+    """Release the checkout's Pull+Build lock, once, when this process's run ends."""
+    global _SYNC_HELD
+    held, _SYNC_HELD = _SYNC_HELD, None
+    if held is not None:
+        held.release()
+
+
+def _sync_finished() -> None:
+    """A sync run's terminal state: the disk cache is stale, and the lock goes."""
+    try:
+        fleet_state._disk_invalidate()
+    finally:
+        _release_sync_lock()
 
 
 def _venv_python(repo: str) -> Path | None:
@@ -329,8 +378,8 @@ async def _sync_start_locked() -> dict:
         # CodeQL's name-based secret heuristic on _TRUSTED_PATH for no
         # diagnostic gain.
         runtime.logger.warning(
-            "dev-fleet: %s'git' — no trusted-dir candidate passed vetting "
-            "and no override is set",
+            "%s: %s'git' — no trusted-dir candidate passed vetting "
+            "and no override is set", APP_NAME,
             runtime._UNRESOLVED_TOOL_PREFIX,
         )
         return {"ok": False, "error": runtime._unresolved_tool_message("git")}
@@ -508,7 +557,7 @@ async def _sync_start_locked() -> dict:
             }
         snap_dir: Path | None = None
         try:
-            snap_dir = Path(tempfile.mkdtemp(prefix="kirocrew-npm-preflight-"))
+            snap_dir = Path(tempfile.mkdtemp(prefix=owned("npm-preflight-")))
             snap = snap_dir / "npm_preflight.py"
             # The BYTES captured at import, not a copy of the file as it is now:
             # copying at sync time would execute whatever had been written to the
@@ -566,8 +615,8 @@ async def _sync_start_locked() -> dict:
         ]
     if locked_scripts:
         runtime.logger.info(
-            "dev-fleet: %s locked by a running process; substituting a "
-            "dependency-only sync for the editable reinstall",
+            "%s: %s locked by a running process; substituting a "
+            "dependency-only sync for the editable reinstall", APP_NAME,
             ", ".join(locked_scripts),
         )
         # mkdtemp, not a fixed path under the system temp dir: executing a script
@@ -576,7 +625,7 @@ async def _sync_start_locked() -> dict:
         # stdlib module the snapshot imports. mkdtemp is unguessable and 0o700.
         snapshot_dir: Path | None = None
         try:
-            snapshot_dir = Path(tempfile.mkdtemp(prefix="kirocrew-dep-sync-"))
+            snapshot_dir = Path(tempfile.mkdtemp(prefix=owned("dep-sync-")))
             dep_sync_snapshot = snapshot_dir / "dep_sync.py"
             shutil.copyfile(dep_sync_module_path(), dep_sync_snapshot)
         except OSError as exc:
@@ -641,9 +690,9 @@ async def _sync_start_locked() -> dict:
     # explicitly, the same way it already propagates KIROCREW_PROJECT_DIR.
     if not frontend_half:
         runtime.logger.info(
-            "dev-fleet: skipping the frontend build and dist staging -- this is "
+            "%s: skipping the frontend build and dist staging -- this is "
             "an edition checkout and the sync build cannot recompose the "
-            "edition; the shipped bundle is left in place"
+            "edition; the shipped bundle is left in place", APP_NAME
         )
     else:
         # Append the reinstall AND the rebuild. Whether they RUN is decided at
@@ -727,7 +776,7 @@ async def _sync_start_locked() -> dict:
         }
     runner_dir: Path | None = None
     try:
-        runner_dir = Path(tempfile.mkdtemp(prefix="kirocrew-sync-runner-"))
+        runner_dir = Path(tempfile.mkdtemp(prefix=owned("sync-runner-")))
         runner_snap = runner_dir / "sync_runner.py"
         # The BYTES captured at import, not a copy of the file as it is now.
         await asyncio.to_thread(runner_snap.write_bytes, runtime._SYNC_RUNNER_SOURCE)
@@ -810,8 +859,8 @@ async def _sync_start_locked() -> dict:
         # A dependency sync writes pip installs into the repo .venv and
         # `npm ci` into website/node_modules — both inside trees `du -sm`
         # measures — so it invalidates the disk cache the same way a
-        # provision run does.
-        on_finish=fleet_state._disk_invalidate,
+        # provision run does. Its end also releases the checkout's Pull+Build lock.
+        on_finish=_sync_finished,
     )
     _SYNC_RID = rid
     return {"ok": True, "run_id": rid}

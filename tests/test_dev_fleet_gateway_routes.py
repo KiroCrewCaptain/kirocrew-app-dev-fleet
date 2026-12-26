@@ -555,6 +555,11 @@ class TestTheBackendClient:
     def test_parse_state_without_a_service_object(self) -> None:
         assert pointer_broker._parse_state({"live": "/wt/live"}).service is None
 
+    def test_a_service_with_no_manual_command_is_read(self) -> None:
+        """Kiro Crew sends no command when the generic one would restart another gateway."""
+        state = pointer_broker._parse_state({"live": None, "service": {**_SERVICE, "manual_restart_command": None}})
+        assert state.service is not None and state.service.manual_restart_command is None
+
     @pytest.mark.parametrize(
         "service",
         [
@@ -566,7 +571,7 @@ class TestTheBackendClient:
             {**_SERVICE, "active": None},
             {**_SERVICE, "start_id": 123456789},
             {**_SERVICE, "reason": ["manual"]},
-            {**_SERVICE, "manual_restart_command": None},
+            {**_SERVICE, "manual_restart_command": 1},
             {k: v for k, v in _SERVICE.items() if k != "active"},
         ],
     )
@@ -606,6 +611,12 @@ class TestThePinnedGatewaysServiceObject:
         monkeypatch.setattr(service, "_foreground_backend", lambda: None)
         monkeypatch.setattr(service, "_live_user_unit_status", _status)
         monkeypatch.setattr(service, "_cached_gateway_start_id", _start_id)
+
+        async def _hits_other(_status: object) -> bool:
+            return False
+
+        # A Kiro Crew that also checks the manual restart command names this gateway.
+        monkeypatch.setattr(service, "_manual_restart_hits_another_gateway", _hits_other, raising=False)
 
     @pytest.mark.asyncio
     async def test_a_manual_restart_crosses_with_its_reason(self, monkeypatch) -> None:

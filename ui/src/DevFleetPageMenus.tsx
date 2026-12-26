@@ -161,7 +161,7 @@ export function MenuBtn({ items, trigger, busy, testId }: MenuBtnProps) {
           role="menu"
           aria-label={i18nT('pages.devFleetPage.more_actions')}
           data-placement={openUp ? 'up' : 'down'}
-          style={{ ...posStyle, zIndex: 4000, overflowY: 'auto', background: 'var(--card, #16161a)', border: '1px solid var(--border)', borderRadius: 10, padding: 4, minWidth: 168, boxShadow: '0 8px 24px rgba(0,0,0,0.45)' } as CSSProperties}
+          style={{ ...posStyle, zIndex: 4000, overflowY: 'auto', background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 10, padding: 4, minWidth: 168, boxShadow: '0 8px 24px rgba(0,0,0,0.45)' } as CSSProperties}
         >
           {visible.map((item, i) => (
             <Clickable
@@ -228,7 +228,7 @@ function ConfirmPopover({ popRef, title, desc, confirmLabel, posStyle, openUp, o
       aria-modal="true"
       aria-label={title}
       data-placement={openUp ? 'up' : 'down'}
-      style={{ ...posStyle, zIndex: 4000, overflowY: 'auto', background: 'var(--card, #16161a)', border: '1px solid var(--border)', borderRadius: 10, padding: '10px 12px', width: CONFIRM_W, boxShadow: '0 8px 24px rgba(0,0,0,0.45)', textAlign: 'left' as const } as CSSProperties}
+      style={{ ...posStyle, zIndex: 4000, overflowY: 'auto', background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 10, padding: '10px 12px', width: CONFIRM_W, boxShadow: '0 8px 24px rgba(0,0,0,0.45)', textAlign: 'left' as const } as CSSProperties}
     >
       <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 4 }}>{title}</div>
       <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.5, marginBottom: 9 }}>{desc}</div>

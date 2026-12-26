@@ -61,7 +61,7 @@ denies you the bus.
 ```
 pod_up     {"worktree": "<wt>"}   -> prose: port, base_url, checkout; no token
            (+ optional "memory": "16G", "cpu": "800%"; defaults 4G / 200%)
-           (+ optional "env": ["KIROCREW_KIRO_BIN=/abs/fake-kiro-cli"])
+           (+ optional "env": ["KIROCREW_BUNDLED_KAS_DIR=/abs/fake-engine-root"])
 pod_restart {"worktree": "<wt>"}  -> same handle, HOME KEPT (apps, config, models)
 pod_status {"worktree": "<wt>"}   -> status + port + health
 pod_ls     {}                     -> every pod active on this host
@@ -92,20 +92,21 @@ definition), and a read only the pod's owner may make (such as
 from this worktree's checkout, and every call is in the Security Event Log. On a Kiro
 Crew too old to send writes, every write is refused the same way.
 
-**Configuring a pod (the owner's step).** To test Crew's own engine (the bundle route):
+**The pod's engine.** Every chat in a pod runs Kiro Crew's own KAS engine; there is
+nothing to switch on. A fresh pod's gateway installs the worktree's pinned engine
+into the pod's data directory when it has none, unless the pod plane names an engine
+for every pod (`KIROCREW_POD_KAS_ENGINE_DIR`, fixed at `kirocrew pod install`).
+Check what a pod runs with
+`pod_api {"worktree": "<wt>", "method": "GET", "path": "/api/kas-bundle"}`.
 
-1. Start it with `pod_up {"worktree": "<wt>"}`.
-2. Ask the owner to set the config field in their own terminal:
-   `kirocrew pod api <wt> PATCH config/kirocrew --data '{"path": "agent.kas_bundle", "value": true}' --allow-write`.
-   PATCH takes one dotted `path` and its `value`, not a nested config object.
-3. Call `pod_restart {"worktree": "<wt>"}`. It keeps the pod's data directory,
-   so `config.json` survives and a restart-marked key such as `agent.kas_bundle`
-   takes effect.
-4. Confirm with `pod_api {"worktree": "<wt>", "method": "GET", "path": "/api/kas-bundle"}`.
-
-Windows has no `pod_restart`: the tool is refused there. `pod_down` then `pod_up`
-starts a fresh home and loses the config, so it cannot preserve this configuration.
-A source pod otherwise runs KAS through kiro-cli's relay.
+**Changing a pod's config (the owner's step).** `pod_api` only reads. To change a
+setting, ask the owner to run, in their own terminal,
+`kirocrew pod api <wt> PATCH config/kirocrew --data '{"path": "<dotted.key>", "value": <value>}' --allow-write`
+(PATCH takes one dotted `path` and its `value`, not a nested config object), then call
+`pod_restart {"worktree": "<wt>"}` for a restart-marked key: it keeps the pod's data
+directory, so `config.json` survives. Windows has no `pod_restart`: the tool is
+refused there, and `pod_down` then `pod_up` starts a fresh data directory, which
+loses the change.
 
 **Signing a pod in to Kiro (the owner's step).** A pod's Crew sign-in lives in the
 pod's own data directory. Check it with
@@ -116,13 +117,23 @@ is for pod `<wt>`**, not for their own Kiro Crew: the pod runs the worktree's co
 which can read the sign-in it stores.
 
 **Reproducing an agent error state.** A pod starts from the service manager's
-clean environment, so a `KIROCREW_KIRO_BIN` you export never reaches it. To see
-how the UI shows a broken kiro-cli (say one that prints `error: unexpected
-argument '--auth-method' found`), write a small executable script that prints that
-line to stderr and exits 2, then `pod_up` with `"env": ["KIROCREW_KIRO_BIN=<its
-absolute path>"]` (CLI: `kirocrew pod up <wt> --env KIROCREW_KIRO_BIN=<path>`).
-The pod boots even though that child cannot start, and the journal says so. Only
-`KIROCREW_KIRO_BIN` is accepted. The next `pod_up` without `env` clears it.
+clean environment, so a variable you export never reaches it. To make a pod's chats
+answer from a script instead of a model (say, to see how the UI shows a turn that
+ends on an error), write a fake engine root with the worktree's own interpreter:
+`<wt>/.venv/bin/python -m kiro_crew.testing.fake_kas_engine <dir>` prints the root's
+path. Its chats run Kiro Crew's packaged fake ACP backend. Add a reply script for that
+backend if the turn should fail (its shape is in the worktree's
+`src/kiro_crew/docs/scripted-test-model.md`), then `pod_up` with
+`"env": ["KIROCREW_BUNDLED_KAS_DIR=<the printed path>", "KIROCREW_FAKE_ACP_SCRIPT=<the script>"]`
+(CLI: `kirocrew pod up <wt> --env KIROCREW_BUNDLED_KAS_DIR=<path> --env KIROCREW_FAKE_ACP_SCRIPT=<path>`).
+`pod_up` refuses a root the pod's gateway would not run: one with no complete engine
+for the worktree's pin, or one an engine already in the package or the pod's data
+directory shadows. Only `KIROCREW_BUNDLED_KAS_DIR`, `KIROCREW_FAKE_ACP_SCRIPT` and
+`KIROCREW_DEV_FAKE_USAGE_FILE` are accepted, each an absolute path. The next `pod_up`
+without `env` clears them. A turn that rewrites history, or one an app starts, still
+needs a Kiro Crew sign-in in the pod; Recipe 4b of the worktree's
+`docs/guides/worktree-verification-recipes.md` shows the placeholder sign-in the
+owner can write into the pod's own home for that.
 
 Provisioning is minutes of work, so it is not one blocking call: `pod_up` refuses
 an unbuilt worktree, `pod_provision_start` starts the build and returns a run id,

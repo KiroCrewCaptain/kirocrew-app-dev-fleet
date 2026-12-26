@@ -22,6 +22,25 @@ from backend import repository, runtime, worktree_ops
 pytestmark = pytest.mark.asyncio
 
 
+def _sourced(checked):
+    """A ``_configured_main_repo_checked`` stub as the ``_configured_checked`` startup reads."""
+    def _f(failed=None):
+        path, whole = checked(failed)
+        return path, ("config" if path else ""), whole
+    return _f
+
+
+def _paired(discover):
+    """A ``_discover_main_repo`` stub as the ``_discover_with_source`` startup calls: the
+    configured path keeps its read's source, any other answer is an inferred one."""
+    def _f(configured=None, configured_source=""):
+        path = discover(configured)
+        if not path:
+            return "", ""
+        return path, ((configured_source or "config") if configured and path == configured else "discovered")
+    return _f
+
+
 @pytest.fixture
 def fresh_discovery(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     """An un-run discovery chain, with the git-touching warms counted not executed.
@@ -75,7 +94,7 @@ def _discovers(monkeypatch: pytest.MonkeyPatch, *results: str) -> list[int]:
         return pending.pop(0) if len(pending) > 1 else pending[0]
 
     monkeypatch.setattr(repository, "_configured_main_repo", lambda: "")
-    monkeypatch.setattr(repository, "_discover_main_repo", _discover)
+    monkeypatch.setattr(repository, "_discover_with_source", _paired(_discover))
     monkeypatch.setattr(repository, "_resolve_primary_checkout", lambda p: p)
     monkeypatch.setattr(repository, "_is_kirocrew_checkout", lambda p: True)
     monkeypatch.setattr(repository, "_repo_source_hint", lambda: "set dev_fleet.repo_path")
@@ -132,7 +151,7 @@ class TestTheLatchWaitsForAnAnswerWorthKeeping:
         """An embedded NUL follows the configured-path refusal, never a 500."""
         malformed = "/somewhere/kirocrew\x00bad"
         monkeypatch.setattr(
-            repository, "_configured_main_repo_checked", lambda failed=None: (malformed, True)
+            repository, "_configured_checked", _sourced(lambda failed=None: (malformed, True))
         )
         monkeypatch.setattr(repository, "_repo_source_hint", lambda: "set dev_fleet.repo_path")
         monkeypatch.setattr(runtime, "_trusted_bin", lambda _name: "git")
@@ -141,7 +160,7 @@ class TestTheLatchWaitsForAnAnswerWorthKeeping:
 
         assert repository.MAIN_REPO == malformed
         assert repository._DISCOVERY_DONE is True
-        with pytest.raises(repository.RepoUnreadable, match="not a Kiro Crew checkout"):
+        with pytest.raises(repository.RepoUnreadable, match="set by dev_fleet.repo_path"):
             repository._repo()
 
 
@@ -262,8 +281,8 @@ def _configured_tiers(monkeypatch: pytest.MonkeyPatch, *, valid: bool) -> dict:
     monkeypatch.setattr(repository, "_configured_main_repo", lambda: state["configured"])
     monkeypatch.setattr(
         repository,
-        "_configured_main_repo_checked",
-        lambda failed=None: (state["configured"], state["whole"]),
+        "_configured_checked",
+        _sourced(lambda failed=None: (state["configured"], state["whole"])),
     )
     monkeypatch.setattr(repository, "_resolve_primary_checkout", lambda p: p)
     monkeypatch.setattr(repository, "_is_kirocrew_checkout", lambda p: state["valid"])
@@ -275,7 +294,7 @@ def _configured_tiers(monkeypatch: pytest.MonkeyPatch, *, valid: bool) -> dict:
         # faithful to that contract rather than reading the state a second time.
         return state["configured"] if configured is None else configured
 
-    monkeypatch.setattr(repository, "_discover_main_repo", _discover)
+    monkeypatch.setattr(repository, "_discover_with_source", _paired(_discover))
     return state
 
 
@@ -361,7 +380,7 @@ class TestACorrectedPathIsNotFrozenBehindTheLatch:
             attempts.append(1)
             return repository._configured_main_repo()
 
-        monkeypatch.setattr(repository, "_discover_main_repo", _discover)
+        monkeypatch.setattr(repository, "_discover_with_source", _paired(_discover))
         await repository.ensure_main_repo_discovered()
         assert len(attempts) == 1
         assert repository._REPO_INVALID_MSG is not None
@@ -418,7 +437,7 @@ class TestAConfigReadThatFailedIsNotAConfigChange:
         monkeypatch.setattr(repository, "MAIN_REPO", "/opt/typo")
         monkeypatch.setattr(repository, "_LATCHED_CONFIGURED", "/opt/typo")
         monkeypatch.setattr(
-            repository, "_configured_main_repo_checked", lambda failed=None: ("", False)
+            repository, "_configured_checked", _sourced(lambda failed=None: ("", False))
         )
         assert repository._invalid_resolution_is_stale() is False
 
@@ -437,7 +456,7 @@ class TestAConfigReadThatFailedIsNotAConfigChange:
         monkeypatch.setattr(repository, "MAIN_REPO", "/opt/typo")
         monkeypatch.setattr(repository, "_LATCHED_CONFIGURED", "/opt/typo")
         monkeypatch.setattr(
-            repository, "_configured_main_repo_checked", lambda failed=None: ("", True)
+            repository, "_configured_checked", _sourced(lambda failed=None: ("", True))
         )
         assert repository._invalid_resolution_is_stale() is True
 
@@ -585,9 +604,9 @@ class TestTheUnreadableConfigIsNamedNotMistakenForAMissingCheckout:
         """A later whole read beside a resolved checkout must not keep the banner up."""
         monkeypatch.setattr(repository, "_REPO_CFG_UNREADABLE_MSG", "stale parse message")
         monkeypatch.setattr(
-            repository, "_configured_main_repo_checked", lambda failed=None: ("/opt/kc", True)
+            repository, "_configured_checked", _sourced(lambda failed=None: ("/opt/kc", True))
         )
-        monkeypatch.setattr(repository, "_discover_main_repo", lambda configured=None: "/opt/kc")
+        monkeypatch.setattr(repository, "_discover_with_source", _paired(lambda configured=None: "/opt/kc"))
         monkeypatch.setattr(repository, "_resolve_primary_checkout", lambda p: p)
         monkeypatch.setattr(repository, "_is_kirocrew_checkout", lambda p: True)
         monkeypatch.setattr(repository, "_repo_source_hint", lambda: "set dev_fleet.repo_path")
@@ -636,8 +655,8 @@ class TestAPartialReadAtDiscoveryLatchesNothing:
 
         monkeypatch.setattr(repository, "MAIN_REPO", "/opt/import-time-hint")
         monkeypatch.setattr(repository, "MAIN_REPO_INFERRED", True)
-        monkeypatch.setattr(repository, "_configured_main_repo_checked", _checked)
-        monkeypatch.setattr(repository, "_discover_main_repo", _discover)
+        monkeypatch.setattr(repository, "_configured_checked", _sourced(_checked))
+        monkeypatch.setattr(repository, "_discover_with_source", _paired(_discover))
         monkeypatch.setattr(repository, "_resolve_primary_checkout", lambda p: p)
         monkeypatch.setattr(repository, "_is_kirocrew_checkout", lambda p: True)
         await repository.ensure_main_repo_discovered()
@@ -673,8 +692,8 @@ class TestAPartialReadAtDiscoveryLatchesNothing:
         monkeypatch.setattr(repository, "MAIN_REPO", "/opt/latched-invalid")
         monkeypatch.setattr(repository, "_REPO_INVALID_MSG", "not a kirocrew checkout")
         monkeypatch.setattr(repository, "_invalid_resolution_is_stale", lambda: True)
-        monkeypatch.setattr(repository, "_configured_main_repo_checked", _checked)
-        monkeypatch.setattr(repository, "_discover_main_repo", lambda configured=None: "")
+        monkeypatch.setattr(repository, "_configured_checked", _sourced(_checked))
+        monkeypatch.setattr(repository, "_discover_with_source", _paired(lambda configured=None: ""))
         await repository.ensure_main_repo_discovered()
         assert len(reads) == 1
         assert repository.MAIN_REPO == ""
@@ -689,10 +708,10 @@ class TestAPartialReadAtDiscoveryLatchesNothing:
         resolves anything.
         """
         monkeypatch.setattr(
-            repository, "_configured_main_repo_checked", lambda failed=None: ("", True)
+            repository, "_configured_checked", _sourced(lambda failed=None: ("", True))
         )
         monkeypatch.setattr(
-            repository, "_discover_main_repo", lambda configured=None: "/opt/inferred-kirocrew"
+            repository, "_discover_with_source", _paired(lambda configured=None: "/opt/inferred-kirocrew")
         )
         monkeypatch.setattr(repository, "_resolve_primary_checkout", lambda p: p)
         monkeypatch.setattr(repository, "_is_kirocrew_checkout", lambda p: True)
@@ -718,10 +737,10 @@ class TestAPartialReadAtDiscoveryLatchesNothing:
 
         monkeypatch.setattr(
             repository,
-            "_configured_main_repo_checked",
-            lambda failed=None: ("/opt/named-by-operator", True),
+            "_configured_checked",
+            _sourced(lambda failed=None: ("/opt/named-by-operator", True)),
         )
-        monkeypatch.setattr(repository, "_discover_main_repo", _discover)
+        monkeypatch.setattr(repository, "_discover_with_source", _paired(_discover))
         monkeypatch.setattr(repository, "_resolve_primary_checkout", lambda p: p)
         monkeypatch.setattr(repository, "_is_kirocrew_checkout", lambda p: True)
         await repository.ensure_main_repo_discovered()
@@ -733,6 +752,67 @@ class TestAPartialReadAtDiscoveryLatchesNothing:
         self, monkeypatch
     ) -> None:
         """`dev_fleet_startup` and the tests call it with no argument, so that path stays."""
-        monkeypatch.setattr(repository, "_configured_main_repo", lambda: "/opt/from-the-file")
+        monkeypatch.setattr(repository, "_configured_checked", lambda failed=None: ("/opt/from-the-file", "config", True))
         assert repository._discover_main_repo() == "/opt/from-the-file"
         assert repository._discover_main_repo("/opt/handed-in") == "/opt/handed-in"
+
+
+class TestThePathAndItsSourceComeFromOneResolution:
+    """``MAIN_REPO`` and ``MAIN_REPO_SOURCE`` describe the same answer.
+
+    The checkout and its source were once read in two passes, and each pass read the
+    published record again. A choice republished between them gave the path of one
+    answer and the source of the next: the second read named another path, the source
+    fell through to ``discovered``, ``MAIN_REPO_INFERRED`` flipped to true and
+    ``own_source_refusal`` judged Pull+Build on a source this path never had.
+    """
+
+    @pytest.mark.parametrize(
+        "first, then",
+        [
+            ({"path": "/opt/chosen-on-page", "source": "chosen"}, {"path": "/opt/kc-own", "source": "own_source"}),
+            ({"path": "/opt/kc-own", "source": "own_source"}, {"path": "/opt/chosen-on-page", "source": "chosen"}),
+        ],
+    )
+    async def test_a_choice_republished_between_the_reads_moves_both_or_neither(
+        self, fresh_discovery, monkeypatch, first, then
+    ) -> None:
+        from backend import checkout_resolution
+
+        answers = [first]
+
+        def _published():
+            # The first read sees *first*; every read after it sees the republished one.
+            return answers.pop(0) if answers else then
+
+        monkeypatch.setattr(repository, "ROLE", "backend")
+        monkeypatch.setattr(repository, "MAIN_REPO_SOURCE", "")
+        monkeypatch.setattr(checkout_resolution, "published", _published)
+        monkeypatch.setattr(repository, "_configured_checked", lambda failed=None: ("", "", True))
+        monkeypatch.setattr(repository, "_resolve_primary_checkout", lambda p: p)
+        monkeypatch.setattr(repository, "_is_kirocrew_checkout", lambda p: True)
+        await repository.ensure_main_repo_discovered()
+        pair = {"path": repository.MAIN_REPO, "source": repository.MAIN_REPO_SOURCE}
+        assert pair == first
+        assert repository.MAIN_REPO_INFERRED is (first["source"] not in repository.OWNER_SOURCES)
+
+    async def test_the_configured_path_carries_the_source_of_its_own_read(
+        self, fresh_discovery, monkeypatch
+    ) -> None:
+        """The owner choosing on the page between the path read and a source read must
+        not label a ``dev_fleet.repo_path`` answer ``chosen`` (or the reverse)."""
+        reads = {"n": 0}
+
+        def _chosen() -> str:
+            reads["n"] += 1
+            return "" if reads["n"] == 1 else "/opt/chosen-later"
+
+        monkeypatch.delenv("KIROCREW_DEVFLEET_REPO", raising=False)
+        monkeypatch.setattr(repository, "_chosen_on_page", _chosen)
+        monkeypatch.setattr(
+            repository, "_load_dev_fleet_cfg_checked", lambda failed=None: ({"repo_path": "/opt/from-config"}, True)
+        )
+        monkeypatch.setattr(repository, "_resolve_primary_checkout", lambda p: p)
+        monkeypatch.setattr(repository, "_is_kirocrew_checkout", lambda p: True)
+        await repository.ensure_main_repo_discovered()
+        assert (repository.MAIN_REPO, repository.MAIN_REPO_SOURCE) == ("/opt/from-config", "config")

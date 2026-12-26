@@ -645,6 +645,9 @@ async def test_startup_starts_background_tasks_when_enabled(monkeypatch):
     monkeypatch.setattr(runtime_mod, "_run_cmd", AsyncMock(return_value=(0, "", "")))
     monkeypatch.setattr(fleet_state_mod, "_fleet_refresh", AsyncMock(return_value=None))
     monkeypatch.setattr(worktree_ops_mod, "_auto_prune_reaper", AsyncMock(return_value=None))
+    # The backend takes only the gateway's answer or the owner's setting, never the
+    # folder Kiro Crew runs from: name the checkout, as the owner would.
+    monkeypatch.setenv("KIROCREW_DEVFLEET_REPO", repository_mod._own_source_checkout() or "")
     app = mod.create_app()
     async with TestClient(TestServer(app)):
         assert mod._refresher_task is not None
@@ -819,7 +822,8 @@ async def test_sync_pip_uses_target_repo_venv(monkeypatch, tmp_path):
     assert pip_argvs[0][0] != _sys.executable
     # A dependency sync writes into the measured repo (.venv, node_modules),
     # so the run must carry the disk-cache invalidation hook.
-    assert captured["start_run_kw"].get("on_finish") is fleet_state_mod._disk_invalidate
+    # The run's end invalidates the disk cache and gives back the checkout's sync lock.
+    assert captured["start_run_kw"].get("on_finish") is worktree_ops_mod._sync_finished
 
 
 @pytest.mark.asyncio

@@ -36,6 +36,10 @@ import importlib
 from pathlib import Path
 from typing import Any, AsyncIterator
 
+#: The name the gateway knows this app by, which its audit rows are attributed to
+#: (``app_name``, the one place it is spelled).
+from .app_name import APP_NAME
+
 #: The public backend SDK package, the one host module this app names.
 SDK = "kiro_crew.apps.backend_sdk"
 
@@ -90,8 +94,6 @@ CLI_LEVELS: dict[str, int] = {
 #: this app says it needs them; like the CLI forms, they are stated here.
 ROUTE_LEVELS: dict[str, int] = {"GET /api/gateway/live-target service": 78}
 
-#: The name the gateway knows this app by, which its audit rows are attributed to.
-APP_NAME = "dev-fleet"
 
 #: The backend SDK names this app uses, each the gateway's own spelling.
 SDK_NAMES: tuple[str, ...] = (
@@ -173,6 +175,13 @@ def sdk(name: str) -> Any | None:
         return None
 
 
+def backend_sdk_level() -> int:
+    """The backend SDK's own ``SDK_LEVEL``: the gateway's App Kit level, read where no
+    context is bound (the spawned backend). 0 when the SDK cannot be imported."""
+    module = _sdk_module()
+    return _int_level(getattr(module, "SDK_LEVEL", 0)) if module is not None else 0
+
+
 def require_sdk(name: str) -> Any:
     """The backend SDK's *name*; raise :class:`HostUnavailable` when it is absent."""
     value = sdk(name)
@@ -208,6 +217,39 @@ SEAM_LEVELS: dict[str, int] = {
     "data_home": 26,
     "sealed_record": 54,
     "pods": 79,
+    "app_token": 5,
+    "gateway_origin": 5,
+    "aws_profiles": 39,
+}
+
+#: Context seams this app reads only where the gateway has them, and degrades without,
+#: with the level that publishes each. They sit above :data:`REQUIRED_SDK_LEVEL`, so a
+#: gateway below the level answers ``None`` for them and the app says what is missing.
+OPTIONAL_SEAM_LEVELS: dict[str, int] = {
+    # Hosts are offered from the level that brought pods on a host, attach and the saved
+    # key's sign-in together (111): below it the page says hosts need a newer Kiro Crew.
+    "hosts": 111,
+    "hosts.pod": 109,
+    "pods.cli": 107,
+    # ``ctx.hosts.pod(..., "up", ..., fetch_bases=)``: an older host's ``pod`` raises on
+    # the keyword, so it is passed only at this level (``remote_pods.up_takes_fetch_bases``).
+    "hosts.pod.fetch_bases": 109,
+    # Read by their keys, never gated: the lane row keys and the host's ``pods_offered``
+    # (``hosts.lane_rows``), and the ``ssh_attach`` lane with ``attach``, ``removal`` and the
+    # pods' key on an attached host (``hosts.attach``). A gateway below them sends none of
+    # the keys, and every reader falls back (``hosts_seam``).
+    "hosts.lane_rows": 109,
+    "hosts.attach": 110,
+    # Not in a Kiro Crew release yet. ``ctx.owner_actions``: a tool answers its envelope,
+    # and core's call reaches an own kind's route (``owner_actions``, ``owner_kinds``).
+    # Below it each such tool answers one line naming where on the page the owner does it.
+    "owner_actions": 113,
+    # The pods' Kiro API key on an attached host (``hosts_attach.key_fields``). Below it
+    # a pod there starts signed out and its row says that needs a newer Kiro Crew.
+    "hosts.attach_key": 114,
+    # ``ctx.require_owner(..., host_only=True)``: the machine's owner alone, a Shared Crew
+    # teammate refused. Below it a host-only route refuses everyone (:func:`require_owner`).
+    "require_owner.host_only": 115,
 }
 
 _ctx: Any = None
@@ -308,21 +350,42 @@ async def request_host_exec_grant(
     return answer if answer in ("granted", "asked") else ""
 
 
-async def require_owner(request: Any, operation: str) -> Any | None:
+#: What a host-only route answers on a gateway that cannot tell the machine's owner from
+#: a Shared Crew teammate.
+HOST_ONLY_NEEDS_NEWER = (
+    "Only the owner of this computer can do this, and this Kiro Crew cannot tell the owner "
+    "from a teammate. Update Kiro Crew."
+)
+
+
+async def require_owner(request: Any, operation: str, *, host_only: bool = False) -> Any | None:
     """``ctx.require_owner(request, operation)``: ``None`` for the dashboard owner.
 
     Otherwise the host's own refusal, the one its owner-only routes answer, with the
     denial audited as ``dev-fleet.<operation>``. It refuses every app token, this app's
     own included. With no context bound everyone is refused.
+
+    *host_only* is core's rule for the actions it keeps for the machine's owner (a
+    security setting, or one that destroys something for good): a Shared Crew teammate
+    is refused too. A gateway below ``require_owner.host_only`` lets a teammate through
+    the plain gate and cannot be asked, so there it refuses everyone.
     """
+    from aiohttp import web
+
     gate = seam("require_owner", level=SEAM_LEVELS["require_owner"])
     if not callable(gate):
-        from aiohttp import web
-
         return web.json_response(
             {"error": "owner authorization required", "code": "owner_only"}, status=403
         )
-    return await gate(request, operation)
+    if not host_only:
+        return await gate(request, operation)
+    if sdk_level() < OPTIONAL_SEAM_LEVELS["require_owner.host_only"]:
+        audit(operation, "denied", resources=str(getattr(request, "path", "")),
+              error="host_only_needs_newer")
+        return web.json_response(
+            {"error": HOST_ONLY_NEEDS_NEWER, "code": "owner_only", "ok": False}, status=403
+        )
+    return await gate(request, operation, host_only=True)
 
 
 def is_local_internal_caller(request: Any) -> bool:
@@ -448,3 +511,76 @@ def pods() -> Any | None:
     ``Refused`` or ``Failed`` class (``pods_seam`` reads them).
     """
     return seam("pods", level=SEAM_LEVELS["pods"])
+
+
+def pods_cli() -> Any | None:
+    """``ctx.pods`` when it can run the pod CLI outside the sandbox, else ``None``.
+
+    Probed on the seam itself: ``ctx.pods`` with callable ``cli_required`` and ``cli``
+    (Kiro Crew's ``apps/pods_cli.py``), on a gateway at the ``pods.cli`` App Kit level or above, the
+    level core publishes them at (``OPTIONAL_SEAM_LEVELS["pods.cli"]``). Whether a call
+    must go through it is ``cli_required()``, True only on a host whose pods are
+    detached processes (no ``systemd --user``). GATEWAY ONLY: the spawned backend binds
+    no context and gets ``None``.
+    """
+    seam_obj = pods()
+    if seam_obj is None or sdk_level() < OPTIONAL_SEAM_LEVELS["pods.cli"]:
+        return None
+    try:
+        ok = callable(getattr(seam_obj, "cli_required", None)) and callable(
+            getattr(seam_obj, "cli", None)
+        )
+    except Exception:  # noqa: BLE001 - a seam that cannot be read is not there
+        return None
+    return seam_obj if ok else None
+
+
+def hosts() -> Any | None:
+    """``ctx.hosts``: the remote hosts this app launched, through core's cloud launcher.
+
+    ``None`` with no context bound, on a gateway below the ``hosts`` level (which has no such
+    seam), or when the manifest does not declare ``permissions.hosts``. The seam checks
+    the declaration, the owner's approval, the enable and the owner's ``app_hosts``
+    limits on every call, and raises its ``Refused`` or ``Failed`` class (``hosts_seam``
+    reads them).
+    """
+    return seam("hosts", level=OPTIONAL_SEAM_LEVELS["hosts"])
+
+
+def aws_profiles() -> Any | None:
+    """``ctx.aws_profiles``: the owner's AWS profile registry (names and regions only).
+
+    ``None`` with no context bound, below level 39, or when the manifest declares no
+    ``hostData`` profile entry. Every method blocks; call it off the loop.
+    """
+    return seam("aws_profiles", level=SEAM_LEVELS["aws_profiles"])
+
+
+async def app_token() -> str:
+    """``ctx.app_token()``: this app's own token for a call to Kiro Crew's REST API.
+
+    The token middleware holds it to the routes ``permissions.api`` declares and the
+    owner approved, so it reaches nothing the app's page could not. ``""`` with no
+    context bound, when the gateway has none to give, or when the seam raises.
+    GATEWAY ONLY.
+    """
+    issue = seam("app_token", level=SEAM_LEVELS["app_token"])
+    if not callable(issue):
+        return ""
+    try:
+        token = await issue()
+    except Exception:  # noqa: BLE001 - no token is the answer, never a crash
+        return ""
+    return token if isinstance(token, str) else ""
+
+
+def gateway_origin() -> str:
+    """``ctx.gateway_origin()``: the gateway's loopback origin, or ``""`` when unknown."""
+    read = seam("gateway_origin", level=SEAM_LEVELS["gateway_origin"])
+    if not callable(read):
+        return ""
+    try:
+        origin = read()
+    except Exception:  # noqa: BLE001 - an unknown origin is no origin
+        return ""
+    return origin if isinstance(origin, str) else ""

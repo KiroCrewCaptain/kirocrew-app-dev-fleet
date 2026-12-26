@@ -74,7 +74,8 @@ from typing import Any
 
 from aiohttp import web
 
-from . import pods_seam
+from . import checkout_lock, cli_text, hosts_seam, pods_seam, remote_pods, repository
+from .app_name import API_PREFIX
 from ._host import IS_WINDOWS, audit, host_exec_granted, is_local_internal_caller
 from ._vendored import EnvOverrideError, parse_env_overrides
 
@@ -259,6 +260,100 @@ def _clean_env(body: dict[str, Any]) -> tuple[dict[str, str], web.Response | Non
         )
 
 
+def _host_refusal(host: Any) -> web.Response | None:
+    """The refusal for a pod call on a host other than this computer, or None.
+
+    ``hosts_seam.pod_host_refusal`` decides it, the one place that does, so a pod call
+    on another host answers the same sentence from every verb, button and tool.
+    """
+    refused = hosts_seam.pod_host_refusal(host)
+    if refused is None:
+        return None
+    return web.json_response(
+        {"ok": False, "code": refused["code"], "error": refused["error"]},
+        status=refused["status"],
+    )
+
+
+async def _remote(call: Awaitable[dict[str, Any]]) -> web.Response:
+    """Run one ``remote_pods`` call and answer it, or its refusal with its status."""
+    try:
+        return web.json_response(await call)
+    except hosts_seam.HostCallError as exc:
+        return web.json_response(
+            hosts_seam.refusal_body(exc), status=hosts_seam.status(exc.code)
+        )
+    except repository.RepoUnavailable as exc:
+        # The checkout is gone, moved or not set: the one sentence that says so and where
+        # it is changed, never the route's bare failure.
+        return repo_unavailable(str(exc))
+
+
+#: What a pod call on another host answers when it names an option only a pod on this
+#: computer takes.
+REMOTE_OPTIONS_UNSUPPORTED = (
+    "memory, cpu, env and sign_in apply to a pod on this computer only. A pod on another "
+    "host runs with that host's defaults and its own sign-in; leave them out."
+)
+
+
+def _remote_options_refusal(body: dict[str, Any], keys: tuple[str, ...]) -> web.Response | None:
+    if any(body.get(k) not in (None, "", []) for k in keys):
+        return web.json_response(
+            {"ok": False, "code": "remote_options_unsupported", "error": REMOTE_OPTIONS_UNSUPPORTED},
+            status=400,
+        )
+    return None
+
+
+#: What the provision calls answer for a pod on another host.
+REMOTE_PROVISION = (
+    "On another host, pod_up provisions the pod as part of its start. Call pod_up with "
+    "the host, then follow it with pod_status and the host until its phase reads up."
+)
+
+
+def _remote_provision() -> web.Response:
+    return web.json_response(
+        {"ok": False, "code": "remote_provision_is_part_of_up", "error": REMOTE_PROVISION},
+        status=409,
+    )
+
+
+#: ``pod_up``'s ``sign_in`` values, as ``kirocrew pod up --sign-in`` spells each.
+_SIGN_IN_FLAGS = {"host": "host", "api_key": "api-key", "host_login": "host-login", "none": "none"}
+
+#: What a pod start answers when this Kiro Crew's ``pod up`` has no ``--sign-in``.
+SIGN_IN_UNSUPPORTED = (
+    "Choosing a pod's sign-in needs a newer Kiro Crew. Leave out sign_in to start the "
+    "pod as before."
+)
+
+
+def _clean_sign_in(body: dict[str, Any]) -> tuple[str, web.Response | None]:
+    """The optional ``sign_in`` as the CLI flag value (``""`` when left out), or a 400."""
+    raw = body.get("sign_in")
+    if raw is None or raw == "":
+        return "", None
+    if not isinstance(raw, str) or raw not in _SIGN_IN_FLAGS:
+        return "", web.json_response(
+            {
+                "ok": False,
+                "code": "invalid_sign_in",
+                "error": "'sign_in' must be 'host_login', 'api_key', 'host' or 'none'",
+            },
+            status=400,
+        )
+    return _SIGN_IN_FLAGS[raw], None
+
+
+def _cli_lacks_sign_in(error: str) -> bool:
+    """Whether a ``pod up`` failure is an older CLI refusing the ``--sign-in`` flag."""
+    return "--sign-in" in error and (
+        "unrecognized arguments" in error or "invalid choice" in error
+    )
+
+
 async def _body(request: web.Request) -> tuple[dict[str, Any], web.Response | None]:
     """The request's JSON object, or a 400. A missing body reads as ``{}``."""
     if not request.can_read_body:
@@ -307,7 +402,7 @@ def _error_text(payload: dict[str, Any]) -> str:
     ``error-code-baseline`` bucket counts a spread body as unreadable to the static
     check, and this surface is small enough to state plainly.
     """
-    return str(payload.get("error") or "the pod operation did not complete")
+    return cli_text.relayed(str(payload.get("error") or ""), "the pod operation did not complete")
 
 
 async def _run_op(op: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
@@ -349,6 +444,22 @@ def repo_unavailable(error: str) -> web.Response:
         {"ok": False, "code": "repo_unavailable", "error": error},
         status=409,
     )
+
+
+def _op_failure(result: dict[str, Any], code: str) -> web.Response:
+    """The 409 of a pod action that did not run or did not complete.
+
+    An action another process's checkout lock held out keeps its own code,
+    ``busy_elsewhere``, and names the holder (``pid``, ``app``) when it is known; every
+    other failure answers *code*. The page and the agent tools read one or the other.
+    """
+    if result.get("code") == checkout_lock.BUSY_ELSEWHERE:
+        body: dict[str, Any] = {"ok": False, "code": checkout_lock.BUSY_ELSEWHERE, "error": _error_text(result)}
+        holder = checkout_lock.holder_view(result.get("holder"))
+        if holder:
+            body["holder"] = holder
+        return web.json_response(body, status=409)
+    return web.json_response({"ok": False, "code": code, "error": _error_text(result)}, status=409)
 
 
 def _repo_refusal(payload: dict[str, Any]) -> web.Response | None:
@@ -394,10 +505,22 @@ async def pod_up_response(body: dict[str, Any]) -> web.Response:
     env, err = _clean_env(body)
     if err is not None:
         return err
+    sign_in, err = _clean_sign_in(body)
+    if err is not None:
+        return err
+    refused = _host_refusal(body.get("host"))
+    if refused is not None:
+        return refused
+    if not hosts_seam.is_local(body.get("host")):
+        refused = _remote_options_refusal(body, ("memory", "cpu", "env", "sign_in"))
+        if refused is not None:
+            return refused
+        return await _remote(remote_pods.up(body["host"].strip(), name))
+    limits_and_env: dict[str, Any] = dict(limits)
     if env:
-        limits_and_env: dict[str, Any] = {**limits, "env": env}
-    else:
-        limits_and_env = dict(limits)
+        limits_and_env["env"] = env
+    if sign_in:
+        limits_and_env["sign_in"] = sign_in
     result = await _run_op(functools.partial(_ops()._pod_up, name, **limits_and_env))
     refusal = _repo_refusal(result)
     if refusal is not None:
@@ -409,9 +532,12 @@ async def pod_up_response(body: dict[str, Any]) -> web.Response:
         error=str(result.get("error") or ""),
     )
     if not result.get("ok"):
-        return web.json_response(
-            {"ok": False, "code": "pod_up_failed", "error": _error_text(result)}, status=409
-        )
+        if sign_in and _cli_lacks_sign_in(_error_text(result)):
+            return web.json_response(
+                {"ok": False, "code": "sign_in_unsupported", "error": SIGN_IN_UNSUPPORTED},
+                status=409,
+            )
+        return _op_failure(result, "pod_up_failed")
     return web.json_response(result)
 
 
@@ -438,6 +564,11 @@ async def pod_restart_response(body: dict[str, Any]) -> web.Response:
     limits, err = _clean_limits(body)
     if err is not None:
         return err
+    refused = _host_refusal(body.get("host"))
+    if refused is not None:
+        return refused
+    if not hosts_seam.is_local(body.get("host")):
+        return await _remote_restart(body, name)
     if IS_WINDOWS:
         # `pod restart` cannot keep a Windows pod's home, and the only Windows
         # restart there is (the dashboard button's down-then-up) deletes it. This
@@ -470,7 +601,19 @@ async def page_pod_restart_response(body: dict[str, Any]) -> web.Response:
     limits, err = _clean_limits(body)
     if err is not None:
         return err
+    refused = _host_refusal(body.get("host"))
+    if refused is not None:
+        return refused
+    if not hosts_seam.is_local(body.get("host")):
+        return await _remote_restart(body, name)
     return await _restart_response(name, limits)
+
+
+async def _remote_restart(body: dict[str, Any], name: str) -> web.Response:
+    refused = _remote_options_refusal(body, ("memory", "cpu"))
+    if refused is not None:
+        return refused
+    return await _remote(remote_pods.verb(body["host"].strip(), name, "restart"))
 
 
 async def _restart_response(name: str, limits: dict[str, Any]) -> web.Response:
@@ -486,10 +629,7 @@ async def _restart_response(name: str, limits: dict[str, Any]) -> web.Response:
         error=str(result.get("error") or ""),
     )
     if not result.get("ok"):
-        return web.json_response(
-            {"ok": False, "code": "pod_restart_failed", "error": _error_text(result)},
-            status=409,
-        )
+        return _op_failure(result, "pod_restart_failed")
     return web.json_response(result)
 
 
@@ -508,6 +648,12 @@ async def pod_down_response(body: dict[str, Any]) -> web.Response:
     name, err = _clean_name(body.get("worktree"))
     if err is not None:
         return err
+    refused = _host_refusal(body.get("host"))
+    if refused is not None:
+        return refused
+    if not hosts_seam.is_local(body.get("host")):
+        # Core's ``down`` also closes the pod's open link, if any.
+        return await _remote(remote_pods.verb(body["host"].strip(), name, "down"))
     result = await _run_op(functools.partial(_ops()._pod_down, name))
     refusal = _repo_refusal(result)
     if refusal is not None:
@@ -519,9 +665,7 @@ async def pod_down_response(body: dict[str, Any]) -> web.Response:
         error=str(result.get("error") or ""),
     )
     if not result.get("ok"):
-        return web.json_response(
-            {"ok": False, "code": "pod_down_failed", "error": _error_text(result)}, status=409
-        )
+        return _op_failure(result, "pod_down_failed")
     return web.json_response(result)
 
 
@@ -529,14 +673,19 @@ async def pod_down_response(body: dict[str, Any]) -> web.Response:
 @_require_enabled
 async def handle_pod_status(request: web.Request) -> web.Response:
     """GET /api/apps/dev-fleet/pod/status?worktree=<name> -- one pod's state."""
-    return await pod_status_response(request.query.get("worktree"))
+    return await pod_status_response(request.query.get("worktree"), request.query.get("host"))
 
 
-async def pod_status_response(worktree: Any) -> web.Response:
+async def pod_status_response(worktree: Any, host: Any = None) -> web.Response:
     """What ``GET pod/status`` answers for *worktree*, past its caller and enablement gates."""
     name, err = _clean_name(worktree)
     if err is not None:
         return err
+    refused = _host_refusal(host)
+    if refused is not None:
+        return refused
+    if not hosts_seam.is_local(host):
+        return await _remote(remote_pods.verb(str(host).strip(), name, "status"))
     result = await _run_op(functools.partial(_ops()._pod_status, name))
     refusal = _repo_refusal(result)
     if refusal is not None:
@@ -552,11 +701,16 @@ async def pod_status_response(worktree: Any) -> web.Response:
 @_require_enabled
 async def handle_pod_list(request: web.Request) -> web.Response:
     """GET /api/apps/dev-fleet/pod/list -- every pod active on this host."""
-    return await pod_list_response()
+    return await pod_list_response(request.query.get("host"))
 
 
-async def pod_list_response() -> web.Response:
+async def pod_list_response(host: Any = None) -> web.Response:
     """What ``GET pod/list`` answers, past its caller and enablement gates."""
+    refused = _host_refusal(host)
+    if refused is not None:
+        return refused
+    if not hosts_seam.is_local(host):
+        return await _remote(_remote_host_pods(str(host).strip()))
     result = await _run_op(_ops()._pod_ls)
     refusal = _repo_refusal(result)
     if refusal is not None:
@@ -565,7 +719,28 @@ async def pod_list_response() -> web.Response:
         return web.json_response(
             {"ok": False, "code": "pod_list_failed", "error": _error_text(result)}, status=409
         )
+    # Every other host's pods, by name, after this computer's. A failed read of them
+    # is named, never a failure of the local list.
+    try:
+        remote = await remote_pods.listing()
+        result = {**result, "remote": remote}
+    except hosts_seam.HostCallError as exc:
+        result = {**result, "remote": [], "remote_error": exc.text}
     return web.json_response(result)
+
+
+async def _remote_host_pods(job_id: str) -> dict[str, Any]:
+    """The pods Dev Fleet runs on host *job_id*, each with its state (one call each)."""
+    pods = []
+    for row in await remote_pods.listing():
+        if row["host"] != job_id:
+            continue
+        try:
+            state = await remote_pods.verb(job_id, row["name"], "status")
+        except hosts_seam.HostCallError as exc:
+            state = {"name": row["name"], "status": "unknown", "error": exc.text}
+        pods.append({**state, "host": job_id, "host_name": row["host_name"]})
+    return {"ok": True, "host": job_id, "pods": pods}
 
 
 #: Longest method name ``pod_api`` accepts; the seam itself names the methods it sends.
@@ -614,6 +789,15 @@ async def pod_api_response(body: dict[str, Any]) -> web.Response:
         return _pod_api_refusal(
             "invalid_body", f"'body' must be JSON text of at most {_MAX_POD_API_BODY}"
         )
+    refused = _host_refusal(body.get("host"))
+    if refused is not None:
+        return refused
+    if not hosts_seam.is_local(body.get("host")):
+        if method.upper() not in ("GET", "HEAD") or payload is not None:
+            return _pod_api_refusal(
+                "invalid_method", "A pod on another host is read with GET or HEAD only"
+            )
+        return await _remote_api(body["host"].strip(), name, method, path)
     result = await _run_op(functools.partial(_ops()._pod_api, name, method, path, payload))
     refusal = _repo_refusal(result)
     if refusal is not None:
@@ -639,6 +823,27 @@ async def pod_api_response(body: dict[str, Any]) -> web.Response:
     )
 
 
+async def _remote_api(job_id: str, name: str, method: str, path: str) -> web.Response:
+    """``pod_api`` on host *job_id*: the answer in the local shape, or the seam's refusal."""
+    try:
+        answer = await remote_pods.api(job_id, name, method, path)
+    except hosts_seam.HostCallError as exc:
+        return web.json_response(
+            {"ok": False, "code": f"pod_api_{exc.code}", "error": exc.text},
+            status=hosts_seam.status(exc.code),
+        )
+    return web.json_response(
+        {
+            "ok": True,
+            "host": job_id,
+            "status": answer["status"],
+            "method": method,
+            "path": path,
+            "body": answer["body"],
+        }
+    )
+
+
 async def pod_provision_start_response(body: dict[str, Any]) -> web.Response:
     """Start provisioning a worktree (venv + SPA build) in the background.
 
@@ -650,6 +855,11 @@ async def pod_provision_start_response(body: dict[str, Any]) -> web.Response:
     name, err = _clean_name(body.get("worktree"))
     if err is not None:
         return err
+    refused = _host_refusal(body.get("host"))
+    if refused is not None:
+        return refused
+    if not hosts_seam.is_local(body.get("host")):
+        return _remote_provision()
     result = await _run_op(functools.partial(_ops()._pod_provision, name))
     refusal = _repo_refusal(result)
     if refusal is not None:
@@ -680,6 +890,11 @@ async def pod_provision_status_response(body: dict[str, Any]) -> web.Response:
     name, err = _clean_name(body.get("worktree"))
     if err is not None:
         return err
+    refused = _host_refusal(body.get("host"))
+    if refused is not None:
+        return refused
+    if not hosts_seam.is_local(body.get("host")):
+        return _remote_provision()
     run_id = body.get("run_id")
     if not isinstance(run_id, str) or not run_id or len(run_id) > 64:
         return web.json_response(
@@ -713,8 +928,8 @@ def register_routes(app: web.Application) -> None:
     listed as a prefix: a future route under it must be admitted on purpose rather
     than inherit the internal-secret grant by sitting in the same directory.
     """
-    app.router.add_post("/api/apps/dev-fleet/pod/up", handle_pod_up)
-    app.router.add_post("/api/apps/dev-fleet/pod/restart", handle_pod_restart)
-    app.router.add_post("/api/apps/dev-fleet/pod/down", handle_pod_down)
-    app.router.add_get("/api/apps/dev-fleet/pod/status", handle_pod_status)
-    app.router.add_get("/api/apps/dev-fleet/pod/list", handle_pod_list)
+    app.router.add_post(f"{API_PREFIX}/pod/up", handle_pod_up)
+    app.router.add_post(f"{API_PREFIX}/pod/restart", handle_pod_restart)
+    app.router.add_post(f"{API_PREFIX}/pod/down", handle_pod_down)
+    app.router.add_get(f"{API_PREFIX}/pod/status", handle_pod_status)
+    app.router.add_get(f"{API_PREFIX}/pod/list", handle_pod_list)
