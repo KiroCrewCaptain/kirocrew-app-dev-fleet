@@ -63,7 +63,7 @@ describe('DevFleetPage Restore installed build', () => {
   it('is persistent while pinned, confirms, and posts to the gateway route', async () => {
     const posts = serve(
       fleetWith({ live_target_pinned: true, gateway_service_active: false }),
-      { ok: true, restored: true, staged_only: true, notice: 'The live target is cleared.' },
+      { ok: true, restored: true, staged_only: true },
     )
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
     const note = await screen.findByTestId('restore-installed-build')
@@ -225,5 +225,52 @@ describe('DevFleetPage Restore installed build', () => {
     })
     const err = await screen.findByTestId('gateway-restart-error')
     expect(err).toHaveTextContent('no record of the installed build')
+  })
+})
+
+describe('DevFleetPage pending restore: no restart Kiro Crew refuses', () => {
+  const desktopNotice =
+    'Restore stops using the worktree. To finish, quit the Kiro Crew desktop app, then open a terminal '
+    + '(not one inside a worktree folder) and run `kirocrew restart`. The dashboard stays on the worktree until you do.'
+
+  it("shows Kiro Crew's own notice in the reminder, with the command set apart", async () => {
+    serve(
+      fleetWith({ live_target_pinned: true, gateway_service_active: false }),
+      { ok: true, restored: true, staged_only: true, manual_restart: 'kirocrew restart', notice: desktopNotice },
+    )
+    renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
+    const note = await screen.findByTestId('restore-installed-build')
+    fireEvent.click(within(note).getByRole('button', { name: 'Restore installed build' }))
+    const dialog = await screen.findByRole('dialog')
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Stop using worktree' }))
+    })
+    const pending = await screen.findByTestId('restore-installed-pending')
+    expect(pending).toHaveTextContent('quit the Kiro Crew desktop app, then open a terminal')
+    expect(pending).not.toHaveTextContent('Still running the worktree')
+    expect(within(pending).getByText('kirocrew restart').tagName).toBe('CODE')
+  })
+
+  it('falls back to the generic reminder when the answer carries no notice', async () => {
+    serve(fleetWith({ live_target_pinned: false, restore_restart_pending: true }))
+    renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
+    const pending = await screen.findByTestId('restore-installed-pending')
+    expect(pending).toHaveTextContent('Still running the worktree. To finish, run kirocrew restart outside any worktree folder.')
+  })
+
+  it('offers no Restart while a restore waits on a manual restart', async () => {
+    // A foreground gateway reports its service as active, but Kiro Crew refuses every
+    // in-place restart until the owner restarts by hand (code restore_pending).
+    serve(fleetWith({ live_target_pinned: false, restore_restart_pending: true, gateway_service_active: true }))
+    renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
+    await screen.findByTestId('restore-installed-pending')
+    expect(screen.queryByRole('button', { name: 'Restart gateway' })).toBeNull()
+    expect(screen.queryByText('Restart')).toBeNull()
+  })
+
+  it('still offers Restart on the same host when nothing is pending', async () => {
+    serve(fleetWith({ live_target_pinned: false, restore_restart_pending: false, gateway_service_active: true }))
+    renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
+    expect(await screen.findByRole('button', { name: 'Restart gateway' })).toBeInTheDocument()
   })
 })

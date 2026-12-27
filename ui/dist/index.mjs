@@ -2395,11 +2395,12 @@ function DetailPanel({ w, d, busy, refreshing, onRemove, onLoadLogs, logs, logsL
 	});
 }
 /** A worktree row's action buttons, its row menu and the rebase result chip. */
-function DevFleetRowActions({ w, fleet, busy, rebaseResult, syncRun, gatewayMutating, liveStateUnknown, stagedWorktree, liveWorktree, dismissRebaseResult, act, launchQa, provision, syncMain, rebaseWorktree, restartGateway, makeLive, podsAvailable, removeByName, onHost, hostNoPods }) {
+function DevFleetRowActions({ w, fleet, busy, rebaseResult, syncRun, gatewayMutating, liveStateUnknown, stagedWorktree, liveWorktree, dismissRebaseResult, act, launchQa, provision, syncMain, rebaseWorktree, restartGateway, makeLive, restorePending = false, podsAvailable, removeByName, onHost, hostNoPods }) {
+	const restartsHere = !!fleet?.gateway_service_active && !restorePending;
 	if (w.is_main) {
 		const out = [/* @__PURE__ */ jsx(ConfirmBtn, {
 			title: i18nT("pages.devFleetPage.pull_build_main"),
-			desc: fleet?.gateway_service_active ? i18nT("pages.devFleetPage.pulls_main_rebuilds_then_restarts_keep_page_open") : i18nT("pages.devFleetPage.pulls_main_and_rebuilds_6_min_does_not_restart"),
+			desc: restartsHere ? i18nT("pages.devFleetPage.pulls_main_rebuilds_then_restarts_keep_page_open") : i18nT("pages.devFleetPage.pulls_main_and_rebuilds_6_min_does_not_restart"),
 			confirmLabel: i18nT("pages.devFleetPage.start"),
 			onConfirm: () => syncMain(),
 			btn: { disabled: !!busy["__syncmain"] || syncRun?.status === "running" || gatewayMutating },
@@ -2408,7 +2409,7 @@ function DevFleetRowActions({ w, fleet, busy, rebaseResult, syncRun, gatewayMuta
 				className: "lucide-inline"
 			}), busy["__syncmain"] || syncRun?.status === "running" ? i18nT("pages.devFleetPage.building") : i18nT("pages.devFleetPage.pull_build_2"))
 		}, "sync")];
-		const showRestart = !!fleet?.gateway_service_active;
+		const showRestart = restartsHere;
 		const showCancel = !!w.is_live && !!stagedWorktree;
 		if (showRestart && showCancel) out.push(/* @__PURE__ */ jsx(MenuBtn, { items: [{
 			label: i18nT("pages.devFleetPage.restart"),
@@ -2970,8 +2971,16 @@ function DevFleetProvStepper({ w, prov, provLogOpen, dismissProv, toggleProvLog 
 	});
 }
 // src/DevFleetPageNotices.tsx
+var CODE_CLASS = "break-all rounded bg-bg px-1.5 py-0.5 text-text-strong select-text";
+/** *text* with each `backticked` span set apart as code, so the command can be copied. */
+function withCode(text) {
+	return text.split("`").map((part, i) => i % 2 === 1 ? /* @__PURE__ */ jsx("code", {
+		className: CODE_CLASS,
+		children: part
+	}, i) : /* @__PURE__ */ jsx("span", { children: part }, i));
+}
 /** The notices between the page header and the hosts and rows. */
-function DevFleetPageNotices({ diskFailed, diskError, actionError, actionErrorRef, dismissActionError, gatewayError, setGatewayError, setDismissedUndoKey, gatewayMutating, makeLive, pinned, restoreInstalled, restorePending, restoreDismissed, setRestoreDismissed, restartCmd, undoTarget, undoCurrent, undoKey, showUndoBanner, noFleet }) {
+function DevFleetPageNotices({ diskFailed, diskError, actionError, actionErrorRef, dismissActionError, gatewayError, setGatewayError, setDismissedUndoKey, gatewayMutating, makeLive, pinned, restoreInstalled, restorePending, restoreDismissed, setRestoreDismissed, restartCmd, restoreNotice, undoTarget, undoCurrent, undoKey, showUndoBanner, noFleet }) {
 	const [pendingBefore, pendingAfter] = i18nT("pages.devFleetPage.restore_installed_restart_pending", { cmd: "\n" }).split("\n");
 	return /* @__PURE__ */ jsxs(Fragment, { children: [
 		pinned && !restorePending && /* @__PURE__ */ jsxs("div", {
@@ -3011,16 +3020,16 @@ function DevFleetPageNotices({ diskFailed, diskError, actionError, actionErrorRe
 					className: "lucide-inline h-4 w-4 shrink-0 text-muted",
 					"aria-hidden": true
 				}),
-				/* @__PURE__ */ jsxs("span", {
+				/* @__PURE__ */ jsx("span", {
 					className: "min-w-0 flex-1 break-words",
-					children: [
+					children: restoreNotice ? withCode(restoreNotice) : /* @__PURE__ */ jsxs(Fragment, { children: [
 						pendingBefore,
 						/* @__PURE__ */ jsx("code", {
-							className: "break-all rounded bg-bg px-1.5 py-0.5 text-text-strong select-text",
+							className: CODE_CLASS,
 							children: restartCmd
 						}),
 						pendingAfter
-					]
+					] })
 				}),
 				/* @__PURE__ */ jsx(Clickable, {
 					"aria-label": i18nT("pages.devFleetPage.dismiss"),
@@ -3686,6 +3695,7 @@ var actionProps = (w, c) => ({
 	rebaseWorktree: c.rebaseWorktree,
 	restartGateway: c.restartGateway,
 	makeLive: c.makeLive,
+	restorePending: !!c.restorePending,
 	podsAvailable: c.podsAvailable,
 	removeByName: c.removeByName,
 	onHost: c.onHost,
@@ -8325,6 +8335,7 @@ function DevFleetPage() {
 	const [restoreStaged, setRestoreStaged] = useState(false);
 	const [restoreDismissed, setRestoreDismissed] = useState(false);
 	const [restoreRestartCmd, setRestoreRestartCmd] = useState(null);
+	const [restoreNotice, setRestoreNotice] = useState(null);
 	const restorePending = restoreStaged || fleet?.restore_restart_pending === true;
 	useEffect(() => {
 		if (fleet?.restore_restart_pending === true) setRestoreStaged(false);
@@ -8698,7 +8709,7 @@ function DevFleetPage() {
 				});
 				setFlag("__syncmain", false);
 				if (okRun) {
-					if (fleet?.gateway_service_active) {
+					if (fleet?.gateway_service_active && !restorePending) {
 						notify(i18nT("pages.devFleetPage.build_finished_restarting_gateway"), { type: "success" });
 						setRestarting(true);
 						setGatewayError(null);
@@ -9495,6 +9506,7 @@ function DevFleetPage() {
 			if (r.staged_only) {
 				setRestoreDismissed(false);
 				setRestoreRestartCmd(r.manual_restart ?? null);
+				setRestoreNotice(r.notice || null);
 				setRestoreStaged(true);
 				setFlag(flag, false);
 				invalidateFleet();
@@ -9864,6 +9876,7 @@ function DevFleetPage() {
 		removeWorktree,
 		loadPodLogs,
 		relTime,
+		restorePending,
 		changeCheckout: () => setCheckoutOpen(true),
 		fetchBases,
 		setFetchBasesOn
@@ -10232,6 +10245,7 @@ function DevFleetPage() {
 							restoreDismissed,
 							setRestoreDismissed,
 							restartCmd: fleet?.manual_restart || restoreRestartCmd || "kirocrew restart",
+							restoreNotice,
 							undoTarget,
 							undoCurrent,
 							undoKey,

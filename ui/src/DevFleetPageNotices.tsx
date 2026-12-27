@@ -17,11 +17,20 @@ import { i18nT } from './i18n'
 import { persistDismissedUndoKey, type Worktree, type UndoTarget } from './devFleetPageModel'
 import { iconLabel } from './DevFleetPageRow'
 
+const CODE_CLASS = 'break-all rounded bg-bg px-1.5 py-0.5 text-text-strong select-text'
+
+/** *text* with each `backticked` span set apart as code, so the command can be copied. */
+function withCode(text: string) {
+  return text.split('`').map((part, i) => (i % 2 === 1
+    ? <code key={i} className={CODE_CLASS}>{part}</code>
+    : <span key={i}>{part}</span>))
+}
+
 /** The notices between the page header and the hosts and rows. */
 export function DevFleetPageNotices({
   diskFailed, diskError, actionError, actionErrorRef, dismissActionError, gatewayError,
   setGatewayError, setDismissedUndoKey, gatewayMutating, makeLive, pinned, restoreInstalled,
-  restorePending, restoreDismissed, setRestoreDismissed, restartCmd, undoTarget, undoCurrent, undoKey,
+  restorePending, restoreDismissed, setRestoreDismissed, restartCmd, restoreNotice, undoTarget, undoCurrent, undoKey,
   showUndoBanner, noFleet,
 }: {
   diskFailed: boolean
@@ -42,6 +51,8 @@ export function DevFleetPageNotices({
   setRestoreDismissed: Dispatch<SetStateAction<boolean>>
   /** The restart command the gateway names. */
   restartCmd: string
+  /** Kiro Crew's own sentence for finishing the restore on this host, when it sent one. */
+  restoreNotice?: string | null
   undoTarget: UndoTarget | null
   undoCurrent: Worktree | null
   undoKey: string | null
@@ -84,9 +95,13 @@ export function DevFleetPageNotices({
         >
           <Info className="lucide-inline h-4 w-4 shrink-0 text-muted" aria-hidden />
           <span className="min-w-0 flex-1 break-words">
-            {pendingBefore}
-            <code className="break-all rounded bg-bg px-1.5 py-0.5 text-text-strong select-text">{restartCmd}</code>
-            {pendingAfter}
+            {restoreNotice
+              ? withCode(restoreNotice)
+              : <>
+                  {pendingBefore}
+                  <code className={CODE_CLASS}>{restartCmd}</code>
+                  {pendingAfter}
+                </>}
           </span>
           <Clickable
             aria-label={i18nT('pages.devFleetPage.dismiss')}

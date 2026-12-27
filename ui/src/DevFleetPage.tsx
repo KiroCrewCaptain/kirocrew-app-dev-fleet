@@ -351,6 +351,10 @@ export default function DevFleetPage() {
   const [restoreStaged, setRestoreStaged] = useState(false)
   const [restoreDismissed, setRestoreDismissed] = useState(false)
   const [restoreRestartCmd, setRestoreRestartCmd] = useState<string | null>(null)
+  // Kiro Crew's own sentence for finishing this host's restore: on a desktop-app host
+  // it says to quit the app first, which the generic reminder cannot know. Held for
+  // this page load only; after a reload the reminder falls back to the generic text.
+  const [restoreNotice, setRestoreNotice] = useState<string | null>(null)
   const restorePending = restoreStaged || fleet?.restore_restart_pending === true
   useEffect(() => {
     if (fleet?.restore_restart_pending === true) setRestoreStaged(false)
@@ -724,7 +728,9 @@ export default function DevFleetPage() {
           // The restart POST fires even after unmount (navigate-away during the
           // build): losing it would strand the user on a stale gateway. The
           // route-independent awaitGatewayBackGlobal handles the reload.
-          if (fleet?.gateway_service_active) {
+          // Not while a restore waits on a manual restart: Kiro Crew refuses every
+          // in-place restart then (code restore_pending).
+          if (fleet?.gateway_service_active && !restorePending) {
             notify(i18nT('pages.devFleetPage.build_finished_restarting_gateway'), { type: 'success' })
             setRestarting(true)
             setGatewayError(null)
@@ -1406,6 +1412,7 @@ export default function DevFleetPage() {
       if (r.staged_only) {
         setRestoreDismissed(false)
         setRestoreRestartCmd(r.manual_restart ?? null)
+        setRestoreNotice(r.notice || null)
         setRestoreStaged(true)
         setFlag(flag, false)
         invalidateFleet()
@@ -1679,7 +1686,7 @@ export default function DevFleetPage() {
     setSyncLogOpen, dismissSync, dismissProv, toggleProvLog, rebaseResult, dismissRebaseResult, gatewayMutating,
     liveStateUnknown, stagedWorktree, liveWorktree, podsAvailable, act, launchQa, provision, syncMain,
     rebaseWorktree, restartGateway, makeLive, toggleExpand, removeByName, removeWorktree, loadPodLogs, relTime,
-    changeCheckout: () => setCheckoutOpen(true), fetchBases, setFetchBasesOn,
+    restorePending, changeCheckout: () => setCheckoutOpen(true), fetchBases, setFetchBasesOn,
   }
   // A remote host chosen in the rail: Start pod is offered while that host takes pods,
   // whatever this computer can run or has built (the host builds the pod). A gateway
@@ -1898,6 +1905,7 @@ export default function DevFleetPage() {
               restoreInstalled={restoreInstalled} restorePending={restorePending}
               restoreDismissed={restoreDismissed} setRestoreDismissed={setRestoreDismissed}
               restartCmd={fleet?.manual_restart || restoreRestartCmd || 'kirocrew restart'}
+              restoreNotice={restoreNotice}
               undoTarget={undoTarget} undoCurrent={undoCurrent} undoKey={undoKey}
               showUndoBanner={showUndoBanner} noFleet={noFleet}
             />

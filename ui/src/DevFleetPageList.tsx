@@ -68,6 +68,8 @@ export interface DevFleetListCtx {
   rebaseWorktree: (name: string) => Promise<void>
   restartGateway: () => Promise<void>
   makeLive: (w: Worktree | UndoTarget, opts?: { undo?: boolean }) => Promise<void>
+  /** A restore waits on a manual restart: Kiro Crew refuses an in-place restart until then. */
+  restorePending?: boolean
   toggleExpand: (name: string) => Promise<void>
   removeByName: (w: Worktree) => Promise<void>
   removeWorktree: (name: string, d: Worktree) => Promise<void>
@@ -350,7 +352,8 @@ const actionProps = (w: Worktree, c: DevFleetListCtx) => ({
   gatewayMutating: c.gatewayMutating, liveStateUnknown: c.liveStateUnknown, stagedWorktree: c.stagedWorktree,
   liveWorktree: c.liveWorktree, dismissRebaseResult: c.dismissRebaseResult, act: c.act, launchQa: c.launchQa,
   provision: c.provision, syncMain: c.syncMain, rebaseWorktree: c.rebaseWorktree,
-  restartGateway: c.restartGateway, makeLive: c.makeLive, podsAvailable: c.podsAvailable,
+  restartGateway: c.restartGateway, makeLive: c.makeLive, restorePending: !!c.restorePending,
+  podsAvailable: c.podsAvailable,
   removeByName: c.removeByName, onHost: c.onHost, hostNoPods: c.hostNoPods,
 })
 

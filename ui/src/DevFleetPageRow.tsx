@@ -210,7 +210,7 @@ export function DetailPanel({ w, d, busy, refreshing, onRemove, onLoadLogs, logs
 export function DevFleetRowActions({
   w, fleet, busy, rebaseResult, syncRun, gatewayMutating, liveStateUnknown, stagedWorktree, liveWorktree,
   dismissRebaseResult, act, launchQa, provision, syncMain, rebaseWorktree, restartGateway, makeLive,
-  podsAvailable, removeByName, onHost, hostNoPods,
+  restorePending = false, podsAvailable, removeByName, onHost, hostNoPods,
 }: {
   w: Worktree
   fleet: FleetData | undefined
@@ -229,6 +229,8 @@ export function DevFleetRowActions({
   rebaseWorktree: (name: string) => Promise<void>
   restartGateway: () => Promise<void>
   makeLive: (w: Worktree | UndoTarget, opts?: { undo?: boolean }) => Promise<void>
+  /** A restore waits on a manual restart, which Kiro Crew requires before any in-place one. */
+  restorePending?: boolean
   podsAvailable: boolean
   removeByName: (w: Worktree) => Promise<void>
   /** The remote host chosen in the rail, by name; unset for this computer. */
@@ -236,13 +238,16 @@ export function DevFleetRowActions({
   /** Why that host takes no pod: Start pod stays, off, with this as its title. */
   hostNoPods?: string
 }): ReactNode[] {
+  // While a restore waits on a manual restart Kiro Crew refuses every in-place restart
+  // (code restore_pending), so nothing here offers or promises one.
+  const restartsHere = !!fleet?.gateway_service_active && !restorePending
   if (w.is_main) {
     const out: ReactNode[] = [
-      <ConfirmBtn key="sync" title={i18nT('pages.devFleetPage.pull_build_main')} desc={fleet?.gateway_service_active ? i18nT('pages.devFleetPage.pulls_main_rebuilds_then_restarts_keep_page_open') : i18nT('pages.devFleetPage.pulls_main_and_rebuilds_6_min_does_not_restart')} confirmLabel={i18nT('pages.devFleetPage.start')} onConfirm={() => syncMain()} btn={{ disabled: !!busy['__syncmain'] || syncRun?.status === 'running' || gatewayMutating }}>
+      <ConfirmBtn key="sync" title={i18nT('pages.devFleetPage.pull_build_main')} desc={restartsHere ? i18nT('pages.devFleetPage.pulls_main_rebuilds_then_restarts_keep_page_open') : i18nT('pages.devFleetPage.pulls_main_and_rebuilds_6_min_does_not_restart')} confirmLabel={i18nT('pages.devFleetPage.start')} onConfirm={() => syncMain()} btn={{ disabled: !!busy['__syncmain'] || syncRun?.status === 'running' || gatewayMutating }}>
         {iconLabel(<RefreshCw size={13} className="lucide-inline" />, busy['__syncmain'] || syncRun?.status === 'running' ? i18nT('pages.devFleetPage.building') : i18nT('pages.devFleetPage.pull_build_2'))}
       </ConfirmBtn>,
     ]
-    const showRestart = !!fleet?.gateway_service_active
+    const showRestart = restartsHere
     const showCancel = !!w.is_live && !!stagedWorktree
     if (showRestart && showCancel) {
       // Both gateway actions at once (reachable on a foreground-eligible
