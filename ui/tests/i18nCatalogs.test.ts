@@ -66,5 +66,11 @@ describe('i18n catalogs', () => {
       const lacking = pluralBases.flatMap((b) => categories.filter((c) => !(`${b}_${c}` in cat)).map((c) => `${b}_${c}`))
       expect(lacking, 'plural forms').toEqual([])
     })
+
+    it(`${locale} names the Make live button by its own label`, () => {
+      const cat = flat(CATALOGS[locale] as Tree)
+      const k = 'pages.devFleetPage.'
+      expect(cat[k + 'restore_installed_build_confirm_clear']).toContain(cat[k + 'make_live'])
+    })
   }
 })

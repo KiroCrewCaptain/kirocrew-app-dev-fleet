@@ -251,7 +251,7 @@
       "restore_installed_build": "Ripristina la build installata",
       "live_target_pinned_notice": "La dashboard usa un worktree, non la build installata.",
       "restore_installed_build_confirm_restart": "Riavvia la dashboard sulla build installata. I worktree restano.",
-      "restore_installed_build_confirm_clear": "Il Make live era pronto ma mai applicato: nulla si riavvia.",
+      "restore_installed_build_confirm_clear": "“Rendi attivo” era pronto ma mai applicato: nulla si riavvia.",
       "restore_installed_build_confirm_manual": "Per finire, esegui {{cmd}} in un terminale fuori dai worktree.",
       "restore_installed_build_failed": "Impossibile ripristinare la build installata",
       "restore_installed_build_stop_worktree": "Non usare più il worktree",

@@ -268,6 +268,49 @@ describe('DevFleetPage pending restore: no restart Kiro Crew refuses', () => {
     expect(screen.queryByText('Restart')).toBeNull()
   })
 
+  it('drops the reminder when the next read finds the restart already ran', async () => {
+    // The owner restarts before any read reported the restore as pending: the next
+    // read says nothing is pinned and nothing is pending.
+    let fleet: object = fleetWith({ live_target_pinned: true, gateway_service_active: false, restore_restart_pending: false })
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url, opts) => {
+      const u = typeof url === 'string' ? url : (url as Request).url
+      if (u.includes('/api/gateway/live-target/restore') && opts?.method === 'POST') {
+        if (String(opts.body).includes('dry_run')) {
+          return Promise.resolve(new Response(JSON.stringify({ ok: true, dry_run: true, plan: { restart: 'manual' } }), { status: 200 }))
+        }
+        fleet = fleetWith({ live_target_pinned: false, gateway_service_active: false, restore_restart_pending: false })
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, restored: true, staged_only: true }), { status: 200 }))
+      }
+      if (u.includes('/fleet')) return Promise.resolve(new Response(JSON.stringify(fleet), { status: 200 }))
+      return Promise.resolve(new Response(JSON.stringify({ total_mb: 51200 }), { status: 200 }))
+    })
+    renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
+    const note = await screen.findByTestId('restore-installed-build')
+    fireEvent.click(within(note).getByRole('button', { name: 'Restore installed build' }))
+    const dialog = await screen.findByRole('dialog')
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Stop using worktree' }))
+    })
+    await waitFor(() => expect(screen.queryByTestId('restore-installed-build')).toBeNull())
+    await waitFor(() => expect(screen.queryByTestId('restore-installed-pending')).toBeNull())
+  })
+
+  it("leads Kiro Crew's refusal with the page's own failure line", async () => {
+    serve(
+      fleetWith({ live_target_pinned: true, gateway_service_active: true }),
+      { ok: false, code: 'restore_no_installer_record', error: 'no record of the installed build' },
+    )
+    renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
+    const note = await screen.findByTestId('restore-installed-build')
+    fireEvent.click(within(note).getByRole('button', { name: 'Restore installed build' }))
+    const dialog = await screen.findByRole('dialog')
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Restore installed build' }))
+    })
+    const err = await screen.findByTestId('gateway-restart-error')
+    expect(err).toHaveTextContent('Could not restore the installed build: no record of the installed build')
+  })
+
   it('still offers Restart on the same host when nothing is pending', async () => {
     serve(fleetWith({ live_target_pinned: false, restore_restart_pending: false, gateway_service_active: true }))
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })

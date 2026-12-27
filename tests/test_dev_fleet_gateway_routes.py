@@ -530,19 +530,31 @@ class TestTheBackendClient:
     @pytest.mark.asyncio
     async def test_pinned_crosses_the_broker_and_defaults_false(self) -> None:
         """The page gates "Restore installed build" on this bit; a gateway before level
-        104 omits it, which reads as not pinned, and a non-bool is an outage."""
+        117 omits it, which reads as not pinned."""
         assert pointer_broker._parse_state({"pinned": True}).pinned is True
         assert pointer_broker._parse_state({}).pinned is False
-        with pytest.raises(live.PointerUnavailable, match="pinned"):
-            pointer_broker._parse_state({"pinned": "yes"})
 
     @pytest.mark.asyncio
     async def test_restore_restart_pending_crosses_the_broker_and_defaults_false(self) -> None:
         state = pointer_broker._parse_state({"restore_restart_pending": True})
         assert state.restore_restart_pending is True
         assert pointer_broker._parse_state({}).restore_restart_pending is False
-        with pytest.raises(live.PointerUnavailable, match="restore_restart_pending"):
-            pointer_broker._parse_state({"restore_restart_pending": 1})
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [("pinned", "yes"), ("pinned", 1), ("restore_restart_pending", 1), ("restore_restart_pending", None)],
+    )
+    def test_a_non_bool_restore_flag_reads_false_and_keeps_the_rows(
+        self, key: str, value: object, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The two restore flags only decide whether the page offers the restore, so a
+        value of another type reads as false, never as an outage that would drop the live
+        and staged rows the removal guards depend on."""
+        with caplog.at_level("WARNING"):
+            state = pointer_broker._parse_state({"live": "/wt/live", "staged": "/wt/next", key: value})
+        assert getattr(state, key) is False
+        assert (state.live, state.staged) == ("/wt/live", "/wt/next")
+        assert key in caplog.text
 
     @pytest.mark.asyncio
     async def test_a_non_bool_live_verified_is_an_outage(self) -> None:

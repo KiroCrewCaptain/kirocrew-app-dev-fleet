@@ -377,6 +377,15 @@ def _parse_service(raw: object) -> live.GatewayService | None:
     )
 
 
+def _restore_flag(payload: dict[str, Any], key: str) -> bool:
+    """*key* of the answer as a bool: absent is ``False``, and so is another type."""
+    value = payload.get(key, False)
+    if isinstance(value, bool):
+        return value
+    logger.warning("gateway live-target route: %r is not a bool; read as false", key)
+    return False
+
+
 def _parse_state(payload: dict[str, Any]) -> live.PointerState:
     live_path = payload.get("live")
     staged = payload.get("staged")
@@ -384,14 +393,11 @@ def _parse_state(payload: dict[str, Any]) -> live.PointerState:
     previous = payload.get("previous")
     verified = payload.get("live_verified", True)
     # App Kit level 117 fields: a gateway before it omits them, which reads as not pinned.
-    pinned = payload.get("pinned", False)
-    if not isinstance(pinned, bool):
-        raise live.PointerUnavailable("gateway live-target route: 'pinned' is not a bool")
-    pending = payload.get("restore_restart_pending", False)
-    if not isinstance(pending, bool):
-        raise live.PointerUnavailable(
-            "gateway live-target route: 'restore_restart_pending' is not a bool"
-        )
+    # They only decide whether the page offers the restore, so a value of another type
+    # reads as false, like a malformed ``service``, and the rows the removal guards
+    # depend on keep working.
+    pinned = _restore_flag(payload, "pinned")
+    pending = _restore_flag(payload, "restore_restart_pending")
     if not isinstance(verified, bool):
         raise live.PointerUnavailable("gateway live-target route: 'live_verified' is not a bool")
     if live_path is not None and not isinstance(live_path, str):
