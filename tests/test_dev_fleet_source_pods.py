@@ -1393,3 +1393,44 @@ async def test_a_teammates_yes_to_a_fork_starts_nothing(
         assert asked == ([False, True] if level_ok else [False])
     finally:
         await client.close()
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_a_release_published_as_an_annotated_tag_resolves_to_its_commit(
+    real_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release tag is annotated: the remote advertises the tag object by name, and the
+    commit only on the ``^{}`` line, which ``ls-remote`` lists for a pattern that matches it."""
+    head = _git(real_repo, "rev-parse", "HEAD").strip()
+    _git(real_repo, "tag", "-a", "-m", "release", "v0.16.1")
+    _git(real_repo, "tag", "-a", "-m", "lts", "lts-v0.3.0")
+    _git(real_repo, "tag", "-a", "-m", "candidate", "v0.17.0-rc.3")
+    assert _git(real_repo, "rev-parse", "v0.16.1").strip() != head
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--no-tags", str(real_repo), str(clone))
+
+    async def _network(cmd: list[str], *, mode: str, timeout: int) -> tuple[int, str, str]:
+        done = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=timeout)
+        return done.returncode, done.stdout, done.stderr
+
+    async def _upstream() -> str:
+        return "origin"
+
+    monkeypatch.setattr(sp._rw(), "_run_network_git", _network)
+    monkeypatch.setattr(repository, "_upstream_remote", _upstream)
+
+    for text, ref in (
+        ("stable:0.16.1", "refs/tags/v0.16.1"),
+        ("insider:0.17.0-rc.3", "refs/tags/v0.17.0-rc.3"),
+        ("lts:0.3.0", "refs/tags/lts-v0.3.0"),
+        ("stable", "refs/tags/v0.16.1"),
+    ):
+        got = await sp.resolve(sp.parse_source(text), repo=str(clone), mode="standard")
+        assert (got.ref, got.oid) == (ref, head), text
+        await sp._fetch_one(str(clone), got.remote, got.ref, "standard")
+        await sp._verify_fetched(str(clone), got.oid)
+
+    # A channel's pattern may end after its ``*``, which the ``^{}`` line does not.
+    found = await sp._ls_remote(str(clone), "origin", ["refs/tags/*-rc.3"], "standard")
+    assert found == {"refs/tags/v0.17.0-rc.3": head}

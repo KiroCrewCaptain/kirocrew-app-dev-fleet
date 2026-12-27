@@ -1277,20 +1277,20 @@ async def launch(body: dict[str, Any]) -> dict[str, Any]:
     ``sign_in`` is ``api_key`` (the host signs in with this computer's saved Kiro API
     key, which never reaches this app), ``device_code`` (the host waits at
     ``awaiting_signin`` for the owner to approve a code) or ``skip`` (the default: not
-    signed in). A gateway whose ``launch`` takes no ``sign_in`` gets ``skip_signin``
-    (False only for ``device_code``), and an ``api_key`` request there is refused before
-    anything starts.
+    signed in). ``ctx.hosts.launch`` takes ``sign_in`` as ``"api_key"`` alone and reads
+    the other two from ``skip_signin`` (False only for ``device_code``). An ``api_key``
+    request on a gateway whose ``launch`` takes no ``sign_in`` is refused before anything
+    starts.
     """
     host_seam = _need_seam()
     args = _launch_args(body)
     kwargs: dict[str, Any] = {"label": args["label"], "ttl_hours": args["ttl_hours"]}
-    if launch_takes_sign_in():
-        kwargs["sign_in"] = args["sign_in"]
-    elif args["sign_in"] == "api_key":
-        raise HostCallError(SIGN_IN_NEEDS_NEWER, SIGN_IN_NEEDS_NEWER_TEXT)
-    else:
-        # A launch with no ``sign_in``: ``skip_signin=False`` is the code sign-in.
+    if args["sign_in"] != "api_key":
         kwargs["skip_signin"] = args["sign_in"] != "device_code"
+    elif launch_takes_sign_in():
+        kwargs["sign_in"] = "api_key"
+    else:
+        raise HostCallError(SIGN_IN_NEEDS_NEWER, SIGN_IN_NEEDS_NEWER_TEXT)
     try:
         raw = await host_seam.launch(
             args["provider_id"], args["profile"], args["region"], args["size_key"], **kwargs
