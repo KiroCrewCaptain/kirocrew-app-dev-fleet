@@ -476,8 +476,11 @@ async def _network_tier() -> str:
 
 async def _ls_remote(repo: str, remote: str, patterns: list[str], mode: str) -> dict[str, str]:
     """``{ref: oid}`` the *remote* advertises for *patterns*; a peeled tag's commit wins."""
+    # An annotated tag's commit is on its own ``<tag>^{}`` line, which ls-remote lists
+    # only for a pattern that matches it: a tag named exactly, or ending after its ``*``.
+    peeled = [f"{p}^{{}}" for p in patterns if p.startswith("refs/tags/")]
     rc, out, err = await _rw()._run_network_git(
-        ["git", "-C", repo, "ls-remote", remote, *patterns], mode=mode, timeout=60
+        ["git", "-C", repo, "ls-remote", remote, *patterns, *peeled], mode=mode, timeout=60
     )
     if rc != 0:
         raise SourceError(

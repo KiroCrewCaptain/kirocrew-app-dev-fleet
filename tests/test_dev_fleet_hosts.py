@@ -94,6 +94,19 @@ def _host(job_id: str = "a1b2c3d4e5f6", **kw: Any) -> dict[str, Any]:
     return base
 
 
+def launch_mode(sign_in: Any, skip_signin: bool) -> str:
+    """The ``sign_in`` a host shows after Kiro Crew takes a launch, or its refusal.
+
+    ``ctx.hosts.launch`` takes ``sign_in`` as ``None`` or ``"api_key"`` alone; with
+    ``None``, ``skip_signin`` chooses between no sign-in and the code sign-in.
+    """
+    if sign_in is None:
+        return "skip" if skip_signin else "device_code"
+    if sign_in != "api_key":
+        raise _Refused("invalid_argument", 'sign_in must be "api_key"; skip_signin decides the rest')
+    return "api_key"
+
+
 class FakeHosts:
     """``ctx.hosts`` as core's branch states it, recording every call."""
 

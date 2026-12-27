@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 from test_dev_fleet_app_context import _fleet_with
-from test_dev_fleet_hosts import FakeHosts, FakeProfiles, _client, _host, _page_app, _tool
+from test_dev_fleet_hosts import FakeHosts, FakeProfiles, _client, _host, _page_app, _tool, launch_mode
 
 from backend import hosts_seam, pod_cli, runtime
 from backend._host import OPTIONAL_SEAM_LEVELS as LEVELS
@@ -51,8 +51,9 @@ class FakeMerged(FakeHosts):
         self, provider_id: str, profile: str = "", region: str = "", size_key: str = "", *,
         label: str = "", ttl_hours: Any = None, skip_signin: bool = True, sign_in: Any = None,
     ) -> dict[str, Any]:
-        self._record("launch", provider_id, profile, region, size_key, sign_in=sign_in)
-        return _host("0f0f0f0f0f0f", status="pending", profile=profile, sign_in=sign_in or "skip")
+        mode = launch_mode(sign_in, skip_signin)
+        self._record("launch", provider_id, profile, region, size_key, sign_in=sign_in, skip_signin=skip_signin)
+        return _host("0f0f0f0f0f0f", status="pending", profile=profile, sign_in=mode)
 
 
 class CountingProfiles(FakeProfiles):

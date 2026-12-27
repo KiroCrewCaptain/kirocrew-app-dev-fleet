@@ -34,7 +34,7 @@ from backend import (
 )
 from backend._host import OPTIONAL_SEAM_LEVELS as LEVELS
 
-from test_dev_fleet_hosts import FakeHosts, FakeProfiles, _Refused, _Failed, _ToolReq, _host, _tool
+from test_dev_fleet_hosts import launch_mode, FakeHosts, FakeProfiles, _Refused, _Failed, _ToolReq, _host, _tool
 
 JOB = "a1b2c3d4e5f6"
 HEAD = "0123456789abcdef0123456789abcdef01234567"
@@ -75,9 +75,10 @@ class FakeHostsKey(FakeHosts):
         skip_signin: bool = True,
         sign_in: Any = None,
     ) -> dict[str, Any]:
+        mode = launch_mode(sign_in, skip_signin)
         self._record("launch", provider_id, profile, region, size_key,
-                     label=label, ttl_hours=ttl_hours, sign_in=sign_in)
-        return _host("0f0f0f0f0f0f", status="pending", sign_in=sign_in or "skip")
+                     label=label, ttl_hours=ttl_hours, skip_signin=skip_signin, sign_in=sign_in)
+        return _host("0f0f0f0f0f0f", status="pending", sign_in=mode)
 
 
 class FakeHosts105(FakeHostsKey):
@@ -458,17 +459,23 @@ async def test_host_add_passes_sign_in(seam105: FakeHosts105) -> None:
     text = await _tool("pod_host_add", {"provider": "aws_ec2", "size": "light", "sign_in": "api_key"})
     assert seam105.calls[-1][2]["sign_in"] == "api_key"
     assert "signs in to Kiro with this computer's saved Kiro API key" in text
-    await _tool("pod_host_add", {"provider": "aws_ec2", "size": "light"})
-    assert seam105.calls[-1][2]["sign_in"] == "skip"
-    assert "skip_signin" not in seam105.calls[-1][2]
+    assert "It is not signed in to Kiro." not in text
 
 
 @pytest.mark.asyncio
 async def test_a_code_sign_in_launches_and_waits_for_the_owner(seam105: FakeHosts105) -> None:
     text = await _tool("pod_host_add", {"provider": "aws_ec2", "size": "light", "sign_in": "device_code"})
-    assert seam105.calls[-1][2]["sign_in"] == "device_code"
+    assert (seam105.calls[-1][2]["sign_in"], seam105.calls[-1][2]["skip_signin"]) == (None, False)
     assert hosts_seam.DEVICE_CODE_TEXT in text
     assert "An agent cannot finish it." in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [{}, {"sign_in": "skip"}])
+async def test_leaving_a_host_signed_out_launches_it(seam105: FakeHosts105, asked: dict[str, str]) -> None:
+    text = await _tool("pod_host_add", {"provider": "aws_ec2", "size": "light", **asked})
+    assert "Launch started" in text and "It is not signed in to Kiro." in text
+    assert (seam105.calls[-1][2]["sign_in"], seam105.calls[-1][2]["skip_signin"]) == (None, True)
 
 
 @pytest.mark.asyncio
