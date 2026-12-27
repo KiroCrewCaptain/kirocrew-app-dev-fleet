@@ -251,7 +251,7 @@
       "restore_installed_build": "Restaurer la version installée",
       "live_target_pinned_notice": "Le tableau de bord exécute un worktree, pas la version installée.",
       "restore_installed_build_confirm_restart": "Redémarre sur la version installée. Tes worktrees sont conservés.",
-      "restore_installed_build_confirm_clear": "Le Make live était prêt mais n’a jamais servi : rien ne redémarre.",
+      "restore_installed_build_confirm_clear": "« Mettre en service » était prêt mais n’a jamais servi : rien ne redémarre.",
       "restore_installed_build_confirm_manual": "Pour finir, lance {{cmd}} dans un terminal hors de tout worktree.",
       "restore_installed_build_failed": "Impossible de restaurer la version installée",
       "restore_installed_build_stop_worktree": "Ne plus utiliser le worktree",

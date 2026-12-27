@@ -357,8 +357,12 @@ export default function DevFleetPage() {
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null)
   const restorePending = restoreStaged || fleet?.restore_restart_pending === true
   useEffect(() => {
-    if (fleet?.restore_restart_pending === true) setRestoreStaged(false)
-  }, [fleet?.restore_restart_pending])
+    // Server state takes over once it says pending, and a read that says nothing is
+    // pinned and nothing pending means the restart already ran (the owner may restart
+    // before any read reported pending). A read from before the restore says pinned.
+    const nothingPending = fleet?.live_target_pinned === false && fleet?.restore_restart_pending === false
+    if (fleet?.restore_restart_pending === true || nothingPending) setRestoreStaged(false)
+  }, [fleet?.restore_restart_pending, fleet?.live_target_pinned])
   // Dismissal is scoped to one current→previous pair. A later Make Live changes
   // the key and automatically reveals the new banner without persisting UI-only
   // state into the keystone live-target pointer.
@@ -1356,6 +1360,13 @@ export default function DevFleetPage() {
   // Persistent (not the dismissible Switch back banner) because Undo only goes one
   // level back, to a checkout, and never to a wheel install. Same restart handshake
   // as a cutover; '<key>:makelive' so every other gateway control locks while it runs.
+  // A refusal is Kiro Crew's English sentence, so it follows the localized line, as the
+  // failures caught below already do.
+  const restoreFailure = (error?: string) => {
+    const failed = i18nT('pages.devFleetPage.restore_installed_build_failed')
+    return error ? `${failed}: ${error}` : failed
+  }
+
   async function restoreInstalled() {
     // Ask the gateway how it would restart (dry run, nothing written) so the confirm
     // text matches what happens: a foreground gateway reports itself as active but is
@@ -1368,7 +1379,7 @@ export default function DevFleetPage() {
       const plan = await api.postHost<{ ok?: boolean; error?: string; plan?: { restart?: string } }>(
         api.RESTORE_PATH, { dry_run: true })
       if (!plan?.ok) {
-        const msg = plan?.error || i18nT('pages.devFleetPage.restore_installed_build_failed')
+        const msg = restoreFailure(plan?.error)
         notify(msg, { type: 'error' }); setGatewayError(msg); return
       }
       canRestart = plan.plan?.restart === 'service'
@@ -1399,7 +1410,7 @@ export default function DevFleetPage() {
         manual_restart?: string; cleared_only?: boolean
       }>(api.RESTORE_PATH, {})
       if (!r?.ok) {
-        const msg = r?.error || i18nT('pages.devFleetPage.restore_installed_build_failed')
+        const msg = restoreFailure(r?.error)
         notify(msg, { type: 'error' }); setGatewayError(msg); setFlag(flag, false); return
       }
       if (r.cleared_only) {
