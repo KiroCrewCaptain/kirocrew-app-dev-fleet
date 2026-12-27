@@ -117,6 +117,9 @@ _API_AHEAD = {
     "=/api/hosts/attached",
     "/api/hosts/attached/*/check",
     "/api/hosts/attached/*/detach",
+    # Kiro Crew's owner-only way back from Make live to the installed build
+    # (App Kit level 117, kirodotdev/KiroCrew#36280): the page's Restore installed build.
+    "=/api/gateway/live-target/restore",
 }
 
 
