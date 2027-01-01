@@ -267,6 +267,61 @@ def _staging_refusal(what: str, exc: OSError) -> dict:
     }
 
 
+async def _config_names(git_bin: str, repo: str, *which: str) -> tuple[int, list[str], str]:
+    """``(exit status, NUL-separated fields, stderr)`` of the merge's git listing its config."""
+    rc, out, err = await runtime._run_cmd(
+        [git_bin, "config", "--includes", *which, "--name-only", "-z", "--list"],
+        cwd=repo,
+        env=runtime._build_env(),
+        mode="strict",
+        sandboxed_hook_scan=True,
+    )
+    return rc, out.split("\0"), err
+
+
+async def _filter_refusal(git_bin: str, repo: str) -> dict | None:
+    """The sync's refusal when *repo*'s own git config names a content filter, else None.
+
+    The merge checks files out, so git would run such a filter's program. The environment
+    pins cannot switch one off, because its name is the repository's choice. The config is
+    listed by the merge's own git, environment and tier, so the answer is about the config
+    the merge reads. Only the repository's scopes count: the user's own global and system
+    config is where ``git lfs install`` writes. ``-z`` because a filter name may hold any
+    character but a newline or NUL. A config that cannot be listed refuses too.
+
+    shortcut: asked once, before the fetch, so a filter added while the run is going is not
+    seen; ask inside the run if a step ever has to trust a config written meanwhile.
+    """
+    rc, fields, err = await _config_names(git_bin, repo, "--show-scope")
+    keys = [key for scope, key in zip(fields[::2], fields[1::2]) if scope in ("local", "worktree")]
+    if rc == 129:  # git's usage error: before 2.26 it has no --show-scope
+        rc, keys, err = await _config_names(git_bin, repo, "--local")
+        if rc == 0:
+            # Listing the worktree scope fails when it is off or its file is absent, which
+            # git itself reads as empty. So it is listed only when git read that file, and
+            # without includes no other file git reads has its name.
+            rc, fields, err = await _config_names(git_bin, repo, "--show-origin", "--no-includes")
+            if rc == 0 and any(origin.endswith("config.worktree") for origin in fields[::2]):
+                rc, more, err = await _config_names(git_bin, repo, "--worktree")
+                keys += more
+    if rc != 0:
+        why = runtime._redact(err.strip())
+        return {"ok": False, "error": f"refusing to sync: cannot read this checkout's git config: {why}"}
+    for key in keys:
+        name = key.lower()
+        if name.startswith("filter.") and name.endswith((".process", ".smudge", ".clean")):
+            return {
+                "ok": False,
+                "code": "filter_declared",
+                "error": (
+                    "refusing to sync: this checkout's git config sets a content filter "
+                    f"({runtime._redact(repr(key))[:120]}) that git would run on the merge. Remove "
+                    "it from that config, or update the checkout by hand."
+                ),
+            }
+    return None
+
+
 async def _sync_start_locked() -> dict:
     """Start the sync run. Caller holds _SYNC_LOCK."""
     global _SYNC_RID  # noqa: F824 (assigned below after await)
@@ -449,6 +504,9 @@ async def _sync_start_locked() -> dict:
                 "install, or run the sync from the checkout that venv serves."
             ),
         }
+    refusal = await _filter_refusal(git_bin, str(repo))
+    if refusal is not None:
+        return refusal
     dep_sync_snapshot: Path | None = None
     # Whether the frontend half runs at all is decided BEFORE the step list is
     # assembled, because the preflight belongs between fetch and merge and there

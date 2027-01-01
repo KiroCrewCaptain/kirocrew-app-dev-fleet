@@ -4,14 +4,15 @@
 on any error it raises, ``max_output_bytes`` drains the child's output
 incrementally under a byte cap, killing it and refusing past the cap, and
 ``at_install_tier`` prepares the scan and the child at the install's own sandbox
-tier. Each defaults to the behaviour every other caller has, and exactly two callers
-engage them, both the release worktree's: its network runner
+tier. Each defaults to the behaviour every other caller has, and exactly three callers
+engage them. Two are the release worktree's: its network runner
 (``release_worktree._run_network_git``) passes all three, and its local-step fallback
-(``release_worktree._local_git``) passes ``sandboxed_hook_scan`` only.
+(``release_worktree._local_git``) passes ``sandboxed_hook_scan`` only. The third, the
+sync's config listing (``worktree_ops_sync._config_names``), passes that one only too.
 
 Three groups of test, all against the REAL ``_run_cmd`` or its helpers:
 
-* the defaults leave the shared path as it was, and only the two release runners
+* the defaults leave the shared path as it was, and only those three callers
   pass the opt-ins, each exactly its own;
 * each opt-in, engaged, takes its own branch;
 * the capped reader itself, driven by a fake child.
@@ -50,7 +51,7 @@ def _stub_spawn_prep(monkeypatch, argv: list[str]) -> None:
 
 
 # --------------------------------------------------------------------------
-# the defaults: today's behaviour, and the two callers that opt in
+# the defaults: today's behaviour, and the three callers that opt in
 # --------------------------------------------------------------------------
 def test_the_opt_ins_are_keyword_only_and_default_to_todays_behaviour():
     params = inspect.signature(runtime._run_cmd).parameters
@@ -101,12 +102,13 @@ async def test_a_default_scan_error_still_propagates(monkeypatch):
         await runtime._run_cmd([sys.executable, "-c", "pass"])
 
 
-def test_only_the_release_git_runners_pass_the_opt_ins():
+def test_only_the_release_git_runners_and_the_sync_config_listing_pass_the_opt_ins():
     """Every ``_run_cmd`` call in the package keeps the defaults except the release
-    worktree's two git runners, so the shared path is unchanged for the rest. The
+    worktree's two git runners and the sync's config listing, so the shared path is unchanged for the rest. The
     network runner (``_run_network_git``) passes all three opt-ins. The local-step
     fallback (``_local_git``) passes ``sandboxed_hook_scan`` only, because the route
-    runner's scan it stands in for answered any error as a refusal. A new caller, or a
+    runner's scan it stands in for answered any error as a refusal. The listing
+    (``_config_names``) passes it only, because an unreadable config refuses. A new caller, or a
     new opt-in on either runner, fails here and has to be added on purpose."""
     root = Path(runtime.__file__).resolve().parent  # backend/
     opt_ins = {"sandboxed_hook_scan", "max_output_bytes", "at_install_tier"}
@@ -138,6 +140,7 @@ def test_only_the_release_git_runners_pass_the_opt_ins():
             "at_install_tier",
         },
         ("release_worktree.py", "_local_git"): {"sandboxed_hook_scan"},
+        ("worktree_ops_sync.py", "_config_names"): {"sandboxed_hook_scan"},
     }
 
 
