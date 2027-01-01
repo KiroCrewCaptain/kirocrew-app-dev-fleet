@@ -729,7 +729,7 @@ async def _run_cmd(
 
     ``sandboxed_hook_scan``, ``max_output_bytes`` and ``at_install_tier`` are opt-in and
     each defaults to the behavior every other caller gets, so the shared path is
-    unchanged for them. They exist for two callers. The first reaches an agent-selected
+    unchanged for them. They exist for three callers. The first reaches an agent-selected
     REMOTE from the gateway process (``release_worktree``'s network steps, through
     ``_run_network_git``) and passes all three. ``sandboxed_hook_scan=True`` runs the hook-name
     scan through the SDK's async form (``_with_config_hooks_off_sandboxed``) and refuses on any
@@ -742,6 +742,8 @@ async def _run_cmd(
     and it decides only the credential helpers. The second, ``release_worktree._local_git``
     (the local steps, where the SDK's strict git runner refuses), passes ``sandboxed_hook_scan``
     alone, because the route runner's scan it stands in for answered any error as a refusal.
+    The third, ``worktree_ops_sync._config_names``, passes it alone too: a checkout whose
+    config cannot be read is refused.
     With the defaults the scan is ``_with_config_hooks_off`` on the app's thread pool and the
     read is ``proc.communicate()``. Both scans list the names through the SDK's sandbox.
 
