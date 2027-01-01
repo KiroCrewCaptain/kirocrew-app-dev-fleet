@@ -33,7 +33,8 @@ built-in from Kiro Crew, not pinning this copy.
   the hosts, remote pods and pod sign-in of
   [their own section](#hosts-remote-pods-and-pod-sign-in-120), `1.2.1` with the
   changes after that, which needs Kiro Crew 0.19.0, `1.2.2` with the changes after
-  that, and `1.3.0` with **Restore installed build**),
+  that, `1.3.0` with **Restore installed build**, and `1.3.1` with the changes
+  after that),
   `permissions`
   (`api: ["/apps/dev-fleet/api", "/apps/dev-fleet/api/*"]` plus the host routes
   of gap 3, `network`; the built-in's `terminal` is dropped, since Kiro Crew
