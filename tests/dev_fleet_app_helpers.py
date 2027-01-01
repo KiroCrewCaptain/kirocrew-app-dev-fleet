@@ -23,6 +23,7 @@ from backend import app_name
 from backend import repository as repository_mod
 from backend import runtime as runtime_mod
 from backend import worktree_ops as worktree_ops_mod
+from backend import worktree_ops_sync as worktree_ops_sync_mod
 
 # These Dev Fleet make-live / cancel / sync / build tests assert POSIX-only
 # behaviour that has no Windows equivalent: os.geteuid, the ``.venv/bin`` layout
@@ -47,12 +48,16 @@ def _venv_maps_to_the_synced_checkout():
     guard's own behaviour is asserted by
     ``test_sync_refuses_a_venv_that_serves_another_checkout``, which patches it
     back to a refusal, and the logic behind it lives in ``test/test_dep_sync.py``.
+
+    The content-filter check is answered "none" for the same reason: it runs git in
+    that missing checkout. ``test_dev_fleet_sync_filter.py`` puts it back.
     """
     from kiro_crew import dep_sync
 
     with (
         patch.object(dep_sync, "installed_package_origin", return_value="<stubbed>"),
         patch.object(dep_sync, "venv_not_mapped_to", return_value=None),
+        patch.object(worktree_ops_sync_mod, "_filter_refusal", AsyncMock(return_value=None)),
     ):
         yield
 
